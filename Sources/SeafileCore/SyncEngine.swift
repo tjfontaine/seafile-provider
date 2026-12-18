@@ -713,8 +713,12 @@ public actor SyncEngine {
     /// kept both, and its id may be that of an item already there (same content, or a folder merged into).
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
                        progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        // The staged copy is ours from the call: removed on every throw before the journal holds it
+        // (findings 49, 70), the top-level and junk refusals included.
+        var journaled = false
+        defer { if !journaled, let f = stagedFile { try? FileManager.default.removeItem(atPath: f) } }
         // .DS_Store, ._* and the like stay on this Mac (review finding 42)
-        if NameRules.isJunk(name) { if let f = stagedFile { try? FileManager.default.removeItem(atPath: f) }; throw EngineError.excludedFromSync }
+        if NameRules.isJunk(name) { throw EngineError.excludedFromSync }
         if parent == .root {
             guard isDirectory else { throw EngineError.notAllowed("only folders (libraries) at the top level") }
             let repo = try await client.createLibrary(name: name)
@@ -722,9 +726,6 @@ public actor SyncEngine {
             guard let i = item(.library(repo)) else { throw EngineError.noSuchItem(.library(repo)) }
             return i
         }
-        // The staged copy is ours from here: removed if we fail before the journal holds it (finding 49).
-        var journaled = false
-        defer { if !journaled, let f = stagedFile { try? FileManager.default.removeItem(atPath: f) } }
         let (repo, path) = try path(in: parent, name: name)
         try checkWritable(repo)
         let id = ItemID.mint()

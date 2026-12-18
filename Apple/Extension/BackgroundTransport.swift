@@ -36,19 +36,18 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         let started = startedHere
         Task {
             await spool.sweep {
-                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-                    session.getAllTasks { tasks in
-                        // tasks this process started are kept; the rest belong to an earlier one
-                        for t in tasks where !started.with({ $0.contains(t.taskIdentifier) }) { t.cancel() }
-                        c.resume()
-                    }
+                let tasks = await withCheckedContinuation { (c: CheckedContinuation<Unchecked<[URLSessionTask]>, Never>) in
+                    session.getAllTasks { c.resume(returning: Unchecked($0)) }
                 }
+                // filtered here, not on the delegate queue: the filter takes the lock a send holds while
+                // creating and recording its task (finding 71)
+                started.cancelStale(tasks.value, id: { $0.taskIdentifier }, cancel: { $0.cancel() })
             }
         }
     }
 
     /// Task ids this process started on this session (the sweep cancels only the others).
-    private let startedHere = Mutexed<Set<Int>>([])
+    private let startedHere = StartedTasks()
 
     static func configuration(_ identifier: String) -> URLSessionConfiguration {
         #if os(Linux)
@@ -72,8 +71,10 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         var file: URL?
         if let body = request.body { file = try spool.write(body) }
         do { try Task.checkCancellation() } catch { if let file { spool.release(file) }; throw error }
-        let task: URLSessionTask = file.map { session.uploadTask(with: r, fromFile: $0) } ?? session.downloadTask(with: r)
-        startedHere.with { _ = $0.insert(task.taskIdentifier) }
+        // created and recorded in one step with respect to the startup sweep (review finding 71)
+        let session = self.session!
+        let task: URLSessionTask = startedHere.start({ file.map { session.uploadTask(with: r, fromFile: $0) } ?? session.downloadTask(with: r) },
+                                                     id: { $0.taskIdentifier })
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPResponse, any Error>) in
                 pending.with { $0[task.taskIdentifier] = Pending(continuation: c, spooled: file) }
@@ -102,7 +103,7 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         guard let p = pending.with({ $0.removeValue(forKey: task.taskIdentifier) }) else { return }
-        startedHere.with { _ = $0.remove(task.taskIdentifier) }
+        startedHere.finished(task.taskIdentifier)
         if let f = p.spooled { spool.release(f) }
         if let error {
             let ns = error as NSError

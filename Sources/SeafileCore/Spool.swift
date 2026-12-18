@@ -47,3 +47,36 @@ public final class UploadSpool: @unchecked Sendable {
         }
     }
 }
+
+/// Which background tasks this process started, so the startup sweep cancels only an earlier process's
+/// (review findings 61, 71). Creating a task and recording it happen under one lock, and the sweep's
+/// filter takes the same lock: a sweep that lands while a send is creating its task waits for the
+/// record, so it never sees the new task as stale.
+public final class StartedTasks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<Int> = []
+
+    public init() {}
+
+    /// Creates a task with `create` and records its id, atomically with respect to `cancelStale`.
+    public func start<T>(_ create: () throws -> T, id: (T) -> Int) rethrows -> T {
+        lock.lock(); defer { lock.unlock() }
+        let t = try create()
+        ids.insert(id(t))
+        return t
+    }
+
+    public func finished(_ id: Int) {
+        lock.lock(); defer { lock.unlock() }
+        ids.remove(id)
+    }
+
+    /// Cancels the tasks this process did not start; returns how many.
+    @discardableResult
+    public func cancelStale<T>(_ tasks: [T], id: (T) -> Int, cancel: (T) -> Void) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        var n = 0
+        for t in tasks where !ids.contains(id(t)) { cancel(t); n += 1 }
+        return n
+    }
+}

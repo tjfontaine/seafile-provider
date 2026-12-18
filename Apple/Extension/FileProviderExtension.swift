@@ -159,7 +159,6 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 }
                 var upload: (() async throws -> ProviderItem)?
                 if plan.uploadContents, let staged {
-                    handedOff = true
                     // failOnConflict is checked against the server too, not only our map (finding 47)
                     upload = {
                         try await rt.track {
@@ -168,8 +167,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         }
                     }
                 }
-                // a move that went through stays visible even when the upload after it fails (finding 64)
-                current = try await ModifySteps.run(current: current, move: move, upload: upload,
+                // a move that went through stays visible even when the upload after it fails (finding 64);
+                // the staged copy is ModifySteps' from here, the engine's once the upload starts (finding 70)
+                handedOff = true
+                current = try await ModifySteps.run(current: current, move: move, upload: upload, staged: staged,
                                                     movedButFailed: { _ in rt.signalWorkingSetSoon() })
                 // tags, last-used date, favourite rank: kept here so they read back (review finding 46)
                 if plan.setsLocalMetadata {
