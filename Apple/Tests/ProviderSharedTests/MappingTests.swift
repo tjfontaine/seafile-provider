@@ -15,7 +15,8 @@ import Testing
     @Test func capabilitiesAndFieldsMap() {
         let c = ItemCapabilities([.read, .write, .rename, .reparent, .delete, .evict]).fileProvider
         #expect(c.contains(.allowsReading) && c.contains(.allowsWriting) && c.contains(.allowsRenaming))
-        #expect(c.contains(.allowsReparenting) && c.contains(.allowsDeleting) && c.contains(.allowsEvicting))
+        #expect(c.contains(.allowsReparenting) && c.contains(.allowsDeleting))
+        // eviction is a content-policy matter, not a capability (allowsEvicting is deprecated)
         #expect(!ItemCapabilities([.read]).fileProvider.contains(.allowsDeleting))
         let f: NSFileProviderItemFields = [.contents, .filename, .parentItemIdentifier, .tagData]
         #expect(ItemFields(f) == [.contents, .filename, .parent, .tagData])

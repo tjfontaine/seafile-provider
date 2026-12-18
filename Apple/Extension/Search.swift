@@ -1,10 +1,10 @@
 // Server-side name search surfaced in Finder and Spotlight's "search in Seafile" (macOS 26+).
 //
 // Signatures follow Apple's declarations (Apple/Stubs/APPLE-DECLARATIONS.md): `searchEnumerator(for:)`
-// takes only the request; results are `NSFileProviderSearchResult`s, which FileProviderItem satisfies; the
+// takes only the request; results are `NSFileProviderSearchResult`s, which FileProviderItem conforms to; the
 // first page is nil. The search itself is `SyncEngine.search(_:limit:)` (name search on the server, mapped
 // to known items). One page: the server answers in one go, cut to what the system asked for.
-extension FileProviderItem: NSFileProviderSearchResult {}
+// FileProviderItem's NSFileProviderSearchResult conformance is declared with the class (Shared/Mapping.swift).
 
 extension FileProviderExtension: NSFileProviderSearching {
     func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator {

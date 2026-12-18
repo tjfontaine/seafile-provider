@@ -30,7 +30,8 @@ extension ItemCapabilities {
         if contains(.delete) { c.insert(.allowsDeleting) }
         if contains(.addSubItems) { c.insert(.allowsAddingSubItems) }
         if contains(.enumerate) { c.insert(.allowsContentEnumerating) }
-        if contains(.evict) { c.insert(.allowsEvicting) }
+        // .evict has no capability bit: allowsEvicting is deprecated since macOS 13, and eviction is
+        // governed by contentPolicy (pinned items are downloadEagerlyAndKeepDownloaded).
         return c
     }
 }
@@ -128,8 +129,10 @@ public enum ProviderErrorMapping {
     }
 }
 
+// NSFileProviderSearchResult is declared here, in the module that owns the type, rather than as a
+// retroactive conformance in the extension (Xcode 27 warning, Mac bring-up A3).
 /// One item as the system sees it.
-public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable {
+public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProviderSearchResult, @unchecked Sendable {
     public let item: ProviderItem
 
     public init(_ item: ProviderItem) { self.item = item }
