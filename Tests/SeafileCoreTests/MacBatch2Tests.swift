@@ -201,7 +201,8 @@ import Testing
             #expect(MacBatchTests.slice(menu, from: "Button(\"\(title)\")", to: ".keyboardShortcut").contains("fromMenu {"), "\(title)")
         }
         let app = try Self.src("App/SeafileProviderApp.swift")
-        #expect(app.contains("active=\\(app.isActive)"))
+        // the truth is logged (moved into ActivationPlan.logLine with finding 172)
+        #expect(app.contains("ActivationPlan.logLine(request, path: path, active: app.isActive"))
     }
 
     /// Finding 169: (a) the status item's label doesn't repeat the app's name; (b) "Last synced" is

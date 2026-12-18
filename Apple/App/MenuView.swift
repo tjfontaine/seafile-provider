@@ -79,6 +79,7 @@ struct MenuView: View {
     /// activated (finding 168: opened while the panel was up, the panel's closing gave Finder the front
     /// back after our activation).
     func fromMenu(_ open: @escaping @MainActor () -> Void) {
+        Activation.duringClick("menu") // within the person's click, before the panel closes (finding 172)
         dismiss()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(MenuPanelKey.afterDismissMS))

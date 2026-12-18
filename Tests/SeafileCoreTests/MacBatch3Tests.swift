@@ -58,4 +58,60 @@ import Testing
         #expect(TrashChild.id(in: d, path: "/Cafe\u{301}") == TrashChild.id(in: d, path: "/Caf\u{e9}"))
         #expect(a.raw.hasPrefix("i:t") && a.raw.count == 43)
     }
+
+    static func src(_ path: String) throws -> String { try MacBatch2Tests.src(path) }
+
+    /// Finding 172: our windows opened behind Finder (activation refused). The request rides the
+    /// person's click, before the panel closes; a refused activation switches to the regular policy
+    /// (Dock icon) once and asks again; the Dock icon goes with the last window; the open panel goes the
+    /// same way; each check logs which path ran.
+    @Test func f172_windowsComeToTheFront() throws {
+        #expect(ActivationPlan.next(active: true, windowIsKey: true, regular: false) == .done)
+        #expect(ActivationPlan.next(active: false, windowIsKey: false, regular: false) == .promote)
+        #expect(ActivationPlan.next(active: false, windowIsKey: false, regular: true) == .retry)
+        #expect(ActivationPlan.next(active: true, windowIsKey: false, regular: true) == .retry)
+        #expect(ActivationPlan.demotesAfterClosing("SwiftUI.AppKitWindow", remainingVisible: ["NSStatusBarWindow"], regular: true))
+        #expect(!ActivationPlan.demotesAfterClosing("SwiftUI.AppKitWindow", remainingVisible: ["NSStatusBarWindow"], regular: false))
+        #expect(!ActivationPlan.demotesAfterClosing("SwiftUI.AppKitWindow", remainingVisible: ["SwiftUI.AppKitWindow"], regular: true))
+        #expect(ActivationPlan.logLine("settings", path: "regular", active: true, key: "settings", afterMS: 150)
+                == "activation settings: path=regular active=true key=settings after 150 ms")
+
+        let menu = try Self.src("App/MenuView.swift")
+        let from = MacBatchTests.slice(menu, from: "func fromMenu(", to: "Task { @MainActor in")
+        let click = try #require(from.range(of: "Activation.duringClick("))
+        let dismiss = try #require(from.range(of: "dismiss()"))
+        #expect(click.lowerBound < dismiss.lowerBound)
+        let app = try Self.src("App/SeafileProviderApp.swift")
+        #expect(app.contains("Activation.bringForward(request)"))
+        #expect(app.contains("setActivationPolicy(.regular)") && app.contains("setActivationPolicy(.accessory)"))
+        #expect(app.contains("ActivationPlan.demotesAfterClosing("))
+        #expect(!app.contains("ignoringOtherApps"))
+        let model = try Self.src("App/AppModel.swift")
+        let imp = MacBatchTests.slice(model, from: "func beginImport(", to: "func libraries(")
+        let fwd = try #require(imp.range(of: "Activation.bringForward(\"import-panel\")"))
+        let choose = try #require(imp.range(of: "imports.chooseFolder()"))
+        #expect(fwd.lowerBound < choose.lowerBound)
+        #expect(imp.contains("import panel:"))
+    }
+
+    /// Finding 173: accounts with nothing to transfer never showed "Last synced". A check that reached
+    /// the server (start-up catch-up, the catch-up before a change enumeration, the 5-minute library
+    /// list) now counts as a sync.
+    @Test func f173_upToDateCountsAsSynced() throws {
+        let rt = try Self.src("Extension/ExtensionRuntime.swift")
+        #expect(rt.contains("if try await engine.catchUp(minInterval: .zero) > 0 { self?.signalWorkingSetSoon() }; await self?.noteSynced()"))
+        #expect(rt.contains("let n = try await engine.catchUp(); self.noteSynced(); return n"))
+        let refresh = MacBatchTests.slice(rt, from: "if ContinuousClock.now - lastRefresh", to: "await self.writeStatus(engine)")
+        #expect(refresh.contains("try await engine.refreshLibraries()") && refresh.contains("await self.noteSynced()"))
+        #expect(!refresh.contains("try? await engine.refreshLibraries()"))
+    }
+
+    /// Finding 174: the Restore Deleted Files menu opened near the Dock. It is a pull-down button now,
+    /// so its menu opens at the button.
+    @Test func f174_restoreMenuIsAPullDown() throws {
+        let settings = try Self.src("App/SettingsView.swift")
+        let m = MacBatchTests.slice(settings, from: "Menu(\"Restore Deleted Files\")", to: ".accessibilityIdentifier(A11yID.Settings.restoreDeleted")
+        #expect(m.contains(".menuStyle(.button)"))
+    }
 }
+

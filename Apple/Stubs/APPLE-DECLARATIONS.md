@@ -4754,3 +4754,215 @@ func makeKeyAndOrderFront(_ sender: Any?)
 ```swift
 var isActive: Bool { get }
 ```
+
+## yieldActivation(to:)
+
+`appkit/nsapplication/yieldactivation(to:)` · macOS 14.0+
+
+```swift
+func yieldActivation(to application: NSRunningApplication)
+```
+
+## activate(ignoringOtherApps:)
+
+`appkit/nsapplication/activate(ignoringotherapps:)` · macOS 10.0+ (deprecated 27.0)
+
+```swift
+func activate(ignoringOtherApps ignoreOtherApps: Bool)
+```
+
+## setActivationPolicy(_:)
+
+`appkit/nsapplication/setactivationpolicy(_:)` · macOS 10.6+
+
+```swift
+func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool
+```
+
+## NSApplication.ActivationPolicy
+
+`appkit/nsapplication/activationpolicy-swift.enum` · macOS ?+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+enum ActivationPolicy
+```
+
+- macOS ?+ · `appkit/nsapplication/activationpolicy-swift.enum/regular`
+
+  ```swift
+  case regular
+  ```
+
+- macOS ?+ · `appkit/nsapplication/activationpolicy-swift.enum/accessory`
+
+  ```swift
+  case accessory
+  ```
+
+- macOS ?+ · `appkit/nsapplication/activationpolicy-swift.enum/prohibited`
+
+  ```swift
+  case prohibited
+  ```
+
+- macOS ?+ · `appkit/nsapplication/activationpolicy-swift.enum/init(rawvalue:)`
+
+  ```swift
+  init?(rawValue: Int)
+  ```
+
+## activate(from:options:)
+
+`appkit/nsrunningapplication/activate(from:options:)` · macOS 14.0+
+
+```swift
+func activate(from application: NSRunningApplication, options: NSApplication.ActivationOptions = []) -> Bool
+```
+
+## activate(options:)
+
+`appkit/nsrunningapplication/activate(options:)` · macOS 10.6+
+
+```swift
+func activate(options: NSApplication.ActivationOptions = []) -> Bool
+```
+
+## frontmostApplication
+
+`appkit/nsworkspace/frontmostapplication` · macOS 10.7+
+
+```swift
+var frontmostApplication: NSRunningApplication? { get }
+```
+
+## begin(completionHandler:)
+
+`appkit/nssavepanel/begin(completionhandler:)` · macOS 10.6+
+
+```swift
+func begin(completionHandler handler: @escaping (NSApplication.ModalResponse) -> Void)
+func begin() async -> NSApplication.ModalResponse
+```
+
+## popUp(positioning:at:in:)
+
+`appkit/nsmenu/popup(positioning:at:in:)` · macOS 10.6+
+
+```swift
+func popUp(positioning item: NSMenuItem?, at location: NSPoint, in view: NSView?) -> Bool
+```
+
+## Menu
+
+`swiftui/menu` · Mac Catalyst 14.0+, macOS 11.0+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct Menu<Label, Content> where Label : View, Content : View
+```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/menu/init(_:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, @ContentBuilder content: () -> Content) where Label == Text
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/menu/init(content:label:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/menu/init(_:image:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, image: ImageResource, @ContentBuilder content: () -> Content)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/menu/init(_:systemimage:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleKey: LocalizedStringKey, systemImage: String, @ContentBuilder content: () -> Content)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/menu/init(_:content:primaryaction:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, @ContentBuilder content: () -> Content, primaryAction: @escaping () -> Void) where Label == Text
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/menu/init(content:label:primaryaction:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label, primaryAction: @escaping () -> Void)
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/menu/init(_:image:content:primaryaction:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, image: ImageResource, @ContentBuilder content: () -> Content, primaryAction: @escaping () -> Void)
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/menu/init(_:systemimage:content:primaryaction:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleKey: LocalizedStringKey, systemImage: String, @ContentBuilder content: () -> Content, primaryAction: @escaping () -> Void)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/menu/init(_:)`
+
+  ```swift
+  nonisolated init(_ configuration: MenuStyleConfiguration)
+  ```
+
+## activationPolicy()
+
+`appkit/nsapplication/activationpolicy()` · macOS 10.6+
+
+```swift
+func activationPolicy() -> NSApplication.ActivationPolicy
+```
+
+## bundleIdentifier
+
+`appkit/nsrunningapplication/bundleidentifier` · macOS 10.6+
+
+```swift
+var bundleIdentifier: String? { get }
+```
+
+## menuStyle(_:)
+
+`swiftui/view/menustyle(_:)` · Mac Catalyst 14.0+, macOS 11.0+
+
+```swift
+nonisolated func menuStyle<S>(_ style: S) -> some View where S : MenuStyle
+
+```
+
+## button
+
+`swiftui/menustyle/button` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+@export(implementation) nonisolated static var button: ButtonMenuStyle { get }
+```
+
+## ButtonMenuStyle
+
+`swiftui/buttonmenustyle` · Mac Catalyst 16.0+, macOS 13.0+
+
+Conforms to / inherits from: MenuStyle
+
+```swift
+nonisolated struct ButtonMenuStyle
+```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/buttonmenustyle/init()`
+
+  ```swift
+  nonisolated init()
+  ```

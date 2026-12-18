@@ -61,18 +61,11 @@ struct WindowRouter: ViewModifier {
                 guard let request = n.object as? String else { return }
                 NSApplication.shared.activate()
                 if request == WindowID.settings { openSettings() } else { openWindow(id: request) }
-                // the menu panel closing gave the previous app (Finder) the front again (finding 165):
-                // activate once the window is up and make it key
+                // the system refused activation once the menu panel had closed (findings 165, 168, 172):
+                // check, show the Dock icon if still refused, and make the window key
                 Task { @MainActor in
-                    for wait in [150, 300, 600] {
-                        try? await Task.sleep(for: .milliseconds(wait))
-                        NSApplication.shared.activate()
-                        let w = NSApplication.shared.windows.first { $0.isVisible && MenuBarVisibility.isWindow(for: request, identifier: $0.identifier?.rawValue) }
-                        w?.makeKeyAndOrderFront(nil)
-                        let app = NSApplication.shared
-                        // finding 168: "made key" was logged while Finder stayed in front; log what is true
-                        AppModel.log.notice("window \(request, privacy: .public): found=\(w != nil) active=\(app.isActive) key=\(app.keyWindow?.identifier?.rawValue ?? "none", privacy: .public) after \(wait) ms")
-                        if app.isActive, w?.isKeyWindow == true { break }
+                    await Activation.bringForward(request) {
+                        NSApplication.shared.windows.first { $0.isVisible && MenuBarVisibility.isWindow(for: request, identifier: $0.identifier?.rawValue) }
                     }
                 }
             }
@@ -82,6 +75,44 @@ struct WindowRouter: ViewModifier {
 
 extension WindowID {
     static let settings = "settings"
+}
+
+/// Getting our windows in front of Finder (finding 172; ActivationPlan says why and in which order).
+@MainActor enum Activation {
+    /// Asked during the person's click in the menu, before the panel closes, so the request rides
+    /// their event (cooperative activation).
+    static func duringClick(_ request: String) {
+        NSApplication.shared.activate()
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
+        AppModel.log.notice("activation \(request, privacy: .public): path=click active=\(NSApplication.shared.isActive) front=\(front, privacy: .public)")
+    }
+
+    /// Checks at 150, 300 and 600 ms; at the first check that finds the app refused, switches to the
+    /// regular policy (Dock icon while the window is open) and asks again. `window` finds the window
+    /// to make key (nil for a panel that runs on its own, such as the open panel).
+    static func bringForward(_ request: String, window: @MainActor () -> NSWindow?) async {
+        var path = "request"
+        for wait in [150, 300, 600] {
+            try? await Task.sleep(for: .milliseconds(wait))
+            let app = NSApplication.shared
+            let w = window()
+            if app.isActive { w?.makeKeyAndOrderFront(nil) }
+            let step = ActivationPlan.next(active: app.isActive, windowIsKey: w.map(\.isKeyWindow) ?? true,
+                                           regular: app.activationPolicy() == .regular)
+            AppModel.log.notice("\(ActivationPlan.logLine(request, path: path, active: app.isActive, key: app.keyWindow?.identifier?.rawValue, afterMS: wait), privacy: .public) found=\(w != nil) next=\(step.rawValue, privacy: .public)")
+            switch step {
+            case .done: return
+            case .promote:
+                _ = app.setActivationPolicy(.regular)
+                path = "regular"
+                app.activate()
+                w?.makeKeyAndOrderFront(nil)
+            case .retry:
+                app.activate()
+                w?.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
 }
 
 /// Owns the model so the Services provider exists from launch (before any window is shown).
@@ -106,8 +137,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let windows = NSApplication.shared.windows
                 guard let closing = windows.first(where: { ObjectIdentifier($0) == closingID }) else { return }
                 let rest = windows.filter { $0 !== closing && $0.isVisible }.map { String(describing: type(of: $0)) }
-                if MenuBarVisibility.hidesAppAfterClosing(String(describing: type(of: closing)), remainingVisible: rest) {
+                let name = String(describing: type(of: closing))
+                if MenuBarVisibility.hidesAppAfterClosing(name, remainingVisible: rest) {
                     NSApplication.shared.hide(nil)
+                }
+                // the Dock icon shown to get a window to the front goes with the last window (finding 172)
+                if ActivationPlan.demotesAfterClosing(name, remainingVisible: rest, regular: NSApplication.shared.activationPolicy() == .regular) {
+                    _ = NSApplication.shared.setActivationPolicy(.accessory)
+                    AppModel.log.notice("activation: back to accessory (no window open)")
                 }
             }
         }

@@ -118,7 +118,9 @@ actor ExtensionRuntime {
         watcher = w
         background.append(Task { [weak self] in
             // what changed while no extension ran: the list and every opened library (finding 72)
-            do { if try await engine.catchUp(minInterval: .zero) > 0 { self?.signalWorkingSetSoon() } } catch { await self?.noteError(error) }
+            // a check that reached the server counts as a sync, also when nothing had changed (finding 173)
+            do { if try await engine.catchUp(minInterval: .zero) > 0 { self?.signalWorkingSetSoon() }; await self?.noteSynced() }
+            catch { await self?.noteError(error) }
             await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
             for await event in await w.start() {
                 guard let self else { return }
@@ -141,10 +143,14 @@ actor ExtensionRuntime {
                 await self.drainInbox(engine)
                 if ContinuousClock.now - lastRefresh >= Self.libraryRefresh {
                     lastRefresh = .now
-                    if (try? await engine.refreshLibraries()) == true {
-                        await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
-                        self.signalWorkingSetSoon()
-                    }
+                    do {
+                        if try await engine.refreshLibraries() {
+                            await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
+                            self.signalWorkingSetSoon()
+                        }
+                        // the list carries every library's head: up to date is a sync too (finding 173)
+                        await self.noteSynced()
+                    } catch { await self.noteError(error) }
                 }
                 await self.writeStatus(engine)
                 try? await Task.sleep(for: .seconds(15))
@@ -175,7 +181,7 @@ actor ExtensionRuntime {
     /// Catch up with the server before answering a change enumeration, waiting at most `catchUpWait`.
     func catchUp(_ engine: SyncEngine) async {
         let work = Task { () -> Int in
-            do { return try await engine.catchUp() } catch { self.noteError(error); return 0 }
+            do { let n = try await engine.catchUp(); self.noteSynced(); return n } catch { self.noteError(error); return 0 }
         }
         let waited = await withTaskGroup(of: Bool.self) { g in
             g.addTask { _ = await work.value; return true }
@@ -195,6 +201,8 @@ actor ExtensionRuntime {
     }
 
     func setPush(_ on: Bool) { pushConnected = on }
+    /// A check that reached the server and brought us up to date, whether or not anything changed: what
+    /// "Last synced" shows (finding 173: accounts with nothing to transfer never showed it).
     func noteSynced() { lastSync = Date(); online = true; gate.succeeded() }
     func noteError(_ e: any Error) {
         let kind = ProviderErrors.classify(e)

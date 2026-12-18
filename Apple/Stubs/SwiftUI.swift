@@ -196,6 +196,9 @@ public protocol ToggleStyle {}
 public struct CheckboxToggleStyle: ToggleStyle { public init() {} }
 extension ToggleStyle where Self == CheckboxToggleStyle { public static var checkbox: CheckboxToggleStyle { .init() } }
 public protocol PickerStyle {}
+public protocol MenuStyle {}
+public struct ButtonMenuStyle: MenuStyle { public init() {} }
+extension MenuStyle where Self == ButtonMenuStyle { public static var button: ButtonMenuStyle { ButtonMenuStyle() } }
 public struct MenuPickerStyle: PickerStyle { public init() {} }
 extension PickerStyle where Self == MenuPickerStyle { public static var menu: MenuPickerStyle { .init() } }
 public protocol PrimitiveButtonStyle {}
@@ -253,6 +256,7 @@ extension View {
     public func labelsHidden() -> StubView { StubView() }
     public func toggleStyle<S: ToggleStyle>(_ style: S) -> StubView { StubView() }
     public func pickerStyle<S: PickerStyle>(_ style: S) -> StubView { StubView() }
+    public func menuStyle<S: MenuStyle>(_ style: S) -> StubView { StubView() }
     public func buttonStyle<S: PrimitiveButtonStyle>(_ style: S) -> StubView { StubView() }
     public func controlSize(_ size: ControlSize) -> StubView { StubView() }
     public func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> StubView { StubView() }

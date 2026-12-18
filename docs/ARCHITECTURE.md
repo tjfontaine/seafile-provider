@@ -146,6 +146,15 @@ nothing is lost if the extension isn't running.
   System Settings › Keyboard › Keyboard navigation is on; otherwise it moves between text fields and
   lists only. The app adds focus sections (each account, each footer row, the Settings list and detail)
   and makes the menu panel key when it opens, but cannot change that setting.
+- **Window activation** (findings 168, 172). Since macOS 14 activation is cooperative. Apple documents
+  that `NSApplication.activate()` and `NSRunningApplication.activate(from:options:)` are requests that
+  don't guarantee activation, and that the app in front should yield first; Finder doesn't. As a
+  menu-bar-only (accessory) app, our requests made after the menu panel closed were refused, and windows
+  opened behind Finder. The app now asks during the person's click, before the panel closes. If the
+  first check (150 ms) still finds it inactive, it switches to the regular policy, so a Dock icon shows
+  while one of its windows is open, and asks again. It returns to accessory when the last window closes.
+  The open panel for Import goes the same way. `activate(ignoringOtherApps:)` is deprecated in macOS 27
+  and isn't used. Every check logs `activation <window>: path=click|request|regular active= key=`.
 
 ## Security model
 

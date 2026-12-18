@@ -442,8 +442,20 @@ final class AppModel {
     var pendingImportFolder: URL?
 
     func beginImport(folder: URL? = nil) {
-        pendingImportFolder = folder ?? imports.chooseFolder()
-        if pendingImportFolder != nil { show(WindowID.importFolder) }
+        if let folder {
+            pendingImportFolder = folder
+            show(WindowID.importFolder)
+            return
+        }
+        // the open panel came up behind Finder (finding 172): the same activation as our windows first
+        NSApplication.shared.activate()
+        Task { @MainActor in
+            await Activation.bringForward("import-panel") { nil }
+            Self.log.notice("import panel: opening (active=\(NSApplication.shared.isActive))")
+            pendingImportFolder = imports.chooseFolder()
+            Self.log.notice("import panel: \(self.pendingImportFolder == nil ? "cancelled" : "chose a folder", privacy: .public)")
+            if pendingImportFolder != nil { show(WindowID.importFolder) }
+        }
     }
 
     /// Libraries for the import picker (writable only) or for Settings (everything but encrypted ones).

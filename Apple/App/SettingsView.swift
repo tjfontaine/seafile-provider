@@ -220,6 +220,9 @@ struct AccountDetail: View {
                                 Button(l.name) { model.openTrash(l, account: account) }
                             }
                         }
+                        // a pull-down button: its menu opens at the button, not near the Dock (finding 174)
+                        .menuStyle(.button)
+                        .fixedSize()
                         .accessibilityLabel(AccountSpeech.restoreDeleted(account.displayName))
                         .accessibilityIdentifier(A11yID.Settings.restoreDeleted(account.id))
                     }

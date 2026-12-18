@@ -102,6 +102,9 @@ open class NSBezierPath: NSObject {
     open var servicesProvider: AnyObject? { get { stub() } set { stub() } }
     open func terminate(_ sender: Any?) { stub() }
     open func activate() { stub() }
+    public enum ActivationPolicy: Int, Sendable { case regular = 0, accessory = 1, prohibited = 2 }
+    open func activationPolicy() -> NSApplication.ActivationPolicy { stub() }
+    open func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool { stub() }
     public struct ModalResponse: Equatable, Sendable {
         public let rawValue: Int
         public static let OK = ModalResponse(rawValue: 1)
@@ -131,6 +134,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
     public static let willSleepNotification = Notification.Name("NSWorkspaceWillSleepNotification")
     public static let didWakeNotification = Notification.Name("NSWorkspaceDidWakeNotification")
     @discardableResult open func open(_ url: URL) -> Bool { stub() }
+    open var frontmostApplication: NSRunningApplication? { stub() }
     open func activateFileViewerSelecting(_ fileURLs: [URL]) { stub() }
     open class OpenConfiguration: NSObject, @unchecked Sendable {
         public override init() { stub() }
@@ -140,7 +144,9 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
                               completionHandler: (@Sendable (NSRunningApplication?, (any Error)?) -> Void)? = nil) { stub() }
 }
 
-open class NSRunningApplication: NSObject, @unchecked Sendable {}
+open class NSRunningApplication: NSObject, @unchecked Sendable {
+    open var bundleIdentifier: String? { stub() }
+}
 
 open class NSPasteboard: NSObject, @unchecked Sendable {
     public struct PasteboardType: RawRepresentable, Hashable, Sendable {

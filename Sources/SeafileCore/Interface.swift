@@ -803,3 +803,39 @@ public enum AccountRowText {
     public static func help(_ a: AccountConfig) -> String { "\(a.username) on \(a.primaryURL.absoluteString)" }
     public static func caption(_ a: AccountConfig) -> String { "\(a.username) · \(a.serverHost)" }
 }
+
+/// Bringing our windows to the front (finding 172). Since macOS 14 activation is cooperative: Apple's
+/// documentation for `activate()` and `NSRunningApplication.activate(from:options:)` says a request
+/// "doesn't guarantee app activation" and that the other app should yield first, which Finder doesn't
+/// do for us. On the Mac, every activation after the menu panel closed was refused (active=false).
+/// So: ask during the person's own click, before the panel closes (it rides their event); if the
+/// first check still finds us inactive, show the Dock icon (the regular policy) while one of our
+/// windows is open, and ask again; it goes when the last one closes. `activate(ignoringOtherApps:)`
+/// is deprecated in macOS 27, so it isn't used.
+public enum ActivationPlan {
+    public enum Step: String, Sendable, Equatable {
+        case done       // active, and our window is key
+        case retry      // ask again at the next check
+        case promote    // switch to the regular policy (Dock icon) and ask again
+    }
+
+    /// What to do at a check after asking. Promotion happens once, at the first check that finds the app
+    /// inactive while it is still an accessory (menu bar only) app.
+    public static func next(active: Bool, windowIsKey: Bool, regular: Bool) -> Step {
+        if active && windowIsKey { return .done }
+        if !active && !regular { return .promote }
+        return .retry
+    }
+
+    /// The Dock icon goes with the last window a person works in (the status item and menu panel don't
+    /// count): the same rule as hiding the app after closing (finding 159d).
+    public static func demotesAfterClosing(_ closing: String, remainingVisible: [String], regular: Bool) -> Bool {
+        regular && MenuBarVisibility.hidesAppAfterClosing(closing, remainingVisible: remainingVisible)
+    }
+
+    /// The log line for one check, so the Mac's log says which path ran.
+    public static func logLine(_ request: String, path: String, active: Bool, key: String?, afterMS: Int) -> String {
+        "activation \(request): path=\(path) active=\(active) key=\(key ?? "none") after \(afterMS) ms"
+    }
+}
+
