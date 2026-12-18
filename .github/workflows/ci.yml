@@ -34,7 +34,7 @@ jobs:
           v=6.4.4; base="https://download.swift.org/swift-$v-release/ubuntu2604/swift-$v-RELEASE"
           f="swift-$v-RELEASE-ubuntu26.04.tar.gz"
           curl -fsSLO "$base/$f" && curl -fsSLO "$base/$f.sig"
-          curl -fsSL https://swift.org/keys/all-keys.asc | gpg --batch --import -
+          curl -fsSL --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
           gpg --batch --verify "$f.sig" "$f"
           sudo mkdir -p /opt/swift && sudo tar -xzf "$f" -C /opt/swift --strip-components=1
           echo /opt/swift/usr/bin >> "$GITHUB_PATH"
