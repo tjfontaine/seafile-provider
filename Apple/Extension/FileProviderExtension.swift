@@ -1,8 +1,8 @@
 /// The replicated File Provider extension: one instance per domain (account). Every call is translated
 /// into a SyncEngine call on a Task; the returned Progress cancels that Task. Decisions live in SeafileCore.
 ///
-/// VERIFY-ON-MAC: completion-handler parameter types and `@Sendable` annotations as imported by the
-/// macOS 27 SDK. Handlers are wrapped in `Unchecked` so this compiles whether or not they are Sendable.
+/// Signatures follow Apple's declarations (Apple/Stubs/APPLE-DECLARATIONS.md). The replicated-extension
+/// completion handlers are not `@Sendable` there, so they are wrapped in `Unchecked` to cross into Tasks.
 final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, @unchecked Sendable {
     let domain: NSFileProviderDomain
     let runtime: ExtensionRuntime
@@ -122,7 +122,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let mtime = flatten(item.contentModificationDate)
         let failOnConflict = Self.failOnConflict(options)
         // macOS 26: an app asked for this upload now (e.g. Save). We never batch uploads, so every upload
-        // already goes out immediately; noted for the log only. VERIFY-ON-MAC: option name.
+        // already goes out immediately; noted for the log only.
         if options.contains(.isImmediateUploadRequestByPresentingApplication) { runtime.log.debug("immediate upload requested") }
         let staged: String?
         do { staged = changed.contains(.contents) ? try newContents.map { try rt.staging.stage($0) } : nil } catch {
@@ -183,11 +183,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
 
     // MARK: macOS 26+ options
 
-    /// VERIFY-ON-MAC: `NSFileProviderModifyItemOptions.failOnConflict` (macOS 26). When set, the caller wants
+    /// `NSFileProviderModifyItemOptions.failOnConflict` (macOS 26). When set, the caller wants
     /// an error instead of our keep-both handling.
     static func failOnConflict(_ options: NSFileProviderModifyItemOptions) -> Bool { options.contains(.failOnConflict) }
 
-    /// VERIFY-ON-MAC: `NSFileProviderError.Code.localVersionConflictingWithServer` (macOS 26).
+    /// `NSFileProviderError.Code.localVersionConflictingWithServer` (macOS 26).
     static func conflictError() -> NSError { NSFileProviderError(.localVersionConflictingWithServer) as NSError }
 }
 

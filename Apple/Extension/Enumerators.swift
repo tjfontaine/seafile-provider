@@ -51,7 +51,7 @@ final class ContainerEnumerator: NSObject, NSFileProviderEnumerator, @unchecked 
         observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
     }
 
-    func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
+    func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
         let done = Unchecked(completionHandler), rt = runtime
         Task { done.value(Paging.anchor((try? await rt.engine().currentAnchor()) ?? 0)) }
     }
@@ -101,7 +101,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
         }
     }
 
-    func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
+    func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
         let done = Unchecked(completionHandler), rt = runtime
         Task { done.value(Paging.anchor((try? await rt.engine().currentAnchor()) ?? 0)) }
     }

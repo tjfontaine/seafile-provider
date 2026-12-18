@@ -1,8 +1,9 @@
 /// Shows Seafile's SSO page in a system browser sheet. Seafile's client SSO doesn't redirect to an app
 /// scheme: the app polls the server (SignInFlow) and closes this session when the token arrives.
 ///
-/// VERIFY-ON-MAC: `ASWebAuthenticationSession(url:callback:completionHandler:)` with `.customScheme` (macOS 14.4+);
-/// the scheme is never called back, so the session ends by `cancel()` from the poller or by the person.
+/// `ASWebAuthenticationSession(url:callback:completionHandler:)` with `.customScheme` (macOS 14.4+, per Apple docs).
+/// The scheme is never called back, so the session ends by `cancel()` from the poller or by the person.
+/// VERIFY-ON-MAC: that `cancel()` closes the sheet cleanly and the IdP session is reused.
 @MainActor
 final class SSOSession: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
@@ -19,7 +20,8 @@ final class SSOSession: NSObject, ASWebAuthenticationPresentationContextProvidin
 
     func close() { session?.cancel(); session = nil }
 
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { NSApplication.shared.keyWindow ?? NSWindow() }
+    // The protocol is @MainActor (Apple docs), like this class.
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        NSApplication.shared.keyWindow ?? NSWindow()
     }
 }

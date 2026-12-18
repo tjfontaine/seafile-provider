@@ -1,31 +1,35 @@
 // Server-side name search surfaced in Finder and Spotlight's "search in Seafile" (macOS 26+).
 //
-// VERIFY-ON-MAC: the type names (`NSFileProviderSearching`, `NSFileProviderSearchEnumerator`,
-// `NSFileProviderStringSearchRequest`, `NSFileProviderSearchResult`) come from Apple's documentation index
-// (macOS 26.0); the member signatures below (`searchEnumerator(for:request:)`, `query`, the observer calls,
-// and whether results must be `NSFileProviderSearchResult` rather than items) were not checked against the
-// SDK. If they differ, fix them here or delete this file and the domain's `supportsStringSearchRequest`;
-// nothing else depends on it. The search itself is
-// `SyncEngine.search(_:)` (name search on the server, then mapped to known items).
+// Signatures follow Apple's declarations (Apple/Stubs/APPLE-DECLARATIONS.md): `searchEnumerator(for:)`
+// takes only the request; results are `NSFileProviderSearchResult`s, which FileProviderItem satisfies; the
+// first page is nil. The search itself is `SyncEngine.search(_:limit:)` (name search on the server, mapped
+// to known items). One page: the server answers in one go, cut to what the system asked for.
+extension FileProviderItem: NSFileProviderSearchResult {}
+
 extension FileProviderExtension: NSFileProviderSearching {
-    func searchEnumerator(for searchRequest: NSFileProviderStringSearchRequest, request: NSFileProviderRequest) throws -> NSFileProviderSearchEnumerator {
-        SearchEnumerator(text: searchRequest.query, runtime: runtime)
+    func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator {
+        SearchEnumerator(text: request.query, limit: request.desiredNumberOfResults, runtime: runtime)
     }
 }
 
 final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator, @unchecked Sendable {
     let text: String
+    let limit: Int
     let runtime: ExtensionRuntime
-    init(text: String, runtime: ExtensionRuntime) { self.text = text; self.runtime = runtime }
+    init(text: String, limit: Int, runtime: ExtensionRuntime) {
+        self.text = text; self.limit = limit > 0 ? min(limit, 500) : 200; self.runtime = runtime
+    }
 
     func invalidate() {}
 
-    func enumerateSearchResults(for observer: NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage) {
-        let obs = Unchecked(observer), rt = runtime, text = self.text
+    func enumerateSearchResults(for observer: any NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage?) {
+        let perPage = observer.maximumNumberOfResultsPerPage
+        let obs = Unchecked(observer), rt = runtime, text = self.text, limit = self.limit
         Task {
             do {
                 let engine = try await rt.engine()
-                let hits = try await rt.track { try await engine.search(text) }
+                var hits = try await rt.track { try await engine.search(text, limit: limit) }
+                if perPage > 0, hits.count > perPage { hits = Array(hits.prefix(perPage)) }
                 obs.value.didEnumerate(hits.map(FileProviderItem.init))
                 obs.value.finishEnumerating(upTo: nil)
             } catch {

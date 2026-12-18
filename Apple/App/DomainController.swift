@@ -7,7 +7,7 @@ enum DomainController {
         try await NSFileProviderManager.add(d)
     }
 
-    /// VERIFY-ON-MAC: `NSFileProviderDomain.supportsStringSearchRequest` (macOS 26): lets Finder and
+    /// `NSFileProviderDomain.supportsStringSearchRequest` (macOS 26): lets Finder and
     /// Spotlight search the server through the extension's NSFileProviderSearching conformance.
     static func configure(_ d: NSFileProviderDomain) {
         d.supportsStringSearchRequest = true

@@ -76,19 +76,21 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
 
 public typealias ASPresentationAnchor = NSWindow
 
-public protocol ASWebAuthenticationPresentationContextProviding: NSObjectProtocol {
+@MainActor public protocol ASWebAuthenticationPresentationContextProviding: NSObjectProtocol {
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor
 }
 
 open class ASWebAuthenticationSession: NSObject, @unchecked Sendable {
-    public struct Callback: Sendable {
-        public static func customScheme(_ scheme: String) -> Callback { stub() }
-        public static func https(host: String, path: String) -> Callback { stub() }
+    open class Callback: NSObject, @unchecked Sendable {
+        open class func customScheme(_ customScheme: String) -> Self { stub() }
+        open class func https(host: String, path: String) -> Self { stub() }
+        open func matchesURL(_ url: URL) -> Bool { stub() }
     }
     public typealias CompletionHandler = (URL?, (any Error)?) -> Void
     public init(url URL: URL, callback: Callback, completionHandler: @escaping CompletionHandler) { stub() }
     open var presentationContextProvider: (any ASWebAuthenticationPresentationContextProviding)? { get { stub() } set { stub() } }
     open var prefersEphemeralWebBrowserSession: Bool { get { stub() } set { stub() } }
+    open var canStart: Bool { stub() }
     open func start() -> Bool { stub() }
     open func cancel() { stub() }
 }
@@ -96,7 +98,7 @@ open class ASWebAuthenticationSession: NSObject, @unchecked Sendable {
 // MARK: FileProviderUI
 
 open class FPUIActionExtensionContext: NSObject, @unchecked Sendable {
-    open var domainIdentifier: NSFileProviderDomainIdentifier { stub() }
+    open var domainIdentifier: NSFileProviderDomainIdentifier? { stub() }
     open func completeRequest() { stub() }
     open func cancelRequest(withError error: any Error) { stub() }
 }

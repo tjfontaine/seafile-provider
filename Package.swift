@@ -33,7 +33,7 @@ let package = Package(
 // uses Apple/project.yml and never sees these targets.
 #if os(Linux)
 package.targets += [
-    .target(name: "AppleStubs", path: "Apple/Stubs", exclude: ["README.md"]),
+    .target(name: "AppleStubs", path: "Apple/Stubs", exclude: ["README.md", "APPLE-DECLARATIONS.md", "apple-symbols.txt"]),
     .target(name: "ProviderShared", dependencies: ["SeafileCore", "AppleStubs"], path: "Apple/Shared"),
     .target(name: "ProviderExtension", dependencies: ["ProviderShared"], path: "Apple/Extension",
             exclude: ["Info.plist", "Extension.entitlements"]),

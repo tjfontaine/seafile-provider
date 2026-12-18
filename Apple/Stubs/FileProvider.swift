@@ -24,7 +24,7 @@ public struct NSFileProviderExtensionActionIdentifier: RawRepresentable, Hashabl
     public init(rawValue: String) { self.rawValue = rawValue }
 }
 
-/// macOS 27: per-item folder enumeration policy (VERIFY-ON-MAC: case names and raw values).
+/// macOS 27: per-item folder enumeration policy (Apple docs: inherited, materializeEagerly, materializeLazily).
 public enum NSFileProviderNamespacePolicy: Int, Sendable { case inherited = 0, materializeEagerly = 1, materializeLazily = 2 }
 
 open class NSFileProviderDomain: NSObject, @unchecked Sendable {
@@ -32,7 +32,7 @@ open class NSFileProviderDomain: NSObject, @unchecked Sendable {
     open var identifier: NSFileProviderDomainIdentifier { stub() }
     open var displayName: String { stub() }
     open var isHidden: Bool { get { stub() } set { stub() } }
-    /// macOS 26 (VERIFY-ON-MAC).
+    /// macOS 26.
     open var supportsStringSearchRequest: Bool { get { stub() } set { stub() } }
 }
 
@@ -95,9 +95,9 @@ public struct NSFileProviderModifyItemOptions: OptionSet, Sendable {
     public let rawValue: UInt
     public init(rawValue: UInt) { self.rawValue = rawValue }
     public static let mayAlreadyExist = Self(rawValue: 1 << 0)
-    /// macOS 26 (VERIFY-ON-MAC).
+    /// macOS 26.
     public static let failOnConflict = Self(rawValue: 1 << 1)
-    /// macOS 26 (VERIFY-ON-MAC): an app asked for the upload to happen now (e.g. Save).
+    /// macOS 26: an app asked for the upload to happen now (e.g. Save).
     public static let isImmediateUploadRequestByPresentingApplication = Self(rawValue: 1 << 2)
 }
 
@@ -129,8 +129,9 @@ public struct NSFileProviderPage: RawRepresentable, Hashable, Sendable {
     public let rawValue: Data
     public init(rawValue: Data) { self.rawValue = rawValue }
     public init(_ rawValue: Data) { self.rawValue = rawValue }
-    public static let initialPageSortedByDate = NSFileProviderPage(rawValue: Data([0]))
-    public static let initialPageSortedByName = NSFileProviderPage(rawValue: Data([1]))
+    // Imported as NSData constants, not pages (Apple docs).
+    nonisolated(unsafe) public static let initialPageSortedByDate = NSData(bytes: [0] as [UInt8], length: 1)
+    nonisolated(unsafe) public static let initialPageSortedByName = NSData(bytes: [1] as [UInt8], length: 1)
 }
 
 public struct NSFileProviderSyncAnchor: RawRepresentable, Hashable, Sendable {
@@ -139,7 +140,7 @@ public struct NSFileProviderSyncAnchor: RawRepresentable, Hashable, Sendable {
     public init(_ rawValue: Data) { self.rawValue = rawValue }
 }
 
-/// Objective-C optional requirements are modelled as protocol-extension defaults, so implementations
+/// Declarations follow Stubs/APPLE-DECLARATIONS.md (scripts/apple-decls.py). Objective-C optional requirements are modelled as protocol-extension defaults, so implementations
 /// may provide them (as on the Mac) and callers reading them through the protocol get an optional.
 public protocol NSFileProviderItemProtocol: NSObjectProtocol {
     var itemIdentifier: NSFileProviderItemIdentifier { get }
@@ -179,7 +180,7 @@ public protocol NSFileProviderEnumerator: NSObjectProtocol {
     func invalidate()
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage)
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor)
-    func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void)
+    func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void)
 }
 
 public protocol NSFileProviderEnumerating: NSObjectProtocol {
@@ -223,22 +224,32 @@ public protocol NSFileProviderCustomAction: NSObjectProtocol {
                        completionHandler: @escaping ((any Error)?) -> Void) -> Progress
 }
 
-// macOS 26 search. Type names are from Apple's documentation index; member signatures are a best reading
-// (VERIFY-ON-MAC, see Apple/Extension/Search.swift).
+// macOS 26 search (Apple docs).
 open class NSFileProviderStringSearchRequest: NSObject, @unchecked Sendable {
     open var query: String { stub() }
+    open var desiredNumberOfResults: Int { stub() }
+}
+public protocol NSFileProviderSearchResult {
+    var itemIdentifier: NSFileProviderItemIdentifier { get }
+    var filename: String { get }
+    var creationDate: Date? { get }
+    var contentModificationDate: Date? { get }
+    var lastUsedDate: Date? { get }
+    var contentType: UTType { get }
+    var documentSize: NSNumber? { get }
 }
 public protocol NSFileProviderSearchEnumerationObserver: NSObjectProtocol {
-    func didEnumerate(_ items: [NSFileProviderItem])
+    func didEnumerate(_ searchResults: [any NSFileProviderSearchResult])
     func finishEnumerating(upTo nextPage: NSFileProviderPage?)
     func finishEnumeratingWithError(_ error: any Error)
+    var maximumNumberOfResultsPerPage: Int { get }
 }
 public protocol NSFileProviderSearchEnumerator: NSObjectProtocol {
+    func enumerateSearchResults(for observer: any NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage?)
     func invalidate()
-    func enumerateSearchResults(for observer: NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage)
 }
 public protocol NSFileProviderSearching: NSObjectProtocol {
-    func searchEnumerator(for searchRequest: NSFileProviderStringSearchRequest, request: NSFileProviderRequest) throws -> NSFileProviderSearchEnumerator
+    func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator
 }
 
 public struct NSFileProviderError: Error, Sendable {
@@ -246,8 +257,9 @@ public struct NSFileProviderError: Error, Sendable {
         case notAuthenticated = -1000, filenameCollision = -1001, syncAnchorExpired = -1002 // pageExpired shares -1002 on the Mac
         case insufficientQuota = -1003, serverUnreachable = -1004, noSuchItem = -1005, deletionRejected = -1006
         case directoryNotEmpty = -1007, providerNotFound = -2001, cannotSynchronize = -2005
-        /// macOS 26 (VERIFY-ON-MAC).
+        /// macOS 26. (Raw value not documented; nothing here depends on it.)
         case localVersionConflictingWithServer = -2010
+        public static var pageExpired: Code { .syncAnchorExpired }
     }
     public let code: Code
     public init(_ code: Code, userInfo: [String: Any] = [:]) { self.code = code }

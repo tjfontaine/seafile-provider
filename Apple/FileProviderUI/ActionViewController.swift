@@ -1,8 +1,8 @@
 /// Finder actions that need UI or must leave the sandboxed extension: "Open in Seafile (browser)" and
 /// "Why is this here?" for keep-both copies. Declared in this target's Info.plist (NSExtensionFileProviderActions).
 ///
-/// VERIFY-ON-MAC: FPUIActionExtensionViewController's override points (`prepare(forAction:itemIdentifiers:)`,
-/// `prepare(forError:)`) and whether NSWorkspace.open works from this extension (fallback: show the link).
+/// The override points match Apple's declarations (Stubs/APPLE-DECLARATIONS.md).
+/// VERIFY-ON-MAC: whether NSWorkspace.open works from this extension (fallback: show the link).
 final class ActionViewController: FPUIActionExtensionViewController {
     enum Action {
         static let openInBrowser = "org.example.seafile-provider.action.open-in-browser"
@@ -10,7 +10,10 @@ final class ActionViewController: FPUIActionExtensionViewController {
     }
 
     override func prepare(forAction actionIdentifier: String, itemIdentifiers: [NSFileProviderItemIdentifier]) {
-        let accountID = extensionContext.domainIdentifier.rawValue
+        guard let accountID = extensionContext.domainIdentifier?.rawValue else {
+            extensionContext.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
+            return
+        }
         let ids = itemIdentifiers.map(ItemID.init)
         switch actionIdentifier {
         case Action.openInBrowser:

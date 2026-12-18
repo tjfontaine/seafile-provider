@@ -32,14 +32,19 @@ EOT
   dc up -d --remove-orphans
   . "$envf"
   for _ in $(seq 1 90); do
-    curl -fsS "http://127.0.0.1:$SCRATCH_PORT/api2/ping/" >/dev/null 2>&1 && { echo "scratch seafile up on 127.0.0.1:$SCRATCH_PORT"; exit 0; }
+    if curl -fsS "http://127.0.0.1:$SCRATCH_PORT/api2/ping/" >/dev/null 2>&1; then
+      [ -f "$envdir/notify" ] || { echo "scratch seafile up on 127.0.0.1:$SCRATCH_PORT"; exit 0; }
+      # with --notify, also wait for the notification server through nginx
+      curl -fsS "http://127.0.0.1:$SCRATCH_PORT/notification/ping" 2>/dev/null | grep -q pong &&
+        { echo "scratch seafile up on 127.0.0.1:$SCRATCH_PORT (with notification server)"; exit 0; }
+    fi
     sleep 5
   done
-  echo "scratch seafile did not answer /api2/ping/ in 450 s" >&2; exit 1 ;;
+  echo "scratch seafile did not become ready in 450 s" >&2; exit 1 ;;
 stop) dc stop ;;  # keep data and secrets; "up" starts it again
 down) dc down -v; rm -f "$envf" ;;
 env) . "$envf"; echo "export SEAFILE_TEST_URL=http://127.0.0.1:$SCRATCH_PORT SEAFILE_TEST_USER=$SEAFILE_ADMIN_EMAIL SEAFILE_TEST_PASSWORD=$SEAFILE_ADMIN_PASSWORD"
      [ -f "$envdir/notify" ] && echo "export SEAFILE_TEST_NOTIFICATION=1"; true ;;
-logs) dc logs --tail 100 seafile ;;
+logs) dc logs --tail 100 seafile; [ -f "$envdir/notify" ] && dc logs --tail 50 notification-server; true ;;
 *) echo "usage: $0 up [--notify|--no-notify]|stop|down|env|logs" >&2; exit 2 ;;
 esac

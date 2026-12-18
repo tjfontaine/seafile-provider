@@ -46,7 +46,7 @@ extension ContentPolicy {
 }
 
 extension NamespacePolicy {
-    /// VERIFY-ON-MAC: `NSFileProviderNamespacePolicy` case names (macOS 27).
+    /// `NSFileProviderNamespacePolicy` (macOS 27; case names per Apple docs).
     public var fileProvider: NSFileProviderNamespacePolicy {
         switch self {
         case .inherited: .inherited
@@ -143,8 +143,9 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Se
     public var documentSize: NSNumber? { item.isDirectory ? nil : NSNumber(value: item.size) }
     public var contentModificationDate: Date? { item.kind == .library ? nil : item.mtime }
     public var creationDate: Date? { nil }
+    public var lastUsedDate: Date? { nil }
     public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
-    /// macOS 27: lazy listing for libraries, eager for pinned folders (VERIFY-ON-MAC).
+    /// macOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }
     public var isUploaded: Bool { !item.hasLocalChanges }
     public var isUploading: Bool { item.hasLocalChanges }
