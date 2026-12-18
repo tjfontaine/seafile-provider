@@ -229,3 +229,19 @@ public actor SignalDebouncer {
     /// Signals from synchronous code.
     public nonisolated func poke() { Task { await self.signal() } }
 }
+
+/// The last sync shown before this run of the extension has synced (finding 169b: accounts that hadn't
+/// synced since the status file gained the field never showed "Last synced"). The status file's time
+/// wins; else the newest write to the account's state database (every sync ends in one), never a time
+/// in the future.
+public enum LastSyncSeed {
+    public static func seed(status: Date?, stateFiles: [URL], now: Date = Date()) -> Date? {
+        if let status { return status }
+        let dates = stateFiles.compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }
+        return dates.filter { $0 <= now }.max()
+    }
+
+    public static func stateFiles(in directory: URL) -> [URL] {
+        ["state.db", "state.db-wal"].map { directory.appendingPathComponent($0) }
+    }
+}

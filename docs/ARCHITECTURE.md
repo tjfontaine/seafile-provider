@@ -117,6 +117,22 @@ nothing is lost if the extension isn't running.
 
 ### Platform limits in the app
 
+- **Finder's Trash** (findings 151, 160, 167). The domain syncs the trash (`supportsSyncingTrash`), so
+  Move to Trash reaches the extension as a reparent to `.trashContainer`. The item goes to the library's
+  trash on the server, which keeps it for its retention period, and Finder shows no "deleted
+  immediately" dialog. Apple documents that the system sets a trashed item's parent to
+  `.trashContainer` and that the extension "must enumerate all trashed items on request". On the Mac
+  the system never made that request: no trash enumerator was created and the trash item was never
+  looked up, even with Finder's Trash window open, so the window stayed empty. No documented domain
+  setting or item capability puts a provider's trash in that window. Finder merges `~/.Trash` and iCloud
+  Drive's own trash. So the documented way back is Settings › Accounts › Restore Deleted Files, which
+  opens the library's trash on the website. The app no longer mentions Put Back. The trash enumerator,
+  the trash container item and Put Back stay in the extension for the day the system asks.
+- **Keep-both copy names carry the device name** (finding 169c). A copy this Mac makes is named
+  "<name> (<device name>, <date>)<.ext>". The device name defaults to the Mac's computer name and can be
+  changed under Options when signing in. The copy is uploaded, so anyone the library is shared with sees
+  that name. Copies the server makes use the account's username instead ("SFConflict <user> <date>").
+
 - **A hidden menu bar item** (finding 157). macOS 26 lets a person hide any app's item under System
   Settings › Menu Bar. No API reports that switch. The app infers it from its own status bar window
   (`NSStatusBarWindow` visible and not occluded) and logs what it saw. When that reads hidden at launch

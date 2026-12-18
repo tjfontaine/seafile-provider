@@ -64,11 +64,16 @@ struct WindowRouter: ViewModifier {
                 // the menu panel closing gave the previous app (Finder) the front again (finding 165):
                 // activate once the window is up and make it key
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(150))
-                    NSApplication.shared.activate()
-                    let w = NSApplication.shared.windows.first { $0.isVisible && MenuBarVisibility.isWindow(for: request, identifier: $0.identifier?.rawValue) }
-                    w?.makeKeyAndOrderFront(nil)
-                    AppModel.log.notice("window \(request, privacy: .public): \(w == nil ? "not found" : "made key", privacy: .public)")
+                    for wait in [150, 300, 600] {
+                        try? await Task.sleep(for: .milliseconds(wait))
+                        NSApplication.shared.activate()
+                        let w = NSApplication.shared.windows.first { $0.isVisible && MenuBarVisibility.isWindow(for: request, identifier: $0.identifier?.rawValue) }
+                        w?.makeKeyAndOrderFront(nil)
+                        let app = NSApplication.shared
+                        // finding 168: "made key" was logged while Finder stayed in front; log what is true
+                        AppModel.log.notice("window \(request, privacy: .public): found=\(w != nil) active=\(app.isActive) key=\(app.keyWindow?.identifier?.rawValue ?? "none", privacy: .public) after \(wait) ms")
+                        if app.isActive, w?.isKeyWindow == true { break }
+                    }
                 }
             }
             .task { model.launched() }

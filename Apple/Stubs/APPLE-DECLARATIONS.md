@@ -4746,3 +4746,11 @@ class NSRunningApplication
 ```swift
 func makeKeyAndOrderFront(_ sender: Any?)
 ```
+
+## isActive
+
+`appkit/nsapplication/isactive` · macOS ?+
+
+```swift
+var isActive: Bool { get }
+```

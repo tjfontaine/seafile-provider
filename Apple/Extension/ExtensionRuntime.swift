@@ -30,7 +30,8 @@ actor ExtensionRuntime {
         accountID = domainID.rawValue
         // the last sync survives a restart of the extension (finding 166: "Last synced" showed only for
         // accounts synced since launch)
-        lastSync = AppGroup.status(domainID.rawValue).read()?.lastSync
+        lastSync = LastSyncSeed.seed(status: AppGroup.status(domainID.rawValue).read()?.lastSync,
+                                     stateFiles: LastSyncSeed.stateFiles(in: AppGroup.stateDirectory(domainID.rawValue)))
         staging = StagingArea(directory: AppGroup.stateDirectory(domainID.rawValue).appendingPathComponent("staging", isDirectory: true))
         workingSetSignal = SignalDebouncer { [domainID, displayName] in
             let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))

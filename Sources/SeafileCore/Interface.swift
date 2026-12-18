@@ -49,7 +49,11 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
 
     /// The menu bar item's VoiceOver label (finding 159b): the overall state only, the one the glyph
     /// shows, "Seafile: up to date", "Seafile: 1 needs a look".
-    public func title(needsALook: Int) -> String { "Seafile: " + phrase(needsALook: needsALook) }
+    /// Without the app's name: VoiceOver already says it (finding 169a: "Seafile, Seafile: up to date").
+    public func title(needsALook: Int) -> String {
+        let p = phrase(needsALook: needsALook)
+        return p.prefix(1).uppercased() + p.dropFirst()
+    }
 }
 
 /// Accounts whose server isn't answering (finding 148): one account's watcher seeing it means every
@@ -454,8 +458,10 @@ extension WebLinks {
         return c?.url
     }
 
-    /// Finding 151: Move to Trash goes to the library trash, and Put Back restores from it.
-    public static let deletedFilesNote = "Items you move to the Trash are kept in the library's trash on the server. Put Back restores them. After you empty the Trash, you can still restore them from the website for a while."
+    /// Finding 151: Move to Trash goes to the library trash. Finding 167: Finder's Trash window doesn't
+    /// list them (the system never asks for our trash), so the way back is Restore Deleted Files, not Put
+    /// Back.
+    public static let deletedFilesNote = "Items you move to the Trash go to the library's trash on the server, not to the Trash on this Mac. To get one back, choose Seafile Settings › Accounts › Restore Deleted Files, which opens the library's trash on the website."
 }
 
 // MARK: Finder action sheet (findings 132, 134)
@@ -556,7 +562,7 @@ public enum SettingsText {
     public static let openAtLogin = "Open at Login"
     public static let openAtLoginFooter = "Seafile needs to be open to notice changes made on other devices and on the website."
     public static let librariesHeading = "Show in Finder"
-    public static let librariesFooter = "Hidden libraries stay on the server and on the website."
+    public static let librariesFooter = "Hidden libraries stay on the server and on the website. Restore Deleted Files opens a library's trash on the website, where items you moved to the Trash are kept."
     public static let librariesSignedOut = "Sign in to choose which libraries appear in Finder."
     public static let librariesFailed = "Couldn't load your libraries."
     public static let librariesEmpty = "This account has no libraries yet."

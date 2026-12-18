@@ -147,3 +147,4 @@ appkit/nsworkspace/openconfiguration/createsnewapplicationinstance
 appkit/nsworkspace/openapplication(at:configuration:completionhandler:)
 appkit/nsrunningapplication
 appkit/nswindow/makekeyandorderfront(_:)
+appkit/nsapplication/isactive

@@ -69,8 +69,8 @@ import Testing
         let now = Date()
         let s = StatusSnapshot(accountID: "a", state: .upToDate, lastSync: now.addingTimeInterval(-600))
         #expect(s.shown(serverUnreachable: true).line(now: now) == "Can't reach the server. Last synced 10 minutes ago.")
-        #expect(MenuBarState.offline.title(needsALook: 0) == "Seafile: can't reach the server")
-        #expect(MenuBarState.upToDate.title(needsALook: 0) == "Seafile: up to date")
+        #expect(MenuBarState.offline.title(needsALook: 0) == "Can't reach the server")
+        #expect(MenuBarState.upToDate.title(needsALook: 0) == "Up to date")
         #expect(Set(MenuBarState.allCases.map { $0.phrase(needsALook: 1) }).count == MenuBarState.allCases.count)
         // one account's watcher seeing the server down marks every account on that server
         let a = Self.account("A"), b = Self.account("B", user: "sam@example.org"), c = Self.account("C", url: "https://other.example.org")
@@ -228,8 +228,8 @@ import Testing
         #expect(row.contains(".accessibilityElement(children: .contain)") && !row.contains("children: .combine"))
         #expect(look.contains(".accessibilityActions {"))
 
-        #expect(MenuBarState.needsALook.title(needsALook: 1) == "Seafile: 1 item needs a look")
-        #expect(MenuBarState.upToDate.title(needsALook: 0) == "Seafile: up to date")
+        #expect(MenuBarState.needsALook.title(needsALook: 1) == "1 item needs a look")
+        #expect(MenuBarState.upToDate.title(needsALook: 0) == "Up to date")
         for state in MenuBarState.allCases {
             #expect(!state.title(needsALook: 2).contains("account"))
         }

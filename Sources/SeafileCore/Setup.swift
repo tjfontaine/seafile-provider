@@ -114,7 +114,9 @@ public enum ContainerAnswer: Sendable, Equatable {
 
 public enum ProviderContainers {
     /// `NSFileProviderDomain.supportsSyncingTrash`: yes since finding 151. Move to Trash deletes into the
-    /// library trash on the server, Finder's Trash lists those items, and Put Back restores them.
+    /// library trash on the server (no "deleted immediately" dialog). Finder's Trash window doesn't list
+    /// those items on the Mac (finding 167); Restore Deleted Files in Settings is the way back. The trash
+    /// enumerator and Put Back stay, for when the system does ask.
     public static let syncsTrash = true
 
     public static func answer(for id: ItemID) -> ContainerAnswer { .items(id) }

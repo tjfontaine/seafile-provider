@@ -168,11 +168,57 @@ import Testing
         #expect(old.shown(serverUnreachable: false, signedInAt: t).state != .signedOut)
         let fresh = StatusSnapshot(accountID: "a", state: .signedOut, updated: t.addingTimeInterval(5))
         #expect(fresh.shown(serverUnreachable: false, signedInAt: t).state == .signedOut)
-        #expect(try Self.src("Extension/ExtensionRuntime.swift").contains("lastSync = AppGroup.status(domainID.rawValue).read()?.lastSync"))
+        #expect(try Self.src("Extension/ExtensionRuntime.swift").contains("lastSync = LastSyncSeed.seed(status: AppGroup.status(domainID.rawValue).read()?.lastSync"))
         let menu = try Self.src("App/MenuView.swift")
         let block = MacBatchTests.slice(menu, from: "struct AccountBlock", to: "/// Running:")
         #expect(block.contains(".accessibilityElement(children: .contain)\n        // heard without entering the group (finding 166)\n        .accessibilityLabel(AccountSpeech.summary("))
         let diag = try Self.src("App/DiagnosticsView.swift")
         #expect(!MacBatchTests.slice(diag, from: "Picker(\"Account\"", to: ".frame(maxWidth").contains(".accessibilityLabel("))
+    }
+
+    // MARK: 167-169
+
+    /// Finding 167: Finder's Trash window doesn't list our trash; the app points to Restore Deleted Files
+    /// and no longer promises Put Back. The server trash behaviour stays.
+    @Test func f167_restoreDeletedFilesIsTheWayBack() throws {
+        #expect(!WebLinks.deletedFilesNote.contains("Put Back"))
+        #expect(WebLinks.deletedFilesNote.contains("Restore Deleted Files"))
+        #expect(SettingsText.librariesFooter.contains("Restore Deleted Files"))
+        #expect(ProviderContainers.syncsTrash)
+        let arch = try String(contentsOf: MacBatchTests.apple.deletingLastPathComponent().appendingPathComponent("docs/ARCHITECTURE.md"), encoding: .utf8)
+        #expect(arch.contains("**Finder's Trash**") && arch.contains("**Keep-both copy names carry the device name**"))
+    }
+
+    /// Finding 168: a window opened from the menu opens after the panel has closed, and the app logs
+    /// whether it is really active and which window is key.
+    @Test func f168_panelClosesBeforeTheWindowOpens() throws {
+        let menu = try Self.src("App/MenuView.swift")
+        let from = MacBatchTests.slice(menu, from: "func fromMenu(", to: "/// Makes the menu bar extra")
+        #expect(from.contains("dismiss()"))
+        let d = from.range(of: "dismiss()"), o = from.range(of: "open()")
+        #expect(d != nil && o != nil && d!.lowerBound < o!.lowerBound)
+        for title in ["Settings…", "Add Account…", "Import Folder…"] {
+            #expect(MacBatchTests.slice(menu, from: "Button(\"\(title)\")", to: ".keyboardShortcut").contains("fromMenu {"), "\(title)")
+        }
+        let app = try Self.src("App/SeafileProviderApp.swift")
+        #expect(app.contains("active=\\(app.isActive)"))
+    }
+
+    /// Finding 169: (a) the status item's label doesn't repeat the app's name; (b) "Last synced" is
+    /// seeded from the state database when the status file has none.
+    @Test func f169_labelAndLastSyncSeed() throws {
+        #expect(MenuBarState.upToDate.title(needsALook: 0) == "Up to date")
+        #expect(MenuBarState.allCases.allSatisfy { !$0.title(needsALook: 1).contains("Seafile") })
+        let dir = SecurityFixTests.tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let files = LastSyncSeed.stateFiles(in: dir)
+        #expect(LastSyncSeed.seed(status: nil, stateFiles: files) == nil)
+        try Data("x".utf8).write(to: files[0])
+        let then = Date(timeIntervalSince1970: 1_800_000_000)
+        try FileManager.default.setAttributes([.modificationDate: then], ofItemAtPath: files[0].path)
+        #expect(LastSyncSeed.seed(status: nil, stateFiles: files, now: then.addingTimeInterval(60)) == then)
+        let known = then.addingTimeInterval(-3600)
+        #expect(LastSyncSeed.seed(status: known, stateFiles: files) == known)
+        #expect(LastSyncSeed.seed(status: nil, stateFiles: files, now: then.addingTimeInterval(-60)) == nil) // never in the future
     }
 }

@@ -97,6 +97,7 @@ open class NSBezierPath: NSObject {
     nonisolated public static let didBecomeActiveNotification = Notification.Name("NSApplicationDidBecomeActiveNotification")
     open func hide(_ sender: Any?) { stub() }
     open var keyWindow: NSWindow? { stub() }
+    open var isActive: Bool { stub() }
     open var windows: [NSWindow] { stub() }
     open var servicesProvider: AnyObject? { get { stub() } set { stub() } }
     open func terminate(_ sender: Any?) { stub() }

@@ -10,7 +10,7 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 10) {
             if model.accounts.isEmpty {
                 Text("Seafile isn't set up yet.").font(.headline)
-                Button("Set Up Seafile…") { model.showSignIn(nil) }
+                Button("Set Up Seafile…") { fromMenu { model.showSignIn(nil) } }
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier(A11yID.Menu.setUp)
             }
@@ -19,7 +19,7 @@ struct MenuView: View {
             }
             if model.needsALookCount > 0 {
                 Button(Wording.needsALookButton(model.needsALookCount)) { // findings 92, 105
-                    model.show(WindowID.needsALook)
+                    fromMenu { model.show(WindowID.needsALook) }
                 }
                 .accessibilityIdentifier(A11yID.Menu.needsALook)
             }
@@ -34,12 +34,12 @@ struct MenuView: View {
             Divider()
             // two rows of buttons at their natural width, so none is cut ("Import Folde…", finding 147)
             HStack {
-                Button("Import Folder…") { model.beginImport() }.disabled(model.accounts.isEmpty)
+                Button("Import Folder…") { fromMenu { model.beginImport() } }.disabled(model.accounts.isEmpty)
                     .keyboardShortcut("i")
                     .fixedSize()
                     .accessibilityIdentifier(A11yID.Menu.importFolder)
                 if !model.accounts.isEmpty { // finding 89
-                    Button("Add Account…") { model.showSignIn(nil) }
+                    Button("Add Account…") { fromMenu { model.showSignIn(nil) } }
                         .keyboardShortcut("n")
                         .fixedSize()
                         .accessibilityIdentifier(A11yID.Menu.addAccount)
@@ -54,7 +54,7 @@ struct MenuView: View {
                     .fixedSize()
                     .accessibilityIdentifier(A11yID.Menu.syncNow)
                 // Diagnostics lives in Settings › General (finding 129)
-                Button("Settings…") { model.show(WindowID.settings) }
+                Button("Settings…") { fromMenu { model.show(WindowID.settings) } }
                     .keyboardShortcut(",")
                     .fixedSize()
                     .accessibilityIdentifier(A11yID.Menu.settings)
@@ -74,12 +74,24 @@ struct MenuView: View {
         .accessibilityIdentifier(A11yID.Menu.window)
         .onAppear { MenuPanelKey.makeKey() }
     }
+
+    /// A window opened from the menu: the panel closes first, then the window opens and the app is
+    /// activated (finding 168: opened while the panel was up, the panel's closing gave Finder the front
+    /// back after our activation).
+    func fromMenu(_ open: @escaping @MainActor () -> Void) {
+        dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(MenuPanelKey.afterDismissMS))
+            open()
+        }
+    }
 }
 
 /// Makes the menu bar extra's panel the key window when it opens, so Tab and the arrow keys reach its
 /// buttons without a click first (finding 150). VERIFY-ON-MAC (handoff VERIFY 80): with a real
 /// keyboard, and with System Settings › Keyboard › Keyboard navigation both on and off.
 @MainActor enum MenuPanelKey {
+    static let afterDismissMS = 120
     static func makeKey() {
         Task { @MainActor in
             // the panel is ordered front after onAppear; try until it is key (finding 165: Tab moved
