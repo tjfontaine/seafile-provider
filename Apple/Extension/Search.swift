@@ -8,7 +8,9 @@
 
 extension FileProviderExtension: NSFileProviderSearching {
     func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator {
-        SearchEnumerator(text: request.query, limit: request.desiredNumberOfResults, runtime: runtime)
+        // whether the system calls us at all (finding 87); never the query text
+        runtime.log.info("search: enumerator requested, \(request.query.count, privacy: .public) characters, up to \(request.desiredNumberOfResults, privacy: .public) results")
+        return SearchEnumerator(text: request.query, limit: request.desiredNumberOfResults, runtime: runtime)
     }
 }
 
@@ -30,9 +32,11 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator, @uncheck
                 let engine = try await rt.engine()
                 var hits = try await rt.track { try await engine.search(text, limit: limit) }
                 if perPage > 0, hits.count > perPage { hits = Array(hits.prefix(perPage)) }
+                rt.log.info("search: \(hits.count, privacy: .public) results")
                 obs.value.didEnumerate(hits.map(FileProviderItem.init))
                 obs.value.finishEnumerating(upTo: nil)
             } catch {
+                rt.log.error("search failed: \(Redact.code(error), privacy: .public)")
                 obs.value.finishEnumeratingWithError(ProviderErrorMapping.nsError(error))
             }
         }

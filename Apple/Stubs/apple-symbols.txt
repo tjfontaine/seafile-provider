@@ -53,3 +53,4 @@ appkit/nsworkspace/willsleepnotification
 appkit/nsworkspace/didwakenotification
 appkit/nsapplication/didbecomeactivenotification
 fileprovider/nsfileproviderfilesystemflags
+appkit/nsviewcontroller/loadview()

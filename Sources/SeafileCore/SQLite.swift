@@ -20,16 +20,18 @@ public final class SQLiteDB {
     }
     public typealias Row = [Value]
 
-    /// `path` nil = an in-memory database (tests).
-    public init(path: String?) throws {
+    /// `path` nil = an in-memory database (tests). `readOnly`: another process's database, read without
+    /// creating, migrating or changing anything (the Finder actions, finding 88).
+    public init(path: String?, readOnly: Bool = false) throws {
         let p = path ?? ":memory:"
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let flags = readOnly ? SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(p, &db, flags, nil) == SQLITE_OK else {
             let msg = db.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
             sqlite3_close(db)
             throw SQLiteError.open(msg)
         }
         sqlite3_busy_timeout(db, 5000)
+        if readOnly { return }
         if path != nil { try exec("PRAGMA journal_mode=WAL") }
         try exec("PRAGMA foreign_keys=ON")
         // FULL: a committed journal row survives a power cut, not only a crash (review finding 37). The

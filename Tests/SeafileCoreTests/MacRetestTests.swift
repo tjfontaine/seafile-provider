@@ -179,6 +179,35 @@ import Testing
         #expect(f.extendedAttributes[QuarantineAttribute.name].map { QuarantineAttribute.isWellFormed(String(decoding: $0, as: UTF8.self)) } == true)
     }
 
+    // MARK: 88
+
+    /// Finding 88: "Open in Seafile (Browser)" builds its link from the extension's database opened
+    /// read-only; each failure has a public name; a missing database is never created by the actions
+    /// process, and a library needs no database at all.
+    @Test func f88_webLinkFromTheDatabaseReadOnly() async throws {
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("state.db").path
+        let rec = LifecycleFixTests.record("/Docs/a b.txt")
+        do {
+            let store = try StateStore(path: path)
+            try await store.saveLibraries([LifecycleFixTests.lib])
+            try await store.save(upserts: [rec], deletes: [])
+        }
+        let server = URL(string: "https://seafile.example")!
+        guard case .success(let u) = ActionLink.webURL(server: server, stateDB: path, id: rec.id) else { Issue.record("no link"); return }
+        #expect(u.absoluteString == "https://seafile.example/lib/\(repo.value)/file/Docs/a%20b.txt")
+        #expect(ActionLink.webURL(server: server, stateDB: path, id: .mint()) == .failure(.notFound))
+        #expect(ActionLink.webURL(server: nil, stateDB: path, id: rec.id) == .failure(.noAccount))
+        #expect(ActionLink.webURL(server: server, stateDB: path, id: nil) == .failure(.noItem))
+        let missing = dir.appendingPathComponent("none.db").path
+        #expect(ActionLink.webURL(server: server, stateDB: missing, id: rec.id) == .failure(.noState))
+        #expect(!FileManager.default.fileExists(atPath: missing))
+        guard case .success(let l) = ActionLink.webURL(server: server, stateDB: missing, id: .library(repo)) else { Issue.record("no library link"); return }
+        #expect(l.absoluteString.hasPrefix("https://seafile.example/library/\(repo.value)/"))
+    }
+
     /// Finding 72b: a pushed library is synced from the app's inbox command, ahead of the catch-up's limit.
     @Test func f72b_syncLibraryCommandRoundTrips() throws {
         let c = AppCommand.syncLibrary(repo.value)

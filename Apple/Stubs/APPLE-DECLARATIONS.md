@@ -2406,3 +2406,11 @@ struct NSFileProviderFileSystemFlags
   ```swift
   init(rawValue: UInt)
   ```
+
+## loadView()
+
+`appkit/nsviewcontroller/loadview()` · macOS 10.5+
+
+```swift
+func loadView()
+```

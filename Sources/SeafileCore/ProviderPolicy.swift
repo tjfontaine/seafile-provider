@@ -241,6 +241,38 @@ public enum WebLinks {
     }
 }
 
+/// "Open in Seafile (Browser)" from the Finder actions extension (finding 88): the web link for an item,
+/// from the extension's database opened read-only (the actions process never creates, migrates or writes
+/// it). Each way it can fail has a name that is safe to log publicly.
+public enum ActionLink {
+    public enum Failure: String, Error, Sendable { case noItem, noAccount, noState, notFound, noURL }
+
+    public static func webURL(server: URL?, stateDB: String, id: ItemID?) -> Result<URL, Failure> {
+        guard let id else { return .failure(.noItem) }
+        guard let server else { return .failure(.noAccount) }
+        let db: SQLiteDB
+        do { db = try SQLiteDB(path: stateDB, readOnly: true) } catch {
+            // a library needs no database: its id holds the library (the name is cosmetic in the link)
+            if let repo = id.libraryRepo, let u = WebLinks.url(server: server, repo: repo, libraryName: "", path: "/", kind: .library) { return .success(u) }
+            return .failure(.noState)
+        }
+        func libraryName(_ repo: RepoID) -> String {
+            (try? db.query("SELECT name FROM libraries WHERE repo=?", [.text(repo.value)]).first?[0].text) ?? nil ?? ""
+        }
+        let repo: RepoID, path: String, kind: ProviderItem.Kind
+        if let r = id.libraryRepo {
+            repo = r; path = "/"; kind = .library
+        } else {
+            guard let row = try? db.query("SELECT repo,path,mode FROM items WHERE id=?", [.text(id.raw)]).first,
+                  let r = row[0].text.flatMap(RepoID.init), let p = row[1].text else { return .failure(.notFound) }
+            repo = r; path = p
+            kind = ((row[2].int ?? 0) & 0o170000) == 0o040000 ? .folder : .file
+        }
+        guard let u = WebLinks.url(server: server, repo: repo, libraryName: libraryName(repo), path: path, kind: kind) else { return .failure(.noURL) }
+        return .success(u)
+    }
+}
+
 /// Which files the server can make thumbnails for (Seafile: images; video and PDF need server extras).
 public enum ThumbnailPolicy {
     /// Thumbnail requests in flight at once per domain (review findings 35, 44).

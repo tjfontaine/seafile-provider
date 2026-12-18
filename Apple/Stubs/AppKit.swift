@@ -12,6 +12,7 @@ public typealias NSRect = CGRect
 
 @MainActor open class NSViewController: NSResponder {
     open var view: NSView { get { stub() } set { stub() } }
+    open func loadView() { stub() }
 }
 
 @MainActor open class NSWindow: NSResponder {
