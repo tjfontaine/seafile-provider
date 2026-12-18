@@ -22,14 +22,14 @@
 		<array>
 			<dict>
 				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.open-in-browser</string>
-				<key>NSExtensionFileProviderActionName</key><string>Open in Seafile (Browser)</string>
+				<key>NSExtensionFileProviderActionName</key><string>Open in Web Browser</string>
 				<key>NSExtensionFileProviderActionActivationRule</key><string>fileproviderItems.@count == 1</string>
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.explain-copy</string>
 				<key>NSExtensionFileProviderActionName</key><string>Why Is There a Copy?</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.filename CONTAINS ", " AND $fileproviderItem.filename CONTAINS ")" ).@count == 1</string>
+				<string>fileproviderItems.@count == 1 AND SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.keptCopy == YES ).@count == 1</string>
 			</dict>
 		</array>
 	</dict>

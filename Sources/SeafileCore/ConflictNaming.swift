@@ -1,13 +1,15 @@
 import Foundation
 
 /// Names for "keep both" copies that a person understands (ARCHITECTURE.md, D2):
-/// `Budget (Sam's MacBook, 17 Dec 3.04 pm).numbers`. The server's version keeps the original name.
+/// `Budget (Sam's MacBook, 17 Dec 15.04).numbers`. The server's version keeps the original name. The date
+/// and time follow the person's region and 12/24-hour setting, with the year when it isn't this year
+/// (finding 135); ":" becomes "." (Finder shows ":" as "/").
 public struct ConflictNamer: Sendable {
     public var deviceName: String
     public var timeZone: TimeZone
     public var locale: Locale
 
-    public init(deviceName: String, timeZone: TimeZone = .current, locale: Locale = Locale(identifier: "en_GB")) {
+    public init(deviceName: String, timeZone: TimeZone = .current, locale: Locale = .current) {
         self.deviceName = deviceName; self.timeZone = timeZone; self.locale = locale
     }
 
@@ -17,22 +19,30 @@ public struct ConflictNamer: Sendable {
         return (String(name[..<dot]), String(name[name.index(after: dot)...]))
     }
 
-    func stamp(_ date: Date) -> String {
+    func stamp(_ date: Date, now: Date = Date()) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
-        let c = cal.dateComponents([.day, .month, .hour, .minute], from: date)
-        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        let h12 = (c.hour! + 11) % 12 + 1
-        return "\(c.day!) \(months[c.month! - 1]) \(h12).\(String(format: "%02d", c.minute!)) \(c.hour! < 12 ? "am" : "pm")"
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: now)
+        func format(_ template: String) -> String {
+            let f = DateFormatter()
+            f.locale = locale; f.timeZone = timeZone; f.calendar = cal
+            f.dateFormat = DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale) ?? template
+            return f.string(from: date)
+        }
+        let s = format(sameYear ? "dMMM" : "dMMMy") + " " + format("jmm")
+        // no ":" (Finder shows it as "/"), no "/" (a path separator), plain spaces only
+        return s.replacingOccurrences(of: ":", with: ".").replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: ",", with: "")
     }
 
     /// The copy's name; `taken` says whether a name already exists in the folder (adds " 2", " 3", ...).
-    public func copyName(for name: String, at date: Date = Date(), taken: (String) -> Bool = { _ in false }) -> String {
+    public func copyName(for name: String, at date: Date = Date(), now: Date = Date(), taken: (String) -> Bool = { _ in false }) -> String {
         let (base, ext) = Self.split(name)
         let device = deviceName.replacingOccurrences(of: "/", with: "-")
         for n in 1...999 {
             let suffix = n == 1 ? "" : " \(n)"
-            let candidate = "\(base) (\(device), \(stamp(date))\(suffix))" + (ext.map { "." + $0 } ?? "")
+            let candidate = "\(base) (\(device), \(stamp(date, now: now))\(suffix))" + (ext.map { "." + $0 } ?? "")
             if !taken(candidate) { return Self.fit(candidate, ext: ext) }
         }
         return Self.fit("\(base) (\(device), \(UUID().uuidString.prefix(8)))" + (ext.map { "." + $0 } ?? ""), ext: ext)

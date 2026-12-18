@@ -4,17 +4,25 @@ struct SeafileProviderApp: App {
     var model: AppModel { delegate.model }
 
     var body: some Scene {
+        // Decision on finding 104 (owner, 2026-12-18): the menu bar extra stays a window, not a menu (it
+        // shows progress, notices with buttons and per-account rows), with full keyboard support.
         MenuBarExtra {
             MenuView(model: model)
         } label: {
-            Image(systemName: model.symbolName)
+            // our own glyph with a badge per state, never iCloud's (findings 102, 103); the label is
+            // built at launch, so it is also where window requests are handled (finding 100)
+            Image(nsImage: MenuBarGlyph.image(model.menuBarState))
+                .accessibilityLabel(MenuBarState.accessibilityLabel(model.menuLine))
+                .help(model.menuLine)
+                .accessibilityIdentifier(A11yID.Menu.statusItem)
+                .modifier(WindowRouter(model: model))
         }
         .menuBarExtraStyle(.window)
 
-        Window("Set up Seafile", id: WindowID.onboarding) {
+        Window("Set Up Seafile", id: WindowID.onboarding) {
             OnboardingView(model: model)
         }
-        Window("Needs a look", id: WindowID.needsALook) {
+        Window("Needs a Look", id: WindowID.needsALook) {
             NeedsALookView(model: model)
         }
         Window("Import into Seafile", id: WindowID.importFolder) {
@@ -36,6 +44,32 @@ enum WindowID {
     static let diagnostics = "diagnostics"
 }
 
+/// Opens the app's windows on request, from a view that exists from launch: the menu bar item's label.
+/// Before (finding 100) this lived in the menu's content, which SwiftUI builds only when the menu is first
+/// opened, so Services › Import, reopening the app and first-launch setup did nothing until then.
+/// Every window is brought to the front (finding 101).
+/// VERIFY-ON-MAC (handoff VERIFY 56): the label's handlers run before the menu is ever opened, and while
+/// the menu bar item is hidden.
+struct WindowRouter: ViewModifier {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .showWindow)) { n in
+                guard let request = n.object as? String else { return }
+                NSApplication.shared.activate()
+                if request == WindowID.settings { openSettings() } else { openWindow(id: request) }
+            }
+            .task { model.launched() }
+    }
+}
+
+extension WindowID {
+    static let settings = "settings"
+}
+
 /// Owns the model so the Services provider exists from launch (before any window is shown).
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -47,5 +81,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         services = s
         NSApplication.shared.servicesProvider = s
         NSUpdateDynamicServices()
+        model.notifier.install(model: model)
+    }
+
+    /// Opening the app again (Finder, Spotlight, the Dock while a window is open) shows Settings, or setup
+    /// when there is no account (finding 100: it did nothing, and the menu bar item may be hidden).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        model.reopen()
+        return false
+    }
+
+    /// seafile-provider://sign-in/<account>: the Finder action sheet's Sign In… button (finding 132).
+    /// VERIFY-ON-MAC (handoff VERIFY 62).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for u in urls {
+            switch AppURL.parse(u) {
+            case .signIn(let id):
+                if let a = model.accounts.first(where: { $0.id == id }) { model.showSignIn(a) } else { model.reopen() }
+            case .open: model.reopen()
+            case nil: break
+            }
+        }
     }
 }

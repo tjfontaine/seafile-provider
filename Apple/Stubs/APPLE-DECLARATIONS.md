@@ -2537,3 +2537,1394 @@ struct NSHostingSizingOptions
   ```swift
   let rawValue: Int
   ```
+
+## UNUserNotificationCenter
+
+`usernotifications/unusernotificationcenter` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSObjectProtocol
+
+```swift
+class UNUserNotificationCenter
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/current()`
+
+  ```swift
+  class func current() -> UNUserNotificationCenter
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/getnotificationsettings(completionhandler:)`
+
+  ```swift
+  func getNotificationSettings(completionHandler: @escaping @Sendable (UNNotificationSettings) -> Void)
+  func notificationSettings() async -> UNNotificationSettings
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `usernotifications/unusernotificationcenter/setbadgecount(_:withcompletionhandler:)`
+
+  ```swift
+  func setBadgeCount(_ newBadgeCount: Int, withCompletionHandler completionHandler: (@Sendable ((any Error)?) -> Void)? = nil)
+  func setBadgeCount(_ newBadgeCount: Int) async throws
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/requestauthorization(options:completionhandler:)`
+
+  ```swift
+  func requestAuthorization(options: UNAuthorizationOptions = [], completionHandler: @escaping @Sendable (Bool, (any Error)?) -> Void)
+  func requestAuthorization(options: UNAuthorizationOptions = []) async throws -> Bool
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/delegate`
+
+  ```swift
+  weak var delegate: (any UNUserNotificationCenterDelegate)? { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/supportscontentextensions`
+
+  ```swift
+  var supportsContentExtensions: Bool { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/add(_:withcompletionhandler:)`
+
+  ```swift
+  func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable ((any Error)?) -> Void)? = nil)
+  func add(_ request: UNNotificationRequest) async throws
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/getpendingnotificationrequests(completionhandler:)`
+
+  ```swift
+  func getPendingNotificationRequests(completionHandler: @escaping @Sendable ([UNNotificationRequest]) -> Void)
+  func pendingNotificationRequests() async -> [UNNotificationRequest]
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/removependingnotificationrequests(withidentifiers:)`
+
+  ```swift
+  func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/removeallpendingnotificationrequests()`
+
+  ```swift
+  func removeAllPendingNotificationRequests()
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/getdeliverednotifications(completionhandler:)`
+
+  ```swift
+  func getDeliveredNotifications(completionHandler: @escaping @Sendable ([UNNotification]) -> Void)
+  func deliveredNotifications() async -> [UNNotification]
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/removedeliverednotifications(withidentifiers:)`
+
+  ```swift
+  func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/removealldeliverednotifications()`
+
+  ```swift
+  func removeAllDeliveredNotifications()
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/setnotificationcategories(_:)`
+
+  ```swift
+  func setNotificationCategories(_ categories: Set<UNNotificationCategory>)
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenter/getnotificationcategories(completionhandler:)`
+
+  ```swift
+  func getNotificationCategories(completionHandler: @escaping @Sendable (Set<UNNotificationCategory>) -> Void)
+  func notificationCategories() async -> Set<UNNotificationCategory>
+  ```
+
+## UNUserNotificationCenterDelegate
+
+`usernotifications/unusernotificationcenterdelegate` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObjectProtocol
+
+```swift
+protocol UNUserNotificationCenterDelegate : NSObjectProtocol
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenterdelegate/usernotificationcenter(_:didreceive:withcompletionhandler:)`
+
+  ```swift
+  optional func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping @Sendable () -> Void)
+  optional func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenterdelegate/usernotificationcenter(_:willpresent:withcompletionhandler:)`
+
+  ```swift
+  optional func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void)
+  optional func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unusernotificationcenterdelegate/usernotificationcenter(_:opensettingsfor:)`
+
+  ```swift
+  optional func userNotificationCenter(_ center: UNUserNotificationCenter, openSettingsFor notification: UNNotification?)
+  ```
+
+## UNMutableNotificationContent
+
+`usernotifications/unmutablenotificationcontent` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: UNNotificationContent, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSMutableCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class UNMutableNotificationContent
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/title`
+
+  ```swift
+  var title: String { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/subtitle`
+
+  ```swift
+  var subtitle: String { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/body`
+
+  ```swift
+  var body: String { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/attachments`
+
+  ```swift
+  var attachments: [UNNotificationAttachment] { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/userinfo`
+
+  ```swift
+  var userInfo: [AnyHashable : Any] { get set }
+  ```
+
+- Mac Catalyst 13.1+ · `usernotifications/unmutablenotificationcontent/launchimagename`
+
+  ```swift
+  var launchImageName: String { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/badge`
+
+  ```swift
+  @NSCopying var badge: NSNumber? { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/targetcontentidentifier`
+
+  ```swift
+  var targetContentIdentifier: String? { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/sound`
+
+  ```swift
+  @NSCopying var sound: UNNotificationSound? { get set }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unmutablenotificationcontent/interruptionlevel`
+
+  ```swift
+  var interruptionLevel: UNNotificationInterruptionLevel { get set }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unmutablenotificationcontent/relevancescore`
+
+  ```swift
+  var relevanceScore: Double { get set }
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `usernotifications/unmutablenotificationcontent/filtercriteria`
+
+  ```swift
+  var filterCriteria: String? { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/threadidentifier`
+
+  ```swift
+  var threadIdentifier: String { get set }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unmutablenotificationcontent/categoryidentifier`
+
+  ```swift
+  var categoryIdentifier: String { get set }
+  ```
+
+- Mac Catalyst 13.1+ (deprecated 15.0), macOS 10.14+ · `usernotifications/unmutablenotificationcontent/summaryargument`
+
+  ```swift
+  var summaryArgument: String { get set }
+  ```
+
+- Mac Catalyst 13.1+ (deprecated 15.0), macOS 10.14+ · `usernotifications/unmutablenotificationcontent/summaryargumentcount`
+
+  ```swift
+  var summaryArgumentCount: Int { get set }
+  ```
+
+- Mac Catalyst 27.0+, macOS 27.0+ · `usernotifications/unmutablenotificationcontent/appentityidentifiers`
+
+  ```swift
+  var appEntityIdentifiers: [EntityIdentifier] { get set }
+  ```
+
+## UNNotificationRequest
+
+`usernotifications/unnotificationrequest` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class UNNotificationRequest
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationrequest/init(identifier:content:trigger:)`
+
+  ```swift
+  convenience init(identifier: String, content: UNNotificationContent, trigger: UNNotificationTrigger?)
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationrequest/identifier`
+
+  ```swift
+  var identifier: String { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationrequest/content`
+
+  ```swift
+  @NSCopying var content: UNNotificationContent { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationrequest/trigger`
+
+  ```swift
+  @NSCopying var trigger: UNNotificationTrigger? { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationrequest/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
+## UNNotificationCategory
+
+`usernotifications/unnotificationcategory` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class UNNotificationCategory
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/init(identifier:actions:intentidentifiers:options:)`
+
+  ```swift
+  convenience init(identifier: String, actions: [UNNotificationAction], intentIdentifiers: [String], options: UNNotificationCategoryOptions = [])
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/init(identifier:actions:intentidentifiers:hiddenpreviewsbodyplaceholder:options:)`
+
+  ```swift
+  convenience init(identifier: String, actions: [UNNotificationAction], intentIdentifiers: [String], hiddenPreviewsBodyPlaceholder: String, options: UNNotificationCategoryOptions = [])
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/init(identifier:actions:intentidentifiers:hiddenpreviewsbodyplaceholder:categorysummaryformat:options:)`
+
+  ```swift
+  convenience init(identifier: String, actions: [UNNotificationAction], intentIdentifiers: [String], hiddenPreviewsBodyPlaceholder: String?, categorySummaryFormat: String?, options: UNNotificationCategoryOptions = [])
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/identifier`
+
+  ```swift
+  var identifier: String { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/actions`
+
+  ```swift
+  var actions: [UNNotificationAction] { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/intentidentifiers`
+
+  ```swift
+  var intentIdentifiers: [String] { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/hiddenpreviewsbodyplaceholder`
+
+  ```swift
+  var hiddenPreviewsBodyPlaceholder: String { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/categorysummaryformat`
+
+  ```swift
+  var categorySummaryFormat: String { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/options`
+
+  ```swift
+  var options: UNNotificationCategoryOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationcategory/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
+## UNNotificationAction
+
+`usernotifications/unnotificationaction` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class UNNotificationAction
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationaction/init(identifier:title:options:)`
+
+  ```swift
+  convenience init(identifier: String, title: String, options: UNNotificationActionOptions = [])
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unnotificationaction/init(identifier:title:options:icon:)`
+
+  ```swift
+  convenience init(identifier: String, title: String, options: UNNotificationActionOptions = [], icon: UNNotificationActionIcon?)
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationaction/identifier`
+
+  ```swift
+  var identifier: String { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationaction/title`
+
+  ```swift
+  var title: String { get }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unnotificationaction/icon`
+
+  ```swift
+  @NSCopying var icon: UNNotificationActionIcon? { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationaction/options`
+
+  ```swift
+  var options: UNNotificationActionOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationaction/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
+## UNNotificationResponse
+
+`usernotifications/unnotificationresponse` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class UNNotificationResponse
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationresponse/actionidentifier`
+
+  ```swift
+  var actionIdentifier: String { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationresponse/notification`
+
+  ```swift
+  @NSCopying var notification: UNNotification { get }
+  ```
+
+- Mac Catalyst 13.1+ · `usernotifications/unnotificationresponse/targetscene`
+
+  ```swift
+  var targetScene: UIScene? { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationresponse/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
+## UNAuthorizationOptions
+
+`usernotifications/unauthorizationoptions` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct UNAuthorizationOptions
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/badge`
+
+  ```swift
+  static var badge: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/sound`
+
+  ```swift
+  static var sound: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/alert`
+
+  ```swift
+  static var alert: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/carplay`
+
+  ```swift
+  static var carPlay: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/criticalalert`
+
+  ```swift
+  static var criticalAlert: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/providesappnotificationsettings`
+
+  ```swift
+  static var providesAppNotificationSettings: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/provisional`
+
+  ```swift
+  static var provisional: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationoptions/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: UInt)
+  ```
+
+- Mac Catalyst 13.1+ (deprecated 15.0) · `usernotifications/unauthorizationoptions/announcement`
+
+  ```swift
+  static var announcement: UNAuthorizationOptions { get }
+  ```
+
+- Mac Catalyst 15.0+ (deprecated 15.0), macOS 12.0+ (deprecated 12.0) · `usernotifications/unauthorizationoptions/timesensitive`
+
+  ```swift
+  static var timeSensitive: UNAuthorizationOptions { get }
+  ```
+
+## UNNotificationPresentationOptions
+
+`usernotifications/unnotificationpresentationoptions` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct UNNotificationPresentationOptions
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationpresentationoptions/badge`
+
+  ```swift
+  static var badge: UNNotificationPresentationOptions { get }
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `usernotifications/unnotificationpresentationoptions/banner`
+
+  ```swift
+  static var banner: UNNotificationPresentationOptions { get }
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `usernotifications/unnotificationpresentationoptions/list`
+
+  ```swift
+  static var list: UNNotificationPresentationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationpresentationoptions/sound`
+
+  ```swift
+  static var sound: UNNotificationPresentationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+ (deprecated 14.0), macOS 10.14+ (deprecated 11.0) · `usernotifications/unnotificationpresentationoptions/alert`
+
+  ```swift
+  static var alert: UNNotificationPresentationOptions { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationpresentationoptions/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: UInt)
+  ```
+
+## UNNotificationDefaultActionIdentifier
+
+`usernotifications/unnotificationdefaultactionidentifier` · Mac Catalyst 13.1+, macOS 10.14+
+
+```swift
+let UNNotificationDefaultActionIdentifier: String
+```
+
+## applicationShouldHandleReopen(_:hasVisibleWindows:)
+
+`appkit/nsapplicationdelegate/applicationshouldhandlereopen(_:hasvisiblewindows:)` · macOS ?+
+
+```swift
+@MainActor optional func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool
+```
+
+## application(_:open:)
+
+`appkit/nsapplicationdelegate/application(_:open:)` · macOS 10.13+
+
+```swift
+@MainActor optional func application(_ application: NSApplication, open urls: [URL])
+```
+
+## activate()
+
+`appkit/nsapplication/activate()` · macOS 14.0+
+
+```swift
+func activate()
+```
+
+## init(systemSymbolName:accessibilityDescription:)
+
+`appkit/nsimage/init(systemsymbolname:accessibilitydescription:)` · macOS 11.0+
+
+```swift
+convenience init?(systemSymbolName name: String, accessibilityDescription description: String?)
+```
+
+## init(size:flipped:drawingHandler:)
+
+`appkit/nsimage/init(size:flipped:drawinghandler:)` · macOS 10.8+
+
+```swift
+convenience init(size: NSSize, flipped drawingHandlerShouldBeCalledWithFlippedContext: Bool, drawingHandler: @escaping (NSRect) -> Bool)
+```
+
+## isTemplate
+
+`appkit/nsimage/istemplate` · macOS 10.5+
+
+```swift
+var isTemplate: Bool { get set }
+```
+
+## withSymbolConfiguration(_:)
+
+`appkit/nsimage/withsymbolconfiguration(_:)` · macOS 11.0+
+
+```swift
+func withSymbolConfiguration(_ configuration: NSImage.SymbolConfiguration) -> NSImage?
+```
+
+## NSImage.SymbolConfiguration
+
+`appkit/nsimage/symbolconfiguration-swift.class` · macOS 11.0+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class SymbolConfiguration
+```
+
+- macOS 11.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(pointsize:weight:)`
+
+  ```swift
+  convenience init(pointSize: CGFloat, weight: NSFont.Weight)
+  ```
+
+- macOS 11.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(pointsize:weight:scale:)`
+
+  ```swift
+  convenience init(pointSize: CGFloat, weight: NSFont.Weight, scale: NSImage.SymbolScale)
+  ```
+
+- macOS 11.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(textstyle:)`
+
+  ```swift
+  convenience init(textStyle style: NSFont.TextStyle)
+  ```
+
+- macOS 11.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(textstyle:scale:)`
+
+  ```swift
+  convenience init(textStyle style: NSFont.TextStyle, scale: NSImage.SymbolScale)
+  ```
+
+- macOS 11.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(scale:)`
+
+  ```swift
+  convenience init(scale: NSImage.SymbolScale)
+  ```
+
+- macOS 26.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(colorrenderingmode:)`
+
+  ```swift
+  convenience init(colorRenderingMode mode: NSImage.SymbolColorRenderingMode)
+  ```
+
+- macOS 26.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(variablevaluemode:)`
+
+  ```swift
+  convenience init(variableValueMode: NSImage.SymbolVariableValueMode)
+  ```
+
+- macOS 12.0+ · `appkit/nsimage/symbolconfiguration-swift.class/applying(_:)`
+
+  ```swift
+  func applying(_ configuration: NSImage.SymbolConfiguration) -> Self
+  ```
+
+- macOS 12.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(palettecolors:)`
+
+  ```swift
+  convenience init(paletteColors: [NSColor])
+  ```
+
+- macOS 12.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(hierarchicalcolor:)`
+
+  ```swift
+  convenience init(hierarchicalColor: NSColor)
+  ```
+
+- macOS 12.0+ · `appkit/nsimage/symbolconfiguration-swift.class/preferringmulticolor()`
+
+  ```swift
+  class func preferringMulticolor() -> Self
+  ```
+
+- macOS 13.0+ · `appkit/nsimage/symbolconfiguration-swift.class/preferringhierarchical()`
+
+  ```swift
+  class func preferringHierarchical() -> Self
+  ```
+
+- macOS 13.0+ · `appkit/nsimage/symbolconfiguration-swift.class/preferringmonochrome()`
+
+  ```swift
+  class func preferringMonochrome() -> Self
+  ```
+
+- macOS 11.0+ · `appkit/nsimage/symbolconfiguration-swift.class/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
+## Label
+
+`swiftui/label` · Mac Catalyst 14.0+, macOS 11.0+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct Label<Title, Icon> where Title : View, Icon : View
+```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/label/init(_:image:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, image name: String)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/label/init(_:systemimage:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, systemImage name: String)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/label/init(title:icon:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder title: () -> Title, @ContentBuilder icon: () -> Icon)
+  ```
+
+- macOS: not listed · `swiftui/label/init(_:)`
+
+  ```swift
+  nonisolated init(_ applicationToken: ApplicationToken)
+  ```
+
+## ContentUnavailableView
+
+`swiftui/contentunavailableview` · Mac Catalyst 17.0+, macOS 14.0+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct ContentUnavailableView<Label, Description, Actions> where Label : View, Description : View, Actions : View
+```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/contentunavailableview/search`
+
+  ```swift
+  static var search: ContentUnavailableView<SearchUnavailableContent.Label, SearchUnavailableContent.Description, SearchUnavailableContent.Actions> { get }
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/contentunavailableview/search(text:)`
+
+  ```swift
+  static func search(text: String) -> ContentUnavailableView<Label, Description, Actions>
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/contentunavailableview/init(label:description:actions:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder label: () -> Label, @ContentBuilder description: () -> Description = { EmptyView() }, @ContentBuilder actions: () -> Actions = { EmptyView() })
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/contentunavailableview/init(_:image:description:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ title: LocalizedStringResource, image name: String, description: Text? = nil)
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/contentunavailableview/init(_:systemimage:description:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ title: LocalizedStringResource, systemImage name: String, description: Text? = nil)
+  ```
+
+## ButtonRole
+
+`swiftui/buttonrole` · Mac Catalyst 15.0+, macOS 12.0+
+
+Conforms to / inherits from: Equatable, Sendable, SendableMetatype
+
+```swift
+struct ButtonRole
+```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/buttonrole/cancel`
+
+  ```swift
+  static let cancel: ButtonRole
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/buttonrole/destructive`
+
+  ```swift
+  static let destructive: ButtonRole
+  ```
+
+- Mac Catalyst 26.0+, macOS 26.0+ · `swiftui/buttonrole/close`
+
+  ```swift
+  static let close: ButtonRole
+  ```
+
+- Mac Catalyst 26.0+, macOS 26.0+ · `swiftui/buttonrole/confirm`
+
+  ```swift
+  static let confirm: ButtonRole
+  ```
+
+## TabView
+
+`swiftui/tabview` · Mac Catalyst 13.0+, macOS 10.15+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct TabView<SelectionValue, Content> where SelectionValue : Hashable, Content : View
+```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/tabview/init(content:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder content: () -> Content)
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tabview/init(selection:content:)`
+
+  ```swift
+  nonisolated init<C>(selection: Binding<SelectionValue>, @TabContentBuilder<SelectionValue> content: () -> C) where Content == TabContentBuilder<SelectionValue>.Content<C>, C : TabContent
+  ```
+
+## Tab
+
+`swiftui/tab` · Mac Catalyst 18.0+, macOS 15.0+
+
+Conforms to / inherits from: Copyable, Escapable, TabContent
+
+```swift
+struct Tab<Value, Content, Label>
+```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(content:)`
+
+  ```swift
+  init(@ContentBuilder content: () -> Content) where Label == EmptyView
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(value:content:)`
+
+  ```swift
+  nonisolated init(value: Value, @ContentBuilder content: () -> Content) where Label == EmptyView
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(role:content:)`
+
+  ```swift
+  init(role: TabRole?, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(value:role:content:)`
+
+  ```swift
+  nonisolated init(value: Value, role: TabRole?, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(content:label:)`
+
+  ```swift
+  init(@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(value:content:label:)`
+
+  ```swift
+  nonisolated init(value: Value, @ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(role:content:label:)`
+
+  ```swift
+  init(role: TabRole?, @ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(value:role:content:label:)`
+
+  ```swift
+  nonisolated init(value: Value, role: TabRole?, @ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:systemimage:content:)`
+
+  ```swift
+  init(_ titleKey: LocalizedStringKey, systemImage: String, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:systemimage:value:content:)`
+
+  ```swift
+  nonisolated init(_ titleKey: LocalizedStringKey, systemImage: String, value: Value, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:systemimage:role:content:)`
+
+  ```swift
+  init(_ titleKey: LocalizedStringKey, systemImage: String, role: TabRole?, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:systemimage:value:role:content:)`
+
+  ```swift
+  nonisolated init(_ titleKey: LocalizedStringKey, systemImage: String, value: Value, role: TabRole?, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:image:content:)`
+
+  ```swift
+  init(_ titleKey: LocalizedStringKey, image: String, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:image:value:content:)`
+
+  ```swift
+  nonisolated init(_ titleKey: LocalizedStringKey, image: String, value: Value, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:image:role:content:)`
+
+  ```swift
+  init(_ titleKey: LocalizedStringKey, image: String, role: TabRole?, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `swiftui/tab/init(_:image:value:role:content:)`
+
+  ```swift
+  nonisolated init(_ titleKey: LocalizedStringKey, image: String, value: Value, role: TabRole?, @ContentBuilder content: () -> Content) where Label == DefaultTabLabel
+  ```
+
+## DisclosureGroup
+
+`swiftui/disclosuregroup` · Mac Catalyst 14.0+, macOS 11.0+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct DisclosureGroup<Label, Content> where Label : View, Content : View
+```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/disclosuregroup/init(_:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, @ContentBuilder content: @escaping () -> Content)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/disclosuregroup/init(content:label:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder content: @escaping () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/disclosuregroup/init(_:isexpanded:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, isExpanded: Binding<Bool>, @ContentBuilder content: @escaping () -> Content)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/disclosuregroup/init(isexpanded:content:label:)`
+
+  ```swift
+  nonisolated init(isExpanded: Binding<Bool>, @ContentBuilder content: @escaping () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+## FocusState
+
+`swiftui/focusstate` · Mac Catalyst 15.0+, macOS 12.0+
+
+Conforms to / inherits from: DynamicProperty
+
+```swift
+@frozen @propertyWrapper struct FocusState<Value> where Value : Hashable
+```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/focusstate/init()`
+
+  ```swift
+  init() where Value == Bool
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/focusstate/projectedvalue`
+
+  ```swift
+  var projectedValue: FocusState<Value>.Binding { get }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/focusstate/binding`
+
+  ```swift
+  @frozen @propertyWrapper struct Binding
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/focusstate/wrappedvalue`
+
+  ```swift
+  var wrappedValue: Value { get nonmutating set }
+  ```
+
+## focused(_:)
+
+`swiftui/view/focused(_:)` · Mac Catalyst 15.0+, macOS 12.0+
+
+```swift
+nonisolated func focused(_ condition: FocusState<Bool>.Binding) -> some View
+
+```
+
+## onSubmit(of:_:)
+
+`swiftui/view/onsubmit(of:_:)` · Mac Catalyst 15.0+, macOS 12.0+
+
+```swift
+nonisolated func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> some View
+
+```
+
+## labelsHidden()
+
+`swiftui/view/labelshidden()` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func labelsHidden() -> some View
+
+```
+
+## accessibilityLabel(_:)
+
+`swiftui/view/accessibilitylabel(_:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+@export(implementation) nonisolated func accessibilityLabel(_ label: LocalizedStringResource) -> ModifiedContent<Self, AccessibilityAttachmentModifier>
+```
+
+## accessibilityValue(_:)
+
+`swiftui/view/accessibilityvalue(_:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+@export(implementation) nonisolated func accessibilityValue(_ valueResource: LocalizedStringResource) -> ModifiedContent<Self, AccessibilityAttachmentModifier>
+```
+
+## toggleStyle(_:)
+
+`swiftui/view/togglestyle(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func toggleStyle<S>(_ style: S) -> some View where S : ToggleStyle
+
+```
+
+## pickerStyle(_:)
+
+`swiftui/view/pickerstyle(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func pickerStyle<S>(_ style: S) -> some View where S : PickerStyle
+
+```
+
+## controlSize(_:)
+
+`swiftui/view/controlsize(_:)` · Mac Catalyst 15.0+, macOS 10.15+
+
+```swift
+nonisolated func controlSize(_ controlSize: ControlSize) -> some View
+
+```
+
+## buttonStyle(_:)
+
+`swiftui/view/buttonstyle(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func buttonStyle<S>(_ style: S) -> some View where S : ButtonStyle
+
+```
+
+## keyboardShortcut(_:modifiers:)
+
+`swiftui/view/keyboardshortcut(_:modifiers:)` · Mac Catalyst 14.0+, macOS 11.0+
+
+```swift
+nonisolated func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> some View
+
+```
+
+## confirmationDialog(_:isPresented:titleVisibility:actions:message:)
+
+`swiftui/view/confirmationdialog(_:ispresented:titlevisibility:actions:message:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+@export(implementation) nonisolated func confirmationDialog<A, M>(_ titleResource: LocalizedStringResource, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic, @ContentBuilder actions: () -> A, @ContentBuilder message: () -> M) -> some View where A : View, M : View
+
+```
+
+## alert(_:isPresented:actions:message:)
+
+`swiftui/view/alert(_:ispresented:actions:message:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+@export(implementation) nonisolated func alert<A, M>(_ titleResource: LocalizedStringResource, isPresented: Binding<Bool>, @ContentBuilder actions: () -> A, @ContentBuilder message: () -> M) -> some View where A : View, M : View
+
+```
+
+## init(nsImage:)
+
+`swiftui/image/init(nsimage:)` · macOS 10.15+
+
+```swift
+nonisolated init(nsImage: NSImage)
+```
+
+## ProgressView
+
+`swiftui/progressview` · Mac Catalyst 14.0+, macOS 11.0+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct ProgressView<Label, CurrentValueLabel> where Label : View, CurrentValueLabel : View
+```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init()`
+
+  ```swift
+  nonisolated init() where Label == EmptyView
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(label:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(_:)-6k5se`
+
+  ```swift
+  nonisolated init(_ titleKey: LocalizedStringKey) where Label == Text
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(_:)-3q5nf`
+
+  ```swift
+  nonisolated init<S>(_ title: S) where Label == Text, S : StringProtocol
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(_:)-l5vj`
+
+  ```swift
+  nonisolated init(_ progress: Progress) where Label == EmptyView, CurrentValueLabel == EmptyView
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(value:total:)`
+
+  ```swift
+  nonisolated init<V>(value: V?, total: V = 1.0) where Label == EmptyView, CurrentValueLabel == EmptyView, V : BinaryFloatingPoint
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/progressview/init(_:value:total:)`
+
+  ```swift
+  @export(implementation) nonisolated init<V>(_ titleResource: LocalizedStringResource, value: V?, total: V = 1.0) where Label == Text, CurrentValueLabel == EmptyView, V : BinaryFloatingPoint
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(value:total:label:)`
+
+  ```swift
+  nonisolated init<V>(value: V?, total: V = 1.0, @ContentBuilder label: () -> Label) where CurrentValueLabel == EmptyView, V : BinaryFloatingPoint
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/progressview/init(value:total:label:currentvaluelabel:)`
+
+  ```swift
+  nonisolated init<V>(value: V?, total: V = 1.0, @ContentBuilder label: () -> Label, @ContentBuilder currentValueLabel: () -> CurrentValueLabel) where V : BinaryFloatingPoint
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/progressview/init(timerinterval:countsdown:)`
+
+  ```swift
+  nonisolated init(timerInterval: ClosedRange<Date>, countsDown: Bool = true)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/progressview/init(timerinterval:countsdown:label:)`
+
+  ```swift
+  nonisolated init(timerInterval: ClosedRange<Date>, countsDown: Bool = true, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/progressview/init(timerinterval:countsdown:label:currentvaluelabel:)`
+
+  ```swift
+  nonisolated init(timerInterval: ClosedRange<Date>, countsDown: Bool = true, @ContentBuilder label: () -> Label, @ContentBuilder currentValueLabel: () -> CurrentValueLabel)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/progressview/init(_:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource) where Label == Text
+  ```
+
+## draw(in:)
+
+`appkit/nsimage/draw(in:)` · macOS 10.9+
+
+```swift
+func draw(in rect: NSRect)
+```
+
+## current
+
+`appkit/nsgraphicscontext/current` · macOS ?+
+
+```swift
+class var current: NSGraphicsContext? { get set }
+```
+
+## compositingOperation
+
+`appkit/nsgraphicscontext/compositingoperation` · macOS ?+
+
+```swift
+var compositingOperation: NSCompositingOperation { get set }
+```
+
+## init(ovalIn:)
+
+`appkit/nsbezierpath/init(ovalin:)` · macOS ?+
+
+```swift
+init(ovalIn rect: NSRect)
+```
+
+## fill()
+
+`appkit/nsbezierpath/fill()` · macOS ?+
+
+```swift
+func fill()
+```
+
+## ViewModifier
+
+`swiftui/viewmodifier` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+@MainActor @preconcurrency protocol ViewModifier
+```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/viewmodifier/body(content:)`
+
+  ```swift
+  @ContentBuilder @MainActor @preconcurrency func body(content: Self.Content) -> Self.Body
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/viewmodifier/body`
+
+  ```swift
+  associatedtype Body : View
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/viewmodifier/content`
+
+  ```swift
+  typealias Content
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/viewmodifier/animation(_:)`
+
+  ```swift
+  @MainActor @preconcurrency func animation(_ animation: Animation?) -> some ViewModifier
+
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/viewmodifier/concat(_:)`
+
+  ```swift
+  nonisolated func concat<T>(_ modifier: T) -> ModifiedContent<Self, T>
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/viewmodifier/transaction(_:)`
+
+  ```swift
+  nonisolated func transaction(_ transform: @escaping (inout Transaction) -> Void) -> some ViewModifier
+
+  ```
+
+## modifier(_:)
+
+`swiftui/view/modifier(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func modifier<T>(_ modifier: T) -> ModifiedContent<Self, T>
+```
+
+## Menu
+
+`swiftui/menu` · Mac Catalyst 14.0+, macOS 11.0+
+
+Conforms to / inherits from: View
+
+```swift
+nonisolated struct Menu<Label, Content> where Label : View, Content : View
+```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/menu/init(_:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, @ContentBuilder content: () -> Content) where Label == Text
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/menu/init(content:label:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/menu/init(_:image:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, image: ImageResource, @ContentBuilder content: () -> Content)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/menu/init(_:systemimage:content:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleKey: LocalizedStringKey, systemImage: String, @ContentBuilder content: () -> Content)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `swiftui/menu/init(_:content:primaryaction:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, @ContentBuilder content: () -> Content, primaryAction: @escaping () -> Void) where Label == Text
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/menu/init(content:label:primaryaction:)`
+
+  ```swift
+  nonisolated init(@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label, primaryAction: @escaping () -> Void)
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `swiftui/menu/init(_:image:content:primaryaction:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleResource: LocalizedStringResource, image: ImageResource, @ContentBuilder content: () -> Content, primaryAction: @escaping () -> Void)
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/menu/init(_:systemimage:content:primaryaction:)`
+
+  ```swift
+  @export(implementation) nonisolated init(_ titleKey: LocalizedStringKey, systemImage: String, @ContentBuilder content: () -> Content, primaryAction: @escaping () -> Void)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `swiftui/menu/init(_:)`
+
+  ```swift
+  nonisolated init(_ configuration: MenuStyleConfiguration)
+  ```
+
+## bordered
+
+`swiftui/primitivebuttonstyle/bordered` · Mac Catalyst 15.0+, macOS 10.15+
+
+```swift
+@export(implementation) nonisolated static var bordered: BorderedButtonStyle { get }
+```

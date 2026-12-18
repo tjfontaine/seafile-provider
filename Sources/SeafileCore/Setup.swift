@@ -17,10 +17,18 @@ public enum OnboardingStep: String, Sendable, Equatable, CaseIterable {
 /// A failed step: what to tell the person, and what they can do about it.
 public struct OnboardingFailure: Error, Sendable, Equatable, CustomStringConvertible {
     public let step: OnboardingStep
+    /// The technical detail, for the log and Diagnostics; never shown in the sentence (finding 114).
     public let detail: String
-    public init(_ step: OnboardingStep, _ error: any Error) { self.step = step; detail = Redact.error(error) }
-    public init(_ step: OnboardingStep, detail: String) { self.step = step; self.detail = detail }
-    public var description: String { Setup.message(step, detail: detail) }
+    /// Why signing in failed, so the sentence can say it (finding 114).
+    public let cause: SignInProblem.Cause?
+    public init(_ step: OnboardingStep, _ error: any Error) {
+        self.step = step; detail = Redact.error(error); cause = step == .signIn ? SignInProblem.cause(error) : nil
+        plainDetail = false
+    }
+    /// `detail` here is already a plain sentence (e.g. Setup.addDomainDetail) and is shown.
+    public init(_ step: OnboardingStep, detail: String) { self.step = step; self.detail = detail; cause = nil; plainDetail = true }
+    let plainDetail: Bool
+    public var description: String { Setup.message(step, detail: plainDetail ? detail : "") }
 }
 
 public enum SetupAction: Sendable, Equatable {
@@ -45,14 +53,15 @@ public enum Setup {
     public static let firstListingGrace: TimeInterval = 60
 
     public static func message(_ step: OnboardingStep, detail: String) -> String {
+        // raw error text goes to the log, not into the sentence (findings 107, 114)
         let why = detail.isEmpty ? "" : " (\(detail))"
         switch step {
         case .signIn: return "Sign-in failed\(why). Check the address, your username and password, and try again."
         case .keychain: return "Signed in, but this Mac's keychain could not store what Seafile needs\(why). Nothing was added; try again, or restart the Mac if it keeps failing."
         case .saveAccount: return "Signed in, but the account could not be saved\(why). Nothing was added to Finder; try again."
-        case .addDomain: return "Signed in, but Seafile could not be added to Finder\(why). Choose Try again; if it keeps failing, check that the app is in Applications."
-        case .enableInSettings: return "Turn on Seafile in System Settings: Login Items & Extensions › File Providers. Finder shows your files once it is on."
-        case .loginItem: return "Seafile could not start at login\(why). It will not notice server changes until you open it. You can allow it in System Settings › Login Items."
+        case .addDomain: return "Signed in, but Seafile could not be added to Finder\(why). Choose Try Again. If it keeps failing, check that the app is in Applications."
+        case .enableInSettings: return "Turn on Seafile in System Settings › General › Login Items & Extensions › File Providers. Your files appear in Finder once it's on."
+        case .loginItem: return "Seafile couldn't add itself to Login Items\(why). Open Login Items Settings to allow it; until then it notices changes only while it's open."
         case .firstListing: return "Seafile is on but has not listed your files yet\(why). Open it in Finder to start it; if nothing appears, check Diagnostics."
         }
     }
@@ -78,17 +87,17 @@ public enum Setup {
     public static func notices(_ f: Facts, startAtLogin: Bool, loginItem: LoginItemState) -> [SetupNotice] {
         var out: [SetupNotice] = []
         if !f.signedIn {
-            out.append(SetupNotice(step: .signIn, message: "Signed out. Sign in again to keep your files in sync.", action: .signIn, button: "Sign in…"))
+            out.append(SetupNotice(step: .signIn, message: "Signed out. Sign in again to keep your files in sync.", action: .signIn, button: "Sign In…"))
         }
         if f.domainRegistered == false {
-            out.append(SetupNotice(step: .addDomain, message: message(.addDomain, detail: "not registered"), action: .addDomainAgain, button: "Try again"))
+            out.append(SetupNotice(step: .addDomain, message: message(.addDomain, detail: "not registered"), action: .addDomainAgain, button: "Try Again"))
         } else if f.userEnabled == false {
             out.append(SetupNotice(step: .enableInSettings, message: message(.enableInSettings, detail: ""), action: .openFileProviderSettings, button: "Open System Settings"))
         } else if f.userEnabled == true, !f.extensionReported, let t = f.enabledFor, t >= firstListingGrace {
             out.append(SetupNotice(step: .firstListing, message: message(.firstListing, detail: ""), action: nil, button: nil))
         }
         if startAtLogin, loginItem == .requiresApproval {
-            out.append(SetupNotice(step: .loginItem, message: message(.loginItem, detail: "needs your approval"), action: .openLoginItemsSettings, button: "Open Login Items"))
+            out.append(SetupNotice(step: .loginItem, message: message(.loginItem, detail: "needs your approval"), action: .openLoginItemsSettings, button: "Open Login Items Settings"))
         }
         return out
     }

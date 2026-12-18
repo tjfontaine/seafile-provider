@@ -1,85 +1,242 @@
-/// Accounts: names, addresses, hidden libraries, sign out, remove.
+/// Settings, in two panes (finding 117): General, and Accounts (a list with + and − and the selected
+/// account's detail, like Internet Accounts).
 struct SettingsView: View {
     let model: AppModel
 
     var body: some View {
-        Form {
-            Section("General") {
-                Toggle("Open Seafile at login (notices server changes)", isOn: Binding(
-                    get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
-                .accessibilityIdentifier(A11yID.Settings.startAtLogin)
+        TabView {
+            Tab("General", systemImage: "gearshape") {
+                GeneralSettings(model: model).accessibilityIdentifier(A11yID.Settings.general)
             }
-            ForEach(model.accounts) { account in
-                AccountSettings(model: model, account: account)
-            }
-            if model.accounts.isEmpty { Text("No accounts yet.").accessibilityIdentifier(A11yID.Settings.noAccounts) }
-            Section { // finding 89
-                Button("Add account…") { model.showSignIn(nil) }
-                    .accessibilityIdentifier(A11yID.Settings.addAccount)
+            Tab("Accounts", systemImage: "person.crop.circle") {
+                AccountsSettings(model: model).accessibilityIdentifier(A11yID.Settings.accounts)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 520)
-        .padding()
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 420)
+        // where an account's unsynced changes went (finding 119)
+        .alert("Account Removed", isPresented: Binding(get: { model.removedFolder != nil }, set: { if !$0 { model.removedFolder = nil } })) {
+            Button("Show in Finder") {
+                if let u = model.removedFolder { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+                model.removedFolder = nil
+            }
+            .accessibilityIdentifier(A11yID.Settings.removedFolderShow)
+            Button("OK", role: .cancel) { model.removedFolder = nil }
+        } message: {
+            Text(RemoveAccountText.done(folder: model.removedFolder?.lastPathComponent ?? ""))
+        }
     }
 }
 
-struct AccountSettings: View {
+struct GeneralSettings: View {
     let model: AppModel
-    let account: AccountConfig
-    @State private var alternate = ""
-    @State private var libraries: [Library] = []
-    @State private var confirmRemove = false
 
     var body: some View {
-        Section(account.displayName) {
-            LabeledContent("Server", value: account.primaryURL.absoluteString)
-                .accessibilityIdentifier(A11yID.Settings.server(account.id))
-            HStack {
-                TextField("Alternate address", text: $alternate)
-                    .accessibilityIdentifier(A11yID.Settings.alternate(account.id))
-                Button("Save") {
-                    var a = account
-                    a.alternateURL = alternate.isEmpty ? nil : try? AccountConfig.normalize(alternate, allowInsecureHTTP: a.allowInsecureHTTPAlternate)
-                    model.update(a)
-                }
-                .accessibilityIdentifier(A11yID.Settings.alternateSave(account.id))
+        Form {
+            Section {
+                // a checkbox for a single setting, with the reason in a footer (finding 110)
+                Toggle(SettingsText.openAtLogin, isOn: Binding(get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier(A11yID.Settings.startAtLogin)
+            } footer: {
+                Text(SettingsText.openAtLoginFooter).font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(libraries, id: \.id.value) { l in
-                Toggle(l.name, isOn: Binding(
-                    get: { !account.hiddenLibraries.contains(l.id.value) },
-                    set: { show in
-                        var a = account
-                        if show { a.hiddenLibraries.remove(l.id.value) } else { a.hiddenLibraries.insert(l.id.value) }
-                        model.update(a)
-                    }))
-                .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
-            }
-            HStack {
-                if model.isSignedOut(account) {
-                    Button("Sign in…") { model.showSignIn(account) } // pre-filled for this account (finding 90)
-                        .accessibilityIdentifier(A11yID.Settings.signIn(account.id))
-                } else {
-                    Button("Sign out") { Task { await model.signOut(account) } }
-                        .accessibilityIdentifier(A11yID.Settings.signOut(account.id))
-                }
-                Spacer()
-                Button("Remove account…") { confirmRemove = true }
-                    .accessibilityIdentifier(A11yID.Settings.remove(account.id))
-            }
-            if confirmRemove {
-                HStack {
-                    Text("Removes this account from Finder. Files already on the server stay there.").font(.caption)
-                    Button("Remove") { Task { await model.remove(account) } }
-                        .accessibilityIdentifier(A11yID.Settings.removeConfirm(account.id))
-                    Button("Cancel") { confirmRemove = false }
-                        .accessibilityIdentifier(A11yID.Settings.removeCancel(account.id))
-                }
+            Section("Troubleshooting") {
+                Button("Diagnostics…") { model.show(WindowID.diagnostics) }
+                    .accessibilityIdentifier(A11yID.Settings.diagnostics)
             }
         }
-        .task {
+        .formStyle(.grouped)
+    }
+}
+
+struct AccountsSettings: View {
+    let model: AppModel
+    @State private var selected: String?
+    @State private var confirmRemove = false
+
+    var account: AccountConfig? { model.accounts.first { $0.id == selected } }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                List(selection: $selected) {
+                    ForEach(model.accounts) { a in
+                        VStack(alignment: .leading) {
+                            Text(a.displayName)
+                            Text(model.line(a)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(a.id)
+                    }
+                }
+                .accessibilityIdentifier(A11yID.Settings.accountList)
+                HStack(spacing: 0) {
+                    Button { model.showSignIn(nil) } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Add Account…")
+                        .help("Add Account…")
+                        .accessibilityIdentifier(A11yID.Settings.addAccount)
+                    Button { confirmRemove = true } label: { Image(systemName: "minus") }
+                        .buttonStyle(.borderless)
+                        .disabled(account == nil)
+                        .accessibilityLabel("Remove Account…")
+                        .help("Remove Account…")
+                        .accessibilityIdentifier(A11yID.Settings.removeSelected)
+                    Spacer()
+                }
+                .padding(6)
+            }
+            .frame(minWidth: 200, idealWidth: 220, maxWidth: 260)
+            Divider()
+            if let a = account {
+                AccountDetail(model: model, account: a, remove: { confirmRemove = true })
+            } else {
+                ContentUnavailableView(model.accounts.isEmpty ? "No Accounts" : "No Account Selected", systemImage: "person.crop.circle",
+                                       description: Text(model.accounts.isEmpty ? "Choose + to add a Seafile account." : "Choose an account on the left."))
+                    .accessibilityIdentifier(A11yID.Settings.noAccounts)
+            }
+        }
+        .task { if selected == nil { selected = model.accounts.first?.id } }
+        // a real destructive confirmation that says what happens (finding 119)
+        .confirmationDialog(RemoveAccountText.title(account?.displayName ?? ""), isPresented: $confirmRemove, titleVisibility: .visible) {
+            if let a = account {
+                Button("Remove", role: .destructive) {
+                    Task { await model.remove(a); selected = model.accounts.first?.id }
+                }
+                .accessibilityIdentifier(A11yID.Settings.removeConfirm(a.id))
+                Button("Cancel", role: .cancel) {}
+                    .accessibilityIdentifier(A11yID.Settings.removeCancel(a.id))
+            }
+        } message: {
+            Text(RemoveAccountText.message(pending: account.flatMap { model.pendingChanges($0) }))
+        }
+    }
+}
+
+struct AccountDetail: View {
+    let model: AppModel
+    let account: AccountConfig
+    let remove: () -> Void
+    @State private var alternate = ""
+    @State private var alternateProblem: AlternateAddress.Problem?
+    @FocusState private var alternateFocused: Bool
+    @State private var libraries: [Library] = []
+    @State private var load: LoadState = .loading
+
+    enum LoadState: Equatable { case loading, loaded, signedOut, failed }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.displayName).font(.headline)
+                    // the host, with the full address in the tooltip (finding 121)
+                    Text(account.serverHost).help(account.primaryURL.absoluteString)
+                        .accessibilityIdentifier(A11yID.Settings.server(account.id))
+                    Text(model.isSignedOut(account) ? "Signed out" : account.signedInAs).font(.callout).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if model.isSignedOut(account) {
+                        Button("Sign In…") { model.showSignIn(account) } // pre-filled for this account (finding 90)
+                            .accessibilityIdentifier(A11yID.Settings.signIn(account.id))
+                    } else {
+                        Button("Sign Out") { Task { await model.signOut(account) } }
+                            .accessibilityIdentifier(A11yID.Settings.signOut(account.id))
+                    }
+                    Spacer()
+                    Button("Remove Account…", role: .destructive) { remove() }
+                        .accessibilityIdentifier(A11yID.Settings.remove(account.id))
+                }
+            }
+            Section {
+                // applied on Return or on leaving the field; an invalid entry keeps the old address (finding 118)
+                TextField("Other address", text: $alternate, prompt: Text("Optional"))
+                    .focused($alternateFocused)
+                    .onSubmit { applyAlternate() }
+                    .onChange(of: alternateFocused) { _, focused in if !focused { applyAlternate() } }
+                    .accessibilityIdentifier(A11yID.Settings.alternate(account.id))
+                if let p = alternateProblem {
+                    Label(p.description, systemImage: "exclamationmark.triangle.fill").font(.callout)
+                        .accessibilityIdentifier(A11yID.Settings.alternateProblem(account.id))
+                }
+            } footer: {
+                Text(AlternateAddress.footer).font(.callout).foregroundStyle(.secondary)
+            }
+            Section {
+                switch load {
+                case .loading:
+                    ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Settings.librariesState(account.id))
+                case .signedOut:
+                    Text(SettingsText.librariesSignedOut).accessibilityIdentifier(A11yID.Settings.librariesState(account.id))
+                case .failed:
+                    HStack {
+                        Label(SettingsText.librariesFailed, systemImage: "exclamationmark.triangle.fill")
+                            .accessibilityIdentifier(A11yID.Settings.librariesState(account.id))
+                        Spacer()
+                        Button("Try Again") { Task { await reload() } }
+                            .accessibilityIdentifier(A11yID.Settings.librariesRetry(account.id))
+                    }
+                case .loaded:
+                    if libraries.isEmpty {
+                        Text(SettingsText.librariesEmpty).accessibilityIdentifier(A11yID.Settings.librariesState(account.id))
+                    }
+                    ForEach(libraries, id: \.id.value) { l in
+                        Toggle(l.name, isOn: Binding(
+                            get: { !account.hiddenLibraries.contains(l.id.value) },
+                            set: { show in
+                                var a = account
+                                if show { a.hiddenLibraries.remove(l.id.value) } else { a.hiddenLibraries.insert(l.id.value) }
+                                model.update(a)
+                            }))
+                        .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
+                        .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
+                    }
+                    if !libraries.isEmpty {
+                        // deleted files are in each library's trash on the website (finding 133)
+                        Menu("Restore Deleted Files") {
+                            ForEach(libraries, id: \.id.value) { l in
+                                Button(l.name) { model.openTrash(l, account: account) }
+                            }
+                        }
+                        .accessibilityIdentifier(A11yID.Menu.accountRestore(account.id))
+                    }
+                }
+            } header: {
+                Text(SettingsText.librariesHeading)
+            } footer: {
+                Text(SettingsText.librariesFooter).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .accessibilityIdentifier(A11yID.Settings.account(account.id))
+        .task(id: account.id) {
             alternate = account.alternateURL?.absoluteString ?? ""
-            libraries = await model.libraries(for: account, writableOnly: false)
+            alternateProblem = nil
+            await reload()
+        }
+    }
+
+    func applyAlternate() {
+        switch AlternateAddress.parse(alternate, primary: account.primaryURL, allowInsecureHTTP: account.allowInsecureHTTPAlternate) {
+        case .success(let u):
+            alternateProblem = nil
+            guard u != account.alternateURL else { return }
+            var a = account
+            a.alternateURL = u
+            model.update(a)
+        case .failure(let p):
+            alternateProblem = p // the saved address is unchanged
+        }
+    }
+
+    func reload() async {
+        load = .loading
+        do {
+            libraries = try await model.loadLibraries(for: account, writableOnly: false)
+            load = .loaded
+        } catch is AppModel.NotSignedIn {
+            load = .signedOut
+        } catch {
+            load = model.isSignedOut(account) ? .signedOut : .failed
         }
     }
 }

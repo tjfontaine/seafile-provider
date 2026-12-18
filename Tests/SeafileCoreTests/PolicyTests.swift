@@ -130,11 +130,14 @@ import Synchronization
         var s = StatusSnapshot(accountID: "a", state: .upToDate)
         #expect(s.line(now: now) == "Up to date")
         s.path = PathReport(endpoint: "h", route: .primaryViaVPN, resolvedAddress: nil, interface: "utun3", probeMillis: [:], checked: now)
-        #expect(s.line(now: now) == "Up to date · through VPN")
+        // plain words: the route stays in Diagnostics, only the other address is named (finding 106)
+        #expect(s.line(now: now) == "Up to date")
+        s.path = PathReport(endpoint: "h", route: .alternate, resolvedAddress: nil, interface: "en0", probeMillis: [:], checked: now)
+        #expect(s.line(now: now) == "Up to date · Using your other address")
         s.state = .offline; s.lastSync = now.addingTimeInterval(-7200); s.pendingUploads = 3
-        #expect(s.line(now: now) == "Offline, 3 waiting to upload · last synced 2 h ago")
+        #expect(s.line(now: now) == "Can't reach the server, 3 items waiting to upload. Last synced 2 hours ago.")
         s.state = .syncing; s.activeTransfers = 1
-        #expect(s.line(now: now) == "Syncing 1 item · through VPN")
+        #expect(s.line(now: now) == "Syncing 1 item · Using your other address")
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("st-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -146,7 +149,7 @@ import Synchronization
         try? f.write(s)
         #expect(f.read() == s)
         #expect(s.needsALook[0].actions.contains(.revealInFinder))
-        #expect(s.needsALook[0].headline.hasPrefix("a.txt: changed here and on the server"))
+        #expect(s.needsALook[0].headline == "“a.txt” was changed on this Mac and on the server, so both versions were kept.") // finding 122
     }
 
     @Test func importPlanSkipsJunkAndOrdersFolders() throws {

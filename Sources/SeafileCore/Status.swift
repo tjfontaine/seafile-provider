@@ -10,7 +10,9 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case readOnlyEdit        // edited inside a read-only library
         case signInNeeded
     }
-    public enum Action: String, Codable, Sendable { case openInBrowser, revealInFinder, retry, dismiss, signIn }
+    /// `dismiss` is kept for old status files; the list offers `markResolved` (a notice only) and
+    /// `dontUpload` (stops the change, confirmed first) instead (finding 123).
+    public enum Action: String, Codable, Sendable { case openInBrowser, revealInFinder, retry, dismiss, signIn, markResolved, dontUpload }
 
     public var id: String
     public var kind: Kind
@@ -29,11 +31,11 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
 
     public var actions: [Action] {
         switch kind {
-        case .keptBoth: [.revealInFinder, .openInBrowser, .dismiss]
-        case .deleteRefused: [.revealInFinder, .dismiss]
-        case .uploadFailed: [.retry, .revealInFinder, .dismiss]
-        case .encryptedLibrary: [.openInBrowser, .dismiss]
-        case .readOnlyEdit: [.revealInFinder, .dismiss]
+        case .keptBoth: [.revealInFinder, .openInBrowser, .markResolved]
+        case .deleteRefused: [.revealInFinder, .markResolved]
+        case .uploadFailed: [.retry, .revealInFinder, .dontUpload]
+        case .encryptedLibrary: [.openInBrowser, .markResolved]
+        case .readOnlyEdit: [.revealInFinder, .dontUpload]
         case .signInNeeded: [.signIn]
         }
     }
@@ -46,12 +48,13 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
     public var headline: String {
         let name = (path as NSString).lastPathComponent
         switch kind {
-        case .keptBoth: return "\(name): changed here and on the server, both kept"
-        case .deleteRefused: return "\(name): not deleted, it changed on the server"
-        case .uploadFailed: return "\(name): can't upload yet"
-        case .encryptedLibrary: return "\(library): encrypted library, open it in the browser"
-        case .readOnlyEdit: return "\(name): \(library) is read-only, the change stays on this Mac"
-        case .signInNeeded: return "Sign in again to keep syncing"
+        // whole sentences (finding 122)
+        case .keptBoth: return "“\(name)” was changed on this Mac and on the server, so both versions were kept."
+        case .deleteRefused: return "“\(name)” wasn't deleted because someone changed it on the server."
+        case .uploadFailed: return "“\(name)” can't be uploaded yet."
+        case .encryptedLibrary: return "“\(library)” is encrypted. Open it on the website to use it."
+        case .readOnlyEdit: return "“\(library)” is read-only, so your change to “\(name)” stays on this Mac only."
+        case .signInNeeded: return "Sign in again to keep your files up to date."
         }
     }
 }
@@ -79,30 +82,25 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
         self.needsALook = needsALook; self.message = message; self.updated = updated
     }
 
-    /// One line for the menu bar.
+    /// One line for the menu bar, in plain words (finding 106): no route jargon ("direct", "connected");
+    /// only the alternate address is mentioned, and the route stays in Diagnostics and the tooltip.
     public func line(now: Date = Date()) -> String {
         var s: String
         switch state {
         case .upToDate: s = "Up to date"
-        case .syncing: s = activeTransfers > 0 ? "Syncing \(activeTransfers) item\(activeTransfers == 1 ? "" : "s")" : "Syncing"
-        case .offline: s = "Offline"
+        case .syncing: s = activeTransfers > 0 ? "Syncing \(Wording.count(activeTransfers, "item"))" : "Syncing"
+        case .offline: s = "Can't reach the server" // the Mac may be online while the server is down (finding 137)
         case .signedOut: return "Signed out"
         case .paused: s = "Paused"
-        case .error: s = message ?? "Problem"
+        case .error: s = message ?? "Can't sync right now"
         }
-        if pendingUploads > 0 && state != .syncing { s += ", \(pendingUploads) waiting to upload" }
-        if let p = path, state != .offline { s += " · " + p.summary }
-        if state == .offline, let l = lastSync { s += " · last synced " + Self.ago(l, now: now) }
+        if pendingUploads > 0 && state != .syncing { s += ", \(Wording.count(pendingUploads, "item")) waiting to upload" }
+        if state == .offline, let l = lastSync { s += ". Last synced " + RelativeTime.ago(l, now: now) + "." }
+        else if let p = path, state != .offline, p.route == .alternate { s += " · Using your other address" }
         return s
     }
 
-    static func ago(_ d: Date, now: Date) -> String {
-        let s = Int(now.timeIntervalSince(d))
-        if s < 60 { return "just now" }
-        if s < 3600 { return "\(s / 60) min ago" }
-        if s < 86400 { return "\(s / 3600) h ago" }
-        return "\(s / 86400) d ago"
-    }
+    static func ago(_ d: Date, now: Date) -> String { RelativeTime.ago(d, now: now) }
 }
 
 /// The status file in the shared container: written atomically by the extension, read by the app.
@@ -164,7 +162,7 @@ extension SyncEngine {
 
     /// Dismisses a Needs-a-look entry (conflict rows are resolved; failed writes are cancelled).
     public func dismiss(_ item: NeedsALookItem) async throws {
-        if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row) }
+        if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row); await conflictsChanged() }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
             e.state = .cancelled; e.updated = Date()
             // through closed(): the item's dirty mark is derived from what is still open, in the same

@@ -282,7 +282,8 @@ import FoundationNetworking
                             pollInterval: .seconds(30), maxBackoff: .seconds(300)) { _ in }
         var waits: [Duration] = []
         for _ in 0..<6 { _ = await w.pollOnce(); waits.append(await w.delay) }
-        #expect(waits == [.seconds(60), .seconds(120), .seconds(240), .seconds(300), .seconds(300), .seconds(300)])
+        // finding 137: one quick second look after the first failure, then the doubling
+        #expect(waits == [.seconds(15), .seconds(60), .seconds(120), .seconds(240), .seconds(300), .seconds(300)])
         lists.fail.withLock { $0 = false }
         _ = await w.pollOnce()
         #expect(await w.delay == .seconds(30))

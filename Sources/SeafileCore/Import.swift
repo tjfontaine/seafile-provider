@@ -74,6 +74,8 @@ public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
     public var finished: Date?
     public var filesDone = 0, filesTotal = 0, failed = 0
     public var bytesDone: Int64 = 0, bytesTotal: Int64 = 0
+    /// Files that were already in the library (optional: jobs saved before finding 125 lack it).
+    public var skippedExisting: Int?
     public var lastError: String?
     /// Nil while running (and in jobs saved by older versions, which only had `finished`).
     public var outcome: Outcome?
@@ -87,11 +89,13 @@ public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
     public var isRunning: Bool { needsResume }
 
     public mutating func record(_ p: ImportRunner.Progress) {
-        filesDone = p.filesDone; filesTotal = p.filesTotal; bytesDone = p.bytesDone; bytesTotal = p.bytesTotal; failed = p.failed
+        filesDone = p.filesDone; filesTotal = p.filesTotal; bytesDone = p.bytesDone; bytesTotal = p.bytesTotal; failed = p.failed; skippedExisting = p.skippedExisting
     }
     public mutating func complete(_ p: ImportRunner.Progress, now: Date = Date()) { record(p); outcome = .completed; finished = now }
     public mutating func fail(_ message: String, now: Date = Date()) { lastError = message; outcome = .failed; finished = now }
     public mutating func cancel(now: Date = Date()) { if needsResume { outcome = .cancelled; finished = now } }
+    /// Try Again on a stopped import (finding 125): it runs again, and the manifest skips what was done.
+    public mutating func restart() { guard outcome == .failed else { return }; outcome = nil; finished = nil; lastError = nil }
 }
 
 /// Runs an ImportPlan. One file at a time per runner (uploads are already parallel inside), optional

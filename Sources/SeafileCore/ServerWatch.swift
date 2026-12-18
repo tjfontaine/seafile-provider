@@ -76,6 +76,11 @@ public actor ServerWatch {
     public private(set) var delay: Duration
     public private(set) var paused = false
     public private(set) var polls = 0
+    /// Whether the server has been answering (finding 137).
+    public private(set) var reach = Reachability()
+    /// After a first failure, look again this soon, so a blip clears before it shows and a real outage
+    /// shows within `Reachability.offlineAfter` (finding 137).
+    public let recheck: Duration
     private var loop: Task<Void, Never>?
     private var pushTask: Task<Void, Never>?
     private var sleeper: Task<Void, Never>?
@@ -83,11 +88,11 @@ public actor ServerWatch {
     private var woken = false
 
     public init(client: SeafileClient, file: HeadsFile, websockets: (any WebSocketFactory)? = URLSessionWebSocketFactory(),
-                pollInterval: Duration = .seconds(30), maxBackoff: Duration = .seconds(300),
+                pollInterval: Duration = .seconds(30), maxBackoff: Duration = .seconds(300), recheck: Duration = .seconds(15),
                 pushableRepos: @escaping @Sendable () -> Set<RepoID> = { [] },
                 signal: @escaping @Sendable (Reason) async -> Void) {
         self.client = client; self.file = file; self.pollInterval = pollInterval; self.maxBackoff = maxBackoff
-        pushable = pushableRepos; self.signal = signal; delay = pollInterval
+        pushable = pushableRepos; self.signal = signal; delay = pollInterval; self.recheck = recheck
         push = websockets.map { ChangeWatcher(client: client, websockets: $0, polls: false) }
     }
 
@@ -138,10 +143,15 @@ public actor ServerWatch {
     public func pollOnce() async -> Bool {
         polls += 1
         let libs: [Library]
+        let wasFailing = reach.failingSince != nil
+        reach.started()
         do { libs = try await client.libraries() } catch {
-            delay = min(delay * 2, maxBackoff) // offline or the server is down: back off
+            reach.failed(error)
+            // offline or the server is down: look again soon once, then back off
+            delay = !wasFailing && reach.failingSince != nil ? recheck : min(max(delay, pollInterval) * 2, maxBackoff)
             return false
         }
+        reach.succeeded()
         delay = pollInterval
         let now = LibraryHeads(libs)
         let before = file.load()

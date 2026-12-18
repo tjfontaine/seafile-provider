@@ -49,7 +49,7 @@
 			<dict>
 				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.sync-now</string>
 				<key>NSExtensionFileProviderActionName</key><string>Sync Now</string>
-				<key>NSExtensionFileProviderActionActivationRule</key><string>TRUEPREDICATE</string>
+				<key>NSExtensionFileProviderActionActivationRule</key><string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.kind == "file" ).@count == 0</string>
 			</dict>
 		</array>
 	</dict>

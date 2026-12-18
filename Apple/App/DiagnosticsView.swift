@@ -1,34 +1,45 @@
 /// What the extension last reported, the route in use, and a report to copy into a bug report.
 /// The report has host names but no tokens, passwords or file contents.
+/// Opened from Settings › General (finding 129: it sat beside Settings in the menu).
 struct DiagnosticsView: View {
     let model: AppModel
+    @State private var accountID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScrollView {
                 Text(model.diagnosticsReport())
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .accessibilityIdentifier(A11yID.Diagnostics.report)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button("Copy report") {
+                Button("Copy Report") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.diagnosticsReport(), forType: .string)
                 }
                 .accessibilityIdentifier(A11yID.Diagnostics.copyReport)
-                Button("Sync now") { model.syncNow() }
-                    .accessibilityIdentifier(A11yID.Diagnostics.syncNow)
                 Spacer()
-                ForEach(model.accounts) { a in
-                    Button("Re-scan \(a.displayName)") { model.post(.resetChangeLog, to: a) }
-                        .help("Makes Finder re-read everything from this account. Nothing is uploaded or deleted.")
-                        .accessibilityIdentifier(A11yID.Diagnostics.rescan(a.id))
+                // one picker and one button, however many accounts (finding 129: a row per account overflowed)
+                if !model.accounts.isEmpty {
+                    Picker("Account", selection: $accountID) {
+                        ForEach(model.accounts) { a in Text(a.displayName).tag(Optional(a.id)) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 260)
+                    .accessibilityIdentifier(A11yID.Diagnostics.account)
+                    Button("Rescan") {
+                        if let a = model.accounts.first(where: { $0.id == accountID }) { model.post(.resetChangeLog, to: a) }
+                    }
+                    .disabled(accountID == nil)
+                    .help("Makes Finder read everything from this account again. Nothing is uploaded or deleted.")
+                    .accessibilityIdentifier(A11yID.Diagnostics.rescan)
                 }
             }
         }
         .padding()
         .frame(minWidth: 560, minHeight: 360)
+        .task { if accountID == nil { accountID = model.accounts.first?.id } }
     }
 }

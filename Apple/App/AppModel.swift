@@ -4,7 +4,12 @@
 final class AppModel {
     var accounts: [AccountConfig] = []
     var status: [String: StatusSnapshot] = [:]
-    var lastError: String?
+    /// A problem shown in the menu until the next success or until closed (finding 107).
+    var problem: AppProblem?
+    /// Where removing an account saved its changes not yet uploaded (finding 119).
+    var removedFolder: URL?
+    nonisolated static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "app")
+    @ObservationIgnored let notifier = Notifier()
     /// What each account still needs from the person (findings 73, 76): turn it on in System Settings,
     /// approve the login item, sign in again.
     var notices: [String: [SetupNotice]] = [:]
@@ -22,17 +27,20 @@ final class AppModel {
 
     init() {
         if let problem = AppGroup.setupProblem {
-            lastError = problem // shown instead of running against a container the extension can't see (finding 51)
+            self.problem = AppProblem(problem) // shown instead of running against a container the extension can't see (finding 51)
             return
         }
         do { try AppGroup.prepareSeal() } catch {
             // no seal, no domains: the extensions would refuse every file anyway (finding 67)
-            lastError = "Can't set up the shared keychain item: \(Redact.error(error))"
+            Self.log.error("seal: \(Redact.code(error), privacy: .public)")
+            problem = .keychain
             return
         }
         reload()
+        imports.onEnd = { [weak self] job in self?.notifier.importEnded(job) }
         refresher = Task { [weak self] in
             while !Task.isCancelled {
+                if let self { self.unreachable = await self.watcher.unreachable() }
                 self?.readStatus()
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -43,7 +51,8 @@ final class AppModel {
             await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()) // older domains (finding 82)
             self.reload() // names may have followed their domains (finding 99)
             self.imports.resumeUnfinished { self.client(for: $0) }
-            do { try LoginItem.apply() } catch { self.lastError = "\(error)" } // on by default (finding 72)
+            // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110)
+            if !self.accounts.isEmpty { self.applyLoginItem() }
             await self.checkSetup()
         }
         // the person may have just turned the domain on in System Settings: look again (finding 73)
@@ -87,7 +96,7 @@ final class AppModel {
         case .signIn: showSignIn(account)
         case .addDomainAgain:
             Task {
-                do { try await DomainController.add(account) } catch { lastError = OnboardingFailure(.addDomain, error).description }
+                do { try await DomainController.add(account); clearProblem() } catch { problem = AppProblem(OnboardingFailure(.addDomain, error).description) }
                 await checkSetup()
             }
         }
@@ -96,22 +105,61 @@ final class AppModel {
     func setStartAtLogin(_ on: Bool) {
         startAtLogin = on
         LoginItem.wanted = on
-        do { try LoginItem.apply() } catch { lastError = "\(error)" }
+        applyLoginItem()
         Task { await checkSetup() }
     }
 
+    func applyLoginItem() {
+        do { try LoginItem.apply(); if problem == .loginItem { problem = nil } }
+        catch { Self.log.error("login item: \(Redact.code(error), privacy: .public)"); problem = .loginItem }
+    }
+
+    /// The next success clears the last problem (finding 107: it stayed until the app quit).
+    func clearProblem() { problem = nil }
+
+    // MARK: windows (findings 100, 101)
+
+    /// Asks the window router (on the menu bar item's label, built at launch) to open and bring forward a window.
+    func show(_ window: String) { NotificationCenter.default.post(name: .showWindow, object: window) }
+
+    @ObservationIgnored private var didLaunch = false
+    /// First launch with no account: setup opens by itself.
+    func launched() {
+        guard !didLaunch else { return }
+        didLaunch = true
+        if accounts.isEmpty, problem == nil { showSignIn(nil) }
+    }
+
+    /// The app was opened again: Settings, or setup with no account.
+    func reopen() { accounts.isEmpty ? showSignIn(nil) : show(WindowID.settings) }
+
+    var menuBarState: MenuBarState {
+        MenuBarState.derive(accounts: accounts.count, signedOut: accounts.filter(isSignedOut).count,
+                            needsALook: needsALookCount, states: accounts.map { status[$0.id]?.state })
+    }
+
     func reload() {
-        do { accounts = try AppGroup.accounts.load() } catch { lastError = "Can't read accounts: \(Redact.error(error))" }
+        do { accounts = try AppGroup.accounts.load() } catch {
+            Self.log.error("accounts: \(Redact.code(error), privacy: .public)")
+            problem = .accounts
+        }
         readStatus()
     }
 
+    /// Accounts the watcher can't reach (finding 137): their status shows that, whatever the extension
+    /// last wrote.
+    @ObservationIgnored var unreachable: Set<String> = []
+
     func readStatus() {
         var s: [String: StatusSnapshot] = [:]
-        for a in accounts { s[a.id] = AppGroup.status(a.id).read() }
-        if s != status { status = s }
+        for a in accounts { s[a.id] = AppGroup.status(a.id).read()?.shown(serverUnreachable: unreachable.contains(a.id)) }
+        if s != status {
+            for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
+            status = s
+        }
     }
 
-    /// Menu bar summary across accounts.
+    /// Menu bar summary across accounts (the item's tooltip and VoiceOver label, finding 103).
     var menuLine: String {
         guard !accounts.isEmpty else { return "Not set up" }
         if accounts.count == 1, let a = accounts.first { return line(a) }
@@ -131,15 +179,6 @@ final class AppModel {
     }
 
     var needsALookCount: Int { status.values.reduce(0) { $0 + $1.needsALook.count } }
-
-    var symbolName: String {
-        let states = status.values.map(\.state)
-        if accounts.isEmpty || states.contains(.signedOut) { return "exclamationmark.icloud" }
-        if states.contains(.offline) { return "icloud.slash" }
-        if needsALookCount > 0 { return "exclamationmark.icloud" }
-        if states.contains(.syncing) { return "arrow.triangle.2.circlepath.icloud" }
-        return "checkmark.icloud"
-    }
 
     func client(for accountID: String) -> SeafileClient? {
         if let c = clients[accountID] { return c }
@@ -167,8 +206,12 @@ final class AppModel {
     /// new account (finding 89).
     func showSignIn(_ account: AccountConfig?) {
         signInAccount = account
-        NotificationCenter.default.post(name: .showOnboarding, object: nil)
+        signInRequest += 1 // the form starts over each time (finding 138)
+        show(WindowID.onboarding)
     }
+
+    /// Bumped on every request to open the sign-in form, so the form clears even when it is already open.
+    var signInRequest = 0
 
     /// Signs in and saves the account.
     /// - `again`: "Sign in…" for a stored account (finding 90). It always re-authenticates that account id:
@@ -220,6 +263,7 @@ final class AppModel {
                                         undoSignIn: { try? await flow.signOut(saved) })
             clients[account.id] = client
             reload()
+            applyLoginItem() // the checkbox is on screen now, under "Finish setting up" (finding 110)
         } else {
             clients[account.id] = client
             do { try AppGroup.accounts.upsert(account) } catch { throw OnboardingFailure(.saveAccount, error) }
@@ -229,24 +273,31 @@ final class AppModel {
             }
             // the domain stays; the extension opens its gate and the system retries what failed with
             // notAuthenticated (finding 91)
-            do { try AppGroup.inbox(account.id).post(.signedIn) } catch { lastError = Redact.error(error) }
+            do { try AppGroup.inbox(account.id).post(.signedIn) } catch { Self.log.error("inbox: \(Redact.code(error), privacy: .public)"); problem = .inbox }
             await DomainController.signedIn(account)
         }
+        if problem == .inbox || problem == .accounts { problem = nil }
         await checkSetup() // shows "Turn on Seafile in System Settings" while the new domain is off (finding 73)
         return account
     }
 
     func signOut(_ account: AccountConfig) async {
         do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
-        catch { lastError = Redact.error(error) } // tells the person when the server could not revoke the token
+        catch { Self.log.error("sign out: \(Redact.code(error), privacy: .public)"); problem = .signOut } // the server could not revoke the token
         clients[account.id] = nil
         await DomainController.signal(account)
     }
 
+    /// Changes not uploaded yet, for the Remove confirmation (finding 119); nil when unknown.
+    func pendingChanges(_ account: AccountConfig) -> Int? { status[account.id]?.pendingUploads }
+
+    /// Removes the account and its domain. The system keeps changes not yet uploaded in a folder it
+    /// returns; that folder is kept and shown (finding 119: it was discarded).
     func remove(_ account: AccountConfig) async {
-        _ = try? await DomainController.remove(account)
+        do { removedFolder = try await DomainController.remove(account) }
+        catch { Self.log.error("remove domain: \(Redact.code(error), privacy: .public)") }
         do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
-        catch { lastError = Redact.error(error) }
+        catch { Self.log.error("sign out on remove: \(Redact.code(error), privacy: .public)") }
         try? AppGroup.accounts.remove(account.id)
         clients[account.id] = nil
         reload()
@@ -258,14 +309,16 @@ final class AppModel {
             try AppGroup.accounts.upsert(account)
             try AppGroup.inbox(account.id).post(.setHiddenLibraries(account.hiddenLibraries.sorted()))
             reload()
+            clearProblem()
             Task { await DomainController.signal(account) }
-        } catch { lastError = Redact.error(error) }
+        } catch { Self.log.error("update: \(Redact.code(error), privacy: .public)"); problem = .inbox }
     }
 
     // MARK: actions
 
     func post(_ c: AppCommand, to account: AccountConfig) {
-        do { try AppGroup.inbox(account.id).post(c) } catch { lastError = Redact.error(error) }
+        do { try AppGroup.inbox(account.id).post(c); if problem == .inbox { problem = nil } }
+        catch { Self.log.error("inbox: \(Redact.code(error), privacy: .public)"); problem = .inbox }
         Task { await DomainController.signal(account) }
     }
 
@@ -279,7 +332,8 @@ final class AppModel {
 
     func perform(_ action: NeedsALookItem.Action, on item: NeedsALookItem, account: AccountConfig) {
         switch action {
-        case .dismiss: post(.dismiss(needsALookID: item.id), to: account)
+        // Both clear the item; Don't Upload is confirmed by the view first (finding 123).
+        case .dismiss, .markResolved, .dontUpload: post(.dismiss(needsALookID: item.id), to: account)
         case .retry: post(.retry(needsALookID: item.id), to: account)
         case .signIn: showSignIn(account)
         case .openInBrowser:
@@ -287,12 +341,19 @@ final class AppModel {
                 NSWorkspace.shared.open(WebLinks.url(server: account.primaryURL, repo: repo, libraryName: item.library, path: "/", kind: .library) ?? account.primaryURL)
             } else { NSWorkspace.shared.open(account.primaryURL) }
         case .revealInFinder:
-            Task {
-                if let id = item.itemID, let u = await DomainController.url(for: id, in: account) {
-                    NSWorkspace.shared.activateFileViewerSelecting([u])
-                }
-            }
+            if let id = item.itemID { reveal(id, in: account) }
         }
+    }
+
+    func reveal(_ itemID: String, in account: AccountConfig) {
+        Task {
+            if let u = await DomainController.url(for: itemID, in: account) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+        }
+    }
+
+    /// A library's trash on the website, where deleted files are restored (finding 133).
+    func openTrash(_ library: Library, account: AccountConfig) {
+        NSWorkspace.shared.open(WebLinks.trashURL(server: account.primaryURL, repo: library.id) ?? account.primaryURL)
     }
 
     // MARK: import
@@ -301,20 +362,34 @@ final class AppModel {
 
     func beginImport(folder: URL? = nil) {
         pendingImportFolder = folder ?? imports.chooseFolder()
-        if pendingImportFolder != nil { NotificationCenter.default.post(name: .showImport, object: nil) }
+        if pendingImportFolder != nil { show(WindowID.importFolder) }
     }
 
     /// Libraries for the import picker (writable only) or for Settings (everything but encrypted ones).
     func libraries(for account: AccountConfig, writableOnly: Bool = true) async -> [Library] {
-        guard let c = client(for: account.id) else { return [] }
-        return ((try? await c.libraries()) ?? []).filter { !$0.encrypted && (!writableOnly || !$0.isReadOnly) }
+        (try? await loadLibraries(for: account, writableOnly: writableOnly)) ?? []
+    }
+
+    struct NotSignedIn: Error {}
+
+    /// Throws when signed out (NotSignedIn) or when the list can't be read (finding 120 shows each).
+    func loadLibraries(for account: AccountConfig, writableOnly: Bool) async throws -> [Library] {
+        guard let c = client(for: account.id) else { throw NotSignedIn() }
+        return try await c.libraries().filter { !$0.encrypted && (!writableOnly || !$0.isReadOnly) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Top-level folders of a library, for the import destination pop-up (finding 127).
+    func topFolders(_ library: Library, account: AccountConfig) async -> [String] {
+        guard let c = client(for: account.id) else { return [] }
+        return ((try? await c.listDirectory(library.id, path: "/")) ?? []).filter(\.isDirectory).map(\.name)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     func startImport(account: AccountConfig, library: Library, destination: String) {
         guard let folder = pendingImportFolder, let c = client(for: account.id) else { return }
         do { try imports.start(folder: folder, account: account, client: c, library: library, destination: destination) }
-        catch { lastError = "Can't import: \(Redact.error(error))" }
+        catch { Self.log.error("import: \(Redact.code(error), privacy: .public)"); problem = .importFailed(ImportText.reason(error)) }
         pendingImportFolder = nil
     }
 
@@ -336,6 +411,6 @@ final class AppModel {
 }
 
 extension Notification.Name {
-    static let showOnboarding = Notification.Name("seafile-provider.showOnboarding")
-    static let showImport = Notification.Name("seafile-provider.showImport")
+    /// object: the WindowID to open (WindowRouter).
+    static let showWindow = Notification.Name("seafile-provider.showWindow")
 }

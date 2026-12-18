@@ -1,0 +1,585 @@
+import Foundation
+
+// HIG review findings 100-136: the decisions and words behind the app's interface, kept here so they are
+// tested on Linux. The app and the extensions only show them.
+
+// MARK: menu bar item (findings 102, 103)
+
+/// What the menu bar item shows. Each state has its own glyph, so a person can tell them apart without
+/// colour (103); the order is what matters most first.
+public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
+    case notSetUp, signedOut, needsALook, offline, syncing, upToDate
+
+    /// `signedOut`: accounts signed out; `states`: each account's status (nil: no status yet).
+    public static func derive(accounts: Int, signedOut: Int, needsALook: Int, states: [StatusSnapshot.State?]) -> MenuBarState {
+        if accounts == 0 { return .notSetUp }
+        if signedOut > 0 || states.contains(.signedOut) { return .signedOut }
+        if needsALook > 0 { return .needsALook }
+        if states.contains(.offline) { return .offline }
+        if states.contains(.syncing) { return .syncing }
+        return .upToDate
+    }
+
+    /// The badge drawn on the Seafile glyph (an SF Symbol name; the base glyph is our own, never iCloud's).
+    public var badgeSymbol: String? {
+        switch self {
+        case .notSetUp: "plus.circle.fill"
+        case .signedOut: "person.fill"
+        case .needsALook: "exclamationmark.circle.fill"
+        case .offline: "network.slash"
+        case .syncing: "arrow.2.circlepath"
+        case .upToDate: nil
+        }
+    }
+
+    /// For VoiceOver and the tooltip: "Seafile: <the menu's summary line>".
+    public static func accessibilityLabel(_ line: String) -> String { "Seafile: \(line)" }
+}
+
+// MARK: relative times (finding 106)
+
+public enum RelativeTime {
+    /// "just now", "1 minute ago", "3 hours ago", "2 days ago": whole words, no abbreviations.
+    public static func ago(_ d: Date, now: Date = Date()) -> String {
+        let s = max(0, Int(now.timeIntervalSince(d)))
+        if s < 60 { return "just now" }
+        if s < 3600 { return "\(Wording.count(s / 60, "minute")) ago" }
+        if s < 86400 { return "\(Wording.count(s / 3600, "hour")) ago" }
+        return "\(Wording.count(s / 86400, "day")) ago"
+    }
+}
+
+// MARK: Needs a look (findings 122, 123)
+
+extension NeedsALookItem.Action {
+    /// Button titles, in title case (finding 105).
+    public var title: String {
+        switch self {
+        case .openInBrowser: "Open in Web Browser"
+        case .revealInFinder: "Show in Finder"
+        case .retry: "Try Again"
+        case .dismiss, .markResolved: "Mark as Resolved"
+        case .dontUpload: "Don't Upload…"
+        case .signIn: "Sign In…"
+        }
+    }
+
+    /// Stops a change from ever reaching the server (finding 123): destructive, and confirmed first.
+    public var isDestructive: Bool { self == .dontUpload }
+}
+
+/// The confirmation before a destructive Needs-a-look action (finding 123).
+public struct Confirmation: Sendable, Equatable {
+    public let title: String
+    public let message: String
+    public let confirm: String
+}
+
+extension NeedsALookItem {
+    public var fileName: String { (path as NSString).lastPathComponent }
+
+    /// The second line: the kept copy's name for keptBoth (finding 122: it was stored but never shown).
+    public var detailLine: String? {
+        switch kind {
+        case .keptBoth: copyPath.map { "Your version: “\(($0 as NSString).lastPathComponent)”" }
+        case .uploadFailed: "Seafile will keep trying. Choose Try Again to try now."
+        default: nil
+        }
+    }
+
+    public func confirmation(for action: Action) -> Confirmation? {
+        guard action == .dontUpload else { return nil }
+        return Confirmation(title: "Stop trying to upload “\(fileName)”?",
+                            message: "Your changed file stays on this Mac but won't be uploaded to the server.",
+                            confirm: "Don't Upload")
+    }
+}
+
+// MARK: notifications (finding 109)
+
+/// A notification worth sending. Never for routine sync.
+public struct UserNotice: Sendable, Equatable {
+    public enum Kind: String, Sendable { case signedOut, keptBoth, uploadFailed, importDone, importFailed }
+    public enum Action: Sendable, Equatable { case signIn, showInFinder(itemID: String?), retry(needsALookID: String), openApp }
+    public let kind: Kind
+    public let accountID: String
+    /// Notifications with the same id replace each other (one per event).
+    public let id: String
+    public let title: String
+    public let body: String
+    public let action: Action?
+    public let button: String?
+}
+
+/// Decides which notifications to send from successive status snapshots (finding 109; owner decision):
+/// - signed out: always, once per sign-out;
+/// - kept both: batched, one notification per `batchWindow` for the copies made in it;
+/// - failed uploads: once per item, since they need someone to act;
+/// - imports: when one finishes or stops.
+/// The first snapshot seen for an account is a baseline: what was already there is not announced.
+/// Codable, so the app keeps it across launches.
+public struct NotificationPolicy: Codable, Sendable, Equatable {
+    public static let batchWindow: TimeInterval = 180
+
+    var seen: [String: Set<String>] = [:]          // account -> Needs-a-look ids already handled
+    var signedOutNotified: Set<String> = []        // accounts told they are signed out
+    var waitingCopies: [String: [String]] = [:]    // account -> kept-copy file names not announced yet
+    var waitingSince: [String: Date] = [:]
+    var waitingItem: [String: String] = [:]        // account -> the first copy's item id
+
+    public init() {}
+
+    public mutating func update(accountID: String, accountName: String, snapshot s: StatusSnapshot, now: Date = Date()) -> [UserNotice] {
+        var out: [UserNotice] = []
+        let ids = Set(s.needsALook.map(\.id))
+        guard let known = seen[accountID] else {
+            seen[accountID] = ids // baseline
+            if s.state == .signedOut { signedOutNotified.insert(accountID) }
+            return []
+        }
+        if s.state == .signedOut {
+            if !signedOutNotified.contains(accountID) {
+                signedOutNotified.insert(accountID)
+                out.append(UserNotice(kind: .signedOut, accountID: accountID, id: "signedout-\(accountID)",
+                                      title: "Seafile is signed out",
+                                      body: "Seafile is signed out of “\(accountName)”. Files won't sync until you sign in again.",
+                                      action: .signIn, button: "Sign In…"))
+            }
+        } else {
+            signedOutNotified.remove(accountID)
+        }
+        for item in s.needsALook where !known.contains(item.id) {
+            switch item.kind {
+            case .keptBoth:
+                if waitingCopies[accountID, default: []].isEmpty { waitingSince[accountID] = now; waitingItem[accountID] = item.itemID }
+                waitingCopies[accountID, default: []].append(item.fileName)
+            case .uploadFailed:
+                out.append(UserNotice(kind: .uploadFailed, accountID: accountID, id: "upload-\(accountID)-\(item.id)",
+                                      title: "Seafile couldn't upload a file",
+                                      body: "“\(item.fileName)” couldn't be uploaded to “\(item.library)”.",
+                                      action: .retry(needsALookID: item.id), button: "Try Again"))
+            default: break
+            }
+        }
+        seen[accountID] = known.union(ids)
+        if let since = waitingSince[accountID], now.timeIntervalSince(since) >= Self.batchWindow,
+           let names = waitingCopies[accountID], !names.isEmpty {
+            let body = names.count == 1
+                ? "“\(names[0])” was changed on this Mac and on the server. Both versions were kept."
+                : "\(names.count) files were changed on this Mac and on the server. Both versions of each were kept."
+            out.append(UserNotice(kind: .keptBoth, accountID: accountID, id: "kept-\(accountID)-\(Int(since.timeIntervalSince1970))",
+                                  title: "Seafile kept both versions", body: body,
+                                  action: .showInFinder(itemID: names.count == 1 ? waitingItem[accountID] : nil), button: "Show in Finder"))
+            waitingCopies[accountID] = []; waitingSince[accountID] = nil; waitingItem[accountID] = nil
+        }
+        return out
+    }
+
+    /// An import finished (`failed` false) or stopped.
+    public static func importNotice(accountID: String, jobID: String, folder: String, library: String, files: Int, stopped: Bool, reason: String?) -> UserNotice {
+        stopped
+            ? UserNotice(kind: .importFailed, accountID: accountID, id: "import-\(jobID)", title: "Import stopped",
+                         body: "Import of “\(folder)” stopped\(reason.map { ": \($0)" } ?? ""). Open Seafile to try again.",
+                         action: .openApp, button: nil)
+            : UserNotice(kind: .importDone, accountID: accountID, id: "import-\(jobID)", title: "Import finished",
+                         body: "Imported “\(folder)” into “\(library)”: \(Wording.count(files, "file")).",
+                         action: .openApp, button: nil)
+    }
+}
+
+// MARK: Settings (findings 118, 119, 121)
+
+public enum AlternateAddress {
+    public enum Problem: Error, Equatable, Sendable, CustomStringConvertible {
+        case invalid, insecure, sameAsPrimary
+        public var description: String {
+            switch self {
+            case .invalid: "Enter a full address, such as https://files.example.org."
+            case .insecure: "This address uses plain http, which isn't secure. Use an https address."
+            case .sameAsPrimary: "This is the same as the server's address."
+            }
+        }
+    }
+
+    /// What the person typed for the alternate address: empty removes it; anything else must be a valid
+    /// address, or the old one is kept and the problem shown (finding 118: an invalid entry silently
+    /// deleted a working address).
+    public static func parse(_ typed: String, primary: URL, allowInsecureHTTP: Bool) -> Result<URL?, Problem> {
+        let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return .success(nil) }
+        if t.contains(" ") { return .failure(.invalid) }
+        do {
+            let u = try AccountConfig.normalize(t, allowInsecureHTTP: allowInsecureHTTP)
+            if u == primary { return .failure(.sameAsPrimary) }
+            return .success(u)
+        } catch AccountConfig.Problem.insecure {
+            return .failure(.insecure)
+        } catch {
+            return .failure(.invalid)
+        }
+    }
+
+    public static let footer = "Another address for the same server, for example one that works over your VPN. Seafile uses whichever one answers."
+}
+
+public enum RemoveAccountText {
+    public static func title(_ name: String) -> String { "Remove “\(name)” from this Mac?" }
+
+    /// `pending`: changes not uploaded yet (nil: unknown).
+    public static func message(pending: Int?) -> String {
+        var s = "Its files will no longer appear in Finder on this Mac. Everything already uploaded stays on the server."
+        if let p = pending, p > 0 {
+            s += " \(Wording.count(p, "change")) \(p == 1 ? "hasn't" : "haven't") been uploaded yet. \(p == 1 ? "It" : "They") will be saved in a folder on this Mac."
+        }
+        return s
+    }
+
+    public static func done(folder: String) -> String { "Changes that weren't uploaded were saved to “\(folder)”." }
+}
+
+extension AccountConfig {
+    /// For Settings (finding 121): the host, not the raw URL.
+    public var serverHost: String { DomainNaming.host(self) }
+    public var signedInAs: String { "Signed in as \(username)" }
+}
+
+// MARK: onboarding (finding 114)
+
+/// Sign-in and server-check failures as sentences a person can act on; the raw error goes to the log.
+public enum SignInProblem {
+    public enum Cause: String, Sendable, Equatable { case credentials, unreachable, certificate, notSeafile, insecure, other }
+
+    public static func cause(_ error: any Error) -> Cause {
+        switch error {
+        case let e as SeafileError:
+            switch e {
+            case .unauthorized, .forbidden: return .credentials
+            case .server(let status, _) where status == 400 || status == 401: return .credentials
+            case .notFound, .server(404, _): return .notSeafile
+            case .transport, .unreachable: return .unreachable
+            case .insecureTransport: return .insecure
+            default: return .other
+            }
+        case let f as OnboardingFailure: return f.cause ?? .other
+        case let p as AccountConfig.Problem:
+            if case .insecure = p { return .insecure }
+            return .other
+        default:
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain { return (-1206 ... -1200).contains(ns.code) ? .certificate : .unreachable }
+            return .other
+        }
+    }
+
+    public static func message(_ cause: Cause, host: String) -> String {
+        switch cause {
+        case .credentials: "The username or password is incorrect."
+        case .unreachable: "Seafile couldn't connect to “\(host)”. Check the address, and that this Mac is online or on your VPN."
+        case .certificate: "The server's security certificate isn't valid."
+        case .notSeafile: "That address doesn't look like a Seafile server."
+        case .insecure: "This address uses plain http, which isn't secure. Use https, or allow plain http for it."
+        case .other: "Sign-in didn't work. Check the address, your username and your password, then try again."
+        }
+    }
+
+    public static func message(_ error: any Error, host: String) -> String {
+        if let f = error as? OnboardingFailure, f.step != .signIn { return f.description }
+        if let p = error as? AccountConfig.Problem {
+            switch p {
+            case .noHost, .notHTTP: return "Enter a server address, such as files.example.org."
+            case .sameAsPrimary: return AlternateAddress.Problem.sameAsPrimary.description
+            default: break
+            }
+        }
+        return message(cause(error), host: host)
+    }
+
+    static func unreachable(_ host: String) -> String { message(.unreachable, host: host) }
+}
+
+/// A sign-in that failed, in plain words (thrown by the app's sign-in; finding 114).
+public struct SignInFailure: Error, Sendable, Equatable, CustomStringConvertible {
+    public let description: String
+    public init(_ error: any Error, host: String) { description = SignInProblem.message(error, host: host) }
+}
+
+// MARK: Finder actions (findings 130, 133)
+
+/// Kept-both copies, so the "Why Is There a Copy?" action shows only on them (finding 130: it matched any
+/// name with ", " and ")").
+public enum KeptCopies {
+    public static func key(repo: RepoID, path: String) -> String { repo.value + "\u{0}" + path }
+
+    /// The copies open conflicts point at. An upload the server rejected keeps its staged file there,
+    /// which is not a copy in the library.
+    public static func keys(_ conflicts: [ConflictRecord]) -> Set<String> {
+        Set(conflicts.compactMap { c in
+            guard c.reason != .uploadRejected, let p = c.copyPath, p.hasPrefix("/") else { return nil }
+            return key(repo: c.repo, path: p)
+        })
+    }
+
+    public static let unmatched = "Seafile didn't make this copy, or the conflict is already resolved."
+
+    public static func explanation(copyName: String, originalName: String) -> String {
+        "“\(copyName)” has the changes made on this Mac. “\(originalName)” has the version from the server. Keep the one you want and delete the other."
+    }
+}
+
+extension WebLinks {
+    /// A library's trash on the website (seahub: repo/<id>/trash/?path=), where deleted files are restored
+    /// (finding 133).
+    public static func trashURL(server: URL, repo: RepoID, path: String = "/") -> URL? {
+        var c = URLComponents(url: server, resolvingAgainstBaseURL: false)
+        let base = c?.path.hasSuffix("/") == true ? String(c!.path.dropLast()) : (c?.path ?? "")
+        c?.path = base + "/repo/\(repo.value)/trash/"
+        if path != "/" { c?.queryItems = [URLQueryItem(name: "path", value: path)] }
+        return c?.url
+    }
+
+    public static let deletedFilesNote = "Files you delete are kept in the library's trash on the server for a while. You can restore them from the website."
+}
+
+// MARK: Finder action sheet (findings 132, 134)
+
+/// The action sheet's words. It never sends people to the menu bar (which may be hidden) and never shows
+/// the system's own error text (finding 132).
+public enum ActionSheetText {
+    public static let signedOutTitle = "Sign in to Seafile"
+    public static let signedOutMessage = "Seafile is signed out, so these files can't sync."
+    public static let cantSyncTitle = "Seafile can't sync right now"
+    public static let cantSyncMessage = "Check that this Mac is online, then try again."
+    public static let unknownAction = "This action isn't available for this item."
+    public static let noDomain = "This item isn't in a Seafile location."
+    public static let signInButton = "Sign In…"
+
+    public static func linkFailure(_ f: ActionLink.Failure) -> String {
+        switch f {
+        case .noItem: "No item was selected."
+        case .noAccount: "Seafile couldn't read the account for this location. Open Seafile and try again."
+        case .noState, .notFound: "Seafile doesn't know where this item is on the server yet. Wait for it to sync, then try again."
+        case .noURL: "Seafile couldn't make a web address for this item."
+        case .dbError: "Seafile couldn't read its list of items. Try again. If it keeps happening, open Seafile's Diagnostics."
+        case .systemID: "Finder didn't say which item this is. Try again from the item itself."
+        }
+    }
+
+    /// The URL the sheet's Sign In… button opens: the app, at the sign-in form for this account.
+    public static func signInURL(accountID: String) -> URL? {
+        var c = URLComponents()
+        c.scheme = AppURL.scheme; c.host = "sign-in"; c.path = "/" + accountID
+        return c.url
+    }
+}
+
+/// The app's own URLs (`seafile-provider://sign-in/<account id>`), opened by the action sheet (finding 132).
+public enum AppURL {
+    public static let scheme = "seafile-provider"
+    public enum Request: Equatable, Sendable { case signIn(accountID: String), open }
+    public static func parse(_ url: URL) -> Request? {
+        guard url.scheme == scheme else { return nil }
+        switch url.host {
+        case "sign-in":
+            let id = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return id.isEmpty || id.contains("/") ? .open : .signIn(accountID: id)
+        default: return .open
+        }
+    }
+}
+
+/// What a refused write says, so people know what to do (finding 134).
+public enum PermissionText {
+    public static let readOnly = "This library is shared with you as read-only. To edit this file, copy it to another folder first."
+    public static let encrypted = "This library is encrypted. Open it on the website to use it."
+}
+
+// MARK: import rows (findings 125, 126)
+
+extension ImportJob {
+    /// "Importing “Photos” into “Family”"
+    public var runningTitle: String { "Importing “\(displayName)” into “\(libraryName)”" }
+    /// "120 of 400 files" (", 2 couldn't be imported")
+    public var progressLine: String {
+        "\(filesDone) of \(Wording.count(filesTotal, "file"))" + (failed > 0 ? ", \(failed) couldn't be imported" : "")
+    }
+    /// "Import of “Photos” stopped: <reason>"
+    public var stoppedLine: String { "Import of “\(displayName)” stopped" + (lastError.map { ": \($0)" } ?? ".") }
+    /// "Imported “Photos”: 400 files"
+    public var doneLine: String {
+        "Imported “\(displayName)”: \(Wording.count(filesDone, "file"))"
+            + ((skippedExisting ?? 0) > 0 ? ", \(skippedExisting!) already there" : "")
+            + (failed > 0 ? ", \(failed) couldn't be imported" : "")
+    }
+
+    public enum Row: Equatable, Sendable { case running, stopped, done, hidden }
+    /// Which row the menu shows. A finished import stays until closed (125: it vanished); a cancelled one
+    /// is gone.
+    public var row: Row {
+        if isRunning { return .running }
+        switch outcome {
+        case .failed: return .stopped
+        case .completed: return .done
+        default: return .hidden
+        }
+    }
+}
+
+public enum ImportText {
+    public static func explanation(folder: String) -> String {
+        "Copies “\(folder)” into Seafile. Nothing on this Mac changes. Files already in the library are skipped. A different file with the same name is kept alongside, never replaced."
+    }
+    public static let tip = "Tip: In Finder, Control-click a folder and choose Services › Import into Seafile."
+    public static let topLevel = "Top Level of Library"
+}
+
+// MARK: Settings, login item and onboarding words (findings 110, 112, 115, 120)
+
+public enum SettingsText {
+    public static let openAtLogin = "Open at Login"
+    public static let openAtLoginFooter = "Seafile needs to be open to notice changes made on other devices and on the website."
+    public static let librariesHeading = "Show in Finder"
+    public static let librariesFooter = "Hidden libraries stay on the server and on the website."
+    public static let librariesSignedOut = "Sign in to choose which libraries appear in Finder."
+    public static let librariesFailed = "Couldn't load your libraries."
+    public static let librariesEmpty = "This account has no libraries yet."
+}
+
+public enum OnboardingText {
+    public static let ready = "Seafile is ready. Your libraries are in Finder's sidebar under Locations."
+    public static let deviceName = "Name of this Mac"
+    public static let deviceNameFooter = "Shown on copies Seafile keeps when a file is changed in two places at once."
+    public static let insecureTitle = "This server doesn't support a secure connection."
+    public static let insecureMessage = "If you continue, your password and files are sent unencrypted. Only do this on a network you trust."
+    public static let insecureConfirm = "Connect Anyway"
+
+    /// Offer plain http (as a confirmation) only when the https address failed for a reason plain http
+    /// could fix, and the person didn't type an https address on purpose (finding 112).
+    public static func offerPlainHTTP(typed: String, error: any Error) -> Bool {
+        if typed.lowercased().hasPrefix("https://") { return false }
+        if typed.lowercased().hasPrefix("http://") { return true }
+        switch error {
+        case let e as SeafileError:
+            switch e { case .transport, .unreachable, .insecureTransport: return true; default: return false }
+        default:
+            return (error as NSError).domain == NSURLErrorDomain
+        }
+    }
+}
+
+extension ImportText {
+    /// Why an import stopped, in plain words (finding 125); the error itself goes to the log.
+    public static func reason(_ error: any Error) -> String {
+        switch error {
+        case let e as SeafileError:
+            switch e {
+            case .transport, .unreachable: return "the server couldn't be reached"
+            case .unauthorized: return "Seafile is signed out"
+            case .forbidden: return "you can't add files to this library"
+            case .server(let status, _) where status == 443: return "the library is full"
+            default: return "the server refused a file"
+            }
+        case is CocoaError: return "a file on this Mac couldn't be read"
+        default: return "something went wrong"
+        }
+    }
+    public static let folderGone = "the folder can't be found any more"
+}
+
+// MARK: app-level problems (finding 107)
+
+/// A problem shown in the menu: plain words, an action that fixes it when there is one, and a close
+/// button. The technical detail goes to the log and Diagnostics, not here.
+public struct AppProblem: Sendable, Equatable {
+    public let message: String
+    public let action: SetupAction?
+    public let button: String?
+    public init(_ message: String, action: SetupAction? = nil, button: String? = nil) {
+        self.message = message; self.action = action; self.button = button
+    }
+
+    public static let loginItem = AppProblem("Seafile couldn't add itself to Login Items. Open Login Items Settings to allow it.",
+                                             action: .openLoginItemsSettings, button: "Open Login Items Settings")
+    public static let inbox = AppProblem("Seafile couldn't pass that on to Finder. Try again.")
+    public static let accounts = AppProblem("Seafile couldn't read its list of accounts. Quit Seafile and open it again.")
+    public static let keychain = AppProblem("Seafile couldn't set up its keychain item. Quit Seafile and open it again.")
+    public static let signOut = AppProblem("Signed out on this Mac, but the server couldn't be reached to end this Mac's sign-in.")
+    public static func importFailed(_ reason: String) -> AppProblem { AppProblem("The import couldn't start: \(reason).") }
+}
+
+// MARK: reaching the server (finding 137)
+
+/// Whether the server has been answering the app's watcher. The extension writes the status file only
+/// while the system runs it, so with the server down the menu kept saying "Up to date" (finding 137).
+/// The server counts as unreachable once it has failed to answer for `offlineAfter`, counting from the
+/// first failed request, or from the start of a request still waiting for an answer.
+public struct Reachability: Sendable, Equatable {
+    public static let offlineAfter: TimeInterval = 30
+    public private(set) var lastSuccess: Date?
+    public private(set) var failingSince: Date?
+    public private(set) var inFlightSince: Date?
+
+    public init() {}
+
+    public mutating func started(at now: Date = Date()) { inFlightSince = now }
+    public mutating func succeeded(at now: Date = Date()) { lastSuccess = now; failingSince = nil; inFlightSince = nil }
+    /// Only failures that mean "no answer" count (no connection, timeout): an answer with an error is an
+    /// answer.
+    public mutating func failed(_ error: any Error, at now: Date = Date()) {
+        let started = inFlightSince ?? now
+        inFlightSince = nil
+        guard Self.isNoAnswer(error) else { failingSince = nil; return }
+        if failingSince == nil { failingSince = started }
+    }
+
+    public func isUnreachable(now: Date = Date()) -> Bool {
+        guard let since = failingSince ?? inFlightSince else { return false }
+        return now.timeIntervalSince(since) >= Self.offlineAfter
+    }
+
+    public static func isNoAnswer(_ error: any Error) -> Bool {
+        switch error {
+        case let e as SeafileError:
+            switch e { case .transport, .unreachable: return true; default: return false }
+        case is CancellationError: return false
+        default: return (error as NSError).domain == NSURLErrorDomain
+        }
+    }
+}
+
+extension StatusSnapshot {
+    /// The status as shown: when the app's watcher can't reach the server, an "Up to date" or "Syncing"
+    /// file from the extension is out of date (finding 137).
+    public func shown(serverUnreachable: Bool) -> StatusSnapshot {
+        guard serverUnreachable, state == .upToDate || state == .syncing || state == .paused else { return self }
+        var s = self
+        s.state = .offline
+        return s
+    }
+}
+
+extension KeptCopies {
+    /// The kept-both row for the copy the person chose in Finder (finding 130): the copy is its own item,
+    /// so it is matched by its library and path in the state database against the rows' copy paths.
+    public static func match(_ looks: [NeedsALookItem], stateDB: String, copy id: ItemID?) -> NeedsALookItem? {
+        let kept = looks.filter { $0.kind == .keptBoth && $0.copyPath != nil }
+        guard let id, !kept.isEmpty, let db = try? SQLiteDB(path: stateDB, readOnly: true) else { return nil }
+        func place(_ raw: String) -> (repo: String, path: String)? {
+            guard let row = (try? db.query("SELECT repo,path FROM items WHERE id=?", [.text(raw)]))?.first,
+                  let r = row[0].text, let p = row[1].text else { return nil }
+            return (r, p)
+        }
+        guard let copy = place(id.raw) else { return nil }
+        return kept.first { look in
+            guard look.copyPath == copy.path else { return false }
+            // the same library as the original, when the original is known
+            return look.itemID.flatMap(place).map { $0.repo == copy.repo } ?? true
+        }
+    }
+}
+
+extension Wording {
+    /// The menu's button: title case (finding 105); the sentence form stays for the status line.
+    public static func needsALookButton(_ n: Int) -> String {
+        "\(n) \(n == 1 ? "Item Needs" : "Items Need") a Look…"
+    }
+}

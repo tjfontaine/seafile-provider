@@ -25,6 +25,11 @@ public enum A11yID {
         public static let settings = "\(prefix).settings"
         public static let quit = "\(prefix).quit"
         public static let lastError = "\(prefix).lastError"
+        public static let lastErrorAction = "\(prefix).lastError.action"
+        public static let lastErrorClose = "\(prefix).lastError.close"
+        /// The menu bar item itself (its glyph, label and tooltip; findings 102, 103).
+        public static let statusItem = "\(prefix).statusItem"
+        public static func accountRestore(_ accountID: String) -> String { "\(account(accountID)).restoreDeleted" }
 
         public static func account(_ accountID: String) -> String { "\(prefix).account.\(accountID)" }
         public static func accountName(_ accountID: String) -> String { "\(account(accountID)).name" }
@@ -38,6 +43,9 @@ public enum A11yID {
         public static func importJob(_ jobID: String) -> String { "\(prefix).import.\(jobID)" }
         public static func importJobRemove(_ jobID: String) -> String { "\(importJob(jobID)).remove" }
         public static func importJobProgress(_ jobID: String) -> String { "\(importJob(jobID)).progress" }
+        public static func importJobStop(_ jobID: String) -> String { "\(importJob(jobID)).stop" }
+        public static func importJobRetry(_ jobID: String) -> String { "\(importJob(jobID)).retry" }
+        public static func importJobShow(_ jobID: String) -> String { "\(importJob(jobID)).show" }
     }
 
     // MARK: Settings window
@@ -47,8 +55,17 @@ public enum A11yID {
         public static let startAtLogin = "\(prefix).startAtLogin"
         public static let noAccounts = "\(prefix).noAccounts"
         public static let addAccount = "\(prefix).addAccount"
+        public static let general = "\(prefix).general"
+        public static let accounts = "\(prefix).accounts"
+        public static let accountList = "\(prefix).accountList"
+        public static let removeSelected = "\(prefix).removeSelected"
+        public static let diagnostics = "\(prefix).diagnostics"
+        public static let removedFolderShow = "\(prefix).removedFolder.show"
 
         public static func account(_ accountID: String) -> String { "\(prefix).account.\(accountID)" }
+        public static func alternateProblem(_ accountID: String) -> String { "\(account(accountID)).alternate.problem" }
+        public static func librariesState(_ accountID: String) -> String { "\(account(accountID)).libraries.state" }
+        public static func librariesRetry(_ accountID: String) -> String { "\(account(accountID)).libraries.retry" }
         public static func server(_ accountID: String) -> String { "\(account(accountID)).server" }
         public static func alternate(_ accountID: String) -> String { "\(account(accountID)).alternate" }
         public static func alternateSave(_ accountID: String) -> String { "\(account(accountID)).alternate.save" }
@@ -82,6 +99,12 @@ public enum A11yID {
         public static let done = "\(prefix).done"
         public static let busy = "\(prefix).busy"
         public static let problem = "\(prefix).problem"
+        public static let cancel = "\(prefix).cancel"
+        public static let options = "\(prefix).options"
+        public static let openInFinder = "\(prefix).openInFinder"
+        public static let deletedFilesNote = "\(prefix).deletedFilesNote"
+        /// The "Connect Anyway" confirmation for plain http (finding 112).
+        public static let connectAnyway = "\(prefix).connectAnyway"
         /// The "Sign in again to <name>" heading when signing in again to a stored account (finding 90).
         public static func signInAgain(_ accountID: String) -> String { "\(prefix).signInAgain.\(accountID)" }
         /// Add account found this server and user signed out: the button that switches to signing in again (finding 99).
@@ -95,6 +118,8 @@ public enum A11yID {
     public enum NeedsALook {
         static let prefix = "\(root).needsALook"
         public static let empty = "\(prefix).empty"
+        public static func itemDetail(_ itemID: String) -> String { "\(item(itemID)).detail" }
+        public static let confirmDontUpload = "\(prefix).confirm.dontUpload"
         public static func item(_ itemID: String) -> String { "\(prefix).item.\(itemID)" }
         public static func itemHeadline(_ itemID: String) -> String { "\(item(itemID)).headline" }
         public static func itemLocation(_ itemID: String) -> String { "\(item(itemID)).location" }
@@ -109,6 +134,7 @@ public enum A11yID {
         public static let account = "\(prefix).account"
         public static let library = "\(prefix).library"
         public static let destination = "\(prefix).destination"
+        public static let tip = "\(prefix).tip"
         public static let cancel = "\(prefix).cancel"
         public static let start = "\(prefix).start"
     }
@@ -120,7 +146,8 @@ public enum A11yID {
         public static let report = "\(prefix).report"
         public static let copyReport = "\(prefix).copyReport"
         public static let syncNow = "\(prefix).syncNow"
-        public static func rescan(_ accountID: String) -> String { "\(prefix).rescan.\(accountID)" }
+        public static let account = "\(prefix).account"
+        public static let rescan = "\(prefix).rescan"
     }
 
     // MARK: Finder action sheet (FileProviderUI)
@@ -130,5 +157,6 @@ public enum A11yID {
         public static let title = "\(prefix).title"
         public static let message = "\(prefix).message"
         public static let close = "\(prefix).close"
+        public static let signIn = "\(prefix).signIn"
     }
 }

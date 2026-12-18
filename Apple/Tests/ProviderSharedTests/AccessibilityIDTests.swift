@@ -27,11 +27,21 @@ import Testing
             A11yID.NeedsALook.itemLocation("i1"), A11yID.NeedsALook.itemAction("i1", action: "dismiss"),
             A11yID.NeedsALook.itemAction("i1", action: "retry"),
             A11yID.Import.account, A11yID.Import.library, A11yID.Import.destination, A11yID.Import.cancel, A11yID.Import.start,
-            A11yID.Diagnostics.report, A11yID.Diagnostics.copyReport, A11yID.Diagnostics.syncNow, A11yID.Diagnostics.rescan(a),
+            A11yID.Diagnostics.report, A11yID.Diagnostics.copyReport, A11yID.Diagnostics.syncNow, A11yID.Diagnostics.rescan, A11yID.Diagnostics.account,
             A11yID.Action.title, A11yID.Action.message, A11yID.Action.close,
             // findings 89-91: Add account, the pre-filled sign-in, the signed-out account's Sign in button
             A11yID.Menu.addAccount, A11yID.Settings.addAccount, A11yID.Settings.signIn(a), A11yID.Onboarding.signInAgain(a),
             A11yID.Onboarding.signInAgainOffer,
+            // HIG batch (findings 100-138)
+            A11yID.Menu.lastErrorAction, A11yID.Menu.lastErrorClose, A11yID.Menu.statusItem, A11yID.Menu.accountRestore(a),
+            A11yID.Menu.importJobStop("j1"), A11yID.Menu.importJobRetry("j1"), A11yID.Menu.importJobShow("j1"),
+            A11yID.Settings.general, A11yID.Settings.accounts, A11yID.Settings.accountList, A11yID.Settings.removeSelected,
+            A11yID.Settings.diagnostics, A11yID.Settings.removedFolderShow, A11yID.Settings.alternateProblem(a),
+            A11yID.Settings.librariesState(a), A11yID.Settings.librariesRetry(a),
+            A11yID.Onboarding.cancel, A11yID.Onboarding.options, A11yID.Onboarding.openInFinder, A11yID.Onboarding.deletedFilesNote,
+            A11yID.Onboarding.connectAnyway,
+            A11yID.NeedsALook.itemDetail("i1"), A11yID.NeedsALook.confirmDontUpload,
+            A11yID.Import.tip, A11yID.Action.signIn,
         ]
     }
 

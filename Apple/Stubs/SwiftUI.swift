@@ -35,6 +35,7 @@ public struct Text: View {
 
 public struct Image: View {
     public init(systemName: String) {}
+    public init(nsImage: NSImage) {}
     public var body: Never { return stub() }
 }
 
@@ -44,6 +45,43 @@ public struct Button<Label: View>: View {
 }
 extension Button where Label == Text {
     public init<S: StringProtocol>(_ title: S, action: @escaping @MainActor () -> Void) {}
+    public init<S: StringProtocol>(_ title: S, role: ButtonRole?, action: @escaping @MainActor () -> Void) {}
+}
+public struct ButtonRole: Equatable, Sendable {
+    public static let destructive = ButtonRole(), cancel = ButtonRole()
+}
+
+public struct Label<Title: View, Icon: View>: View {
+    public init(@ViewBuilder title: () -> Title, @ViewBuilder icon: () -> Icon) {}
+    public var body: Never { return stub() }
+}
+extension Label where Title == Text, Icon == Image {
+    public init<S: StringProtocol>(_ title: S, systemImage name: String) {}
+}
+
+public struct ContentUnavailableView<L: View, D: View, A: View>: View {
+    public var body: Never { return stub() }
+}
+extension ContentUnavailableView where L == Label<Text, Image>, D == Text, A == EmptyView {
+    public init<S: StringProtocol>(_ title: S, systemImage name: String, description: Text? = nil) {}
+}
+public struct EmptyView: View { public init() {}; public var body: Never { return stub() } }
+
+public struct TabView<Content: View>: View {
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct Tab<Content: View>: View {
+    public init<S: StringProtocol>(_ title: S, systemImage: String, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct Menu<Content: View>: View {
+    public init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct DisclosureGroup<Content: View>: View {
+    public init<S: StringProtocol>(_ title: S, isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
 }
 
 public enum HorizontalAlignment: Sendable { case leading, center, trailing }
@@ -66,6 +104,7 @@ public struct ScrollView<Content: View>: View {
 }
 public struct List<Content: View>: View {
     public init(@ViewBuilder content: () -> Content) {}
+    public init<V: Hashable>(selection: Binding<V?>, @ViewBuilder content: () -> Content) {}
     public var body: Never { return stub() }
 }
 public struct Form<Content: View>: View {
@@ -75,6 +114,8 @@ public struct Form<Content: View>: View {
 public struct Section<Content: View>: View {
     public init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {}
     public init(@ViewBuilder content: () -> Content) {}
+    public init<H: View, F: View>(@ViewBuilder content: () -> Content, @ViewBuilder header: () -> H, @ViewBuilder footer: () -> F) {}
+    public init<F: View>(@ViewBuilder content: () -> Content, @ViewBuilder footer: () -> F) {}
     public var body: Never { return stub() }
 }
 public struct Spacer: View { public init() {}; public var body: Never { return stub() } }
@@ -107,6 +148,7 @@ public struct Picker<SelectionValue: Hashable, Content: View>: View {
 public struct ProgressView: View {
     public init() {}
     public init<V: BinaryFloatingPoint>(value: V?, total: V = 1.0) {}
+    public init<S: StringProtocol, V: BinaryFloatingPoint>(_ title: S, value: V?, total: V = 1.0) {}
     public var body: Never { return stub() }
 }
 public struct LabeledContent: View {
@@ -119,7 +161,7 @@ public struct LabeledContent: View {
 public struct Font: Sendable {
     public enum TextStyle: Sendable { case largeTitle, title, headline, body, callout, caption, caption2, footnote }
     public enum Design: Sendable { case `default`, monospaced, rounded, serif }
-    public static let headline = Font(), body = Font(), caption = Font(), caption2 = Font(), title = Font()
+    public static let headline = Font(), body = Font(), callout = Font(), caption = Font(), caption2 = Font(), title = Font()
     public static func system(_ style: TextStyle, design: Design? = nil) -> Font { Font() }
 }
 
@@ -138,6 +180,32 @@ extension ShapeStyle where Self == Color {
 }
 
 public struct KeyboardShortcut: Sendable { public static let defaultAction = KeyboardShortcut(), cancelAction = KeyboardShortcut() }
+public struct KeyEquivalent: Sendable, ExpressibleByExtendedGraphemeClusterLiteral {
+    public init(extendedGraphemeClusterLiteral value: Character) {}
+}
+public struct EventModifiers: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let command = Self(rawValue: 1), option = Self(rawValue: 2), shift = Self(rawValue: 4)
+}
+public enum Visibility: Sendable { case automatic, visible, hidden }
+public enum ControlSize: Sendable { case mini, small, regular, large }
+public protocol ToggleStyle {}
+public struct CheckboxToggleStyle: ToggleStyle { public init() {} }
+extension ToggleStyle where Self == CheckboxToggleStyle { public static var checkbox: CheckboxToggleStyle { .init() } }
+public protocol PickerStyle {}
+public struct MenuPickerStyle: PickerStyle { public init() {} }
+extension PickerStyle where Self == MenuPickerStyle { public static var menu: MenuPickerStyle { .init() } }
+public protocol PrimitiveButtonStyle {}
+public struct BorderlessButtonStyle: PrimitiveButtonStyle { public init() {} }
+public struct BorderedButtonStyle: PrimitiveButtonStyle { public init() {} }
+extension PrimitiveButtonStyle where Self == BorderedButtonStyle { public static var bordered: BorderedButtonStyle { .init() } }
+extension PrimitiveButtonStyle where Self == BorderlessButtonStyle { public static var borderless: BorderlessButtonStyle { .init() } }
+public struct SubmitTriggers: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let text = Self(rawValue: 1)
+}
 public struct Edge: Sendable {
     public struct Set: OptionSet, Sendable {
         public let rawValue: Int
@@ -173,6 +241,29 @@ extension View {
     public func accessibilityElement(children: AccessibilityChildBehavior = .ignore) -> StubView { StubView() }
     public func formStyle(_ style: FormStyleConfiguration) -> StubView { StubView() }
     public func tag<V: Hashable>(_ tag: V) -> StubView { StubView() }
+    public func accessibilityLabel<S: StringProtocol>(_ label: S) -> StubView { StubView() }
+    public func accessibilityValue<S: StringProtocol>(_ value: S) -> StubView { StubView() }
+    public func labelsHidden() -> StubView { StubView() }
+    public func toggleStyle<S: ToggleStyle>(_ style: S) -> StubView { StubView() }
+    public func pickerStyle<S: PickerStyle>(_ style: S) -> StubView { StubView() }
+    public func buttonStyle<S: PrimitiveButtonStyle>(_ style: S) -> StubView { StubView() }
+    public func controlSize(_ size: ControlSize) -> StubView { StubView() }
+    public func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> StubView { StubView() }
+    public func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> StubView { StubView() }
+    public func focused(_ condition: FocusState<Bool>.Binding) -> StubView { StubView() }
+    public func confirmationDialog<S: StringProtocol, A: View, M: View>(_ title: S, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic,
+                                                                     @ViewBuilder actions: () -> A, @ViewBuilder message: () -> M) -> StubView { StubView() }
+    public func alert<S: StringProtocol, A: View, M: View>(_ title: S, isPresented: Binding<Bool>,
+                                                         @ViewBuilder actions: () -> A, @ViewBuilder message: () -> M) -> StubView { StubView() }
+}
+
+@MainActor public protocol ViewModifier {
+    associatedtype Body: View
+    typealias Content = StubView
+    @ViewBuilder func body(content: Content) -> Body
+}
+extension View {
+    public func modifier<M: ViewModifier>(_ modifier: M) -> StubView { StubView() }
 }
 
 // MARK: Combine-ish publisher for onReceive
@@ -190,6 +281,17 @@ extension NotificationCenter {
     public init() where Value: ExpressibleByNilLiteral {}
     public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
     public var projectedValue: Binding<Value> { stub() }
+}
+
+@propertyWrapper public struct FocusState<Value: Hashable> {
+    @propertyWrapper public struct Binding {
+        public init(wrappedValue: Value) { stub() }
+        public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
+        public var projectedValue: Binding { self }
+    }
+    public init() where Value == Bool {}
+    public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
+    public var projectedValue: Binding { stub() }
 }
 
 @propertyWrapper @dynamicMemberLookup public struct Binding<Value> {

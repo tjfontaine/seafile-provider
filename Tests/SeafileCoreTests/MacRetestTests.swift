@@ -592,3 +592,251 @@ extension MacRetestTests {
         #expect(await LifecycleFixTests.waitFor { fired.withLock { $0 } == 2 })
     }
 }
+
+// MARK: HIG review (findings 100-137)
+
+extension MacRetestTests {
+    typealias L = LifecycleFixTests
+
+    /// Finding 130: "Why Is There a Copy?" goes by the open conflicts, not by the name. An ordinary file
+    /// whose name has ", " and ")" is not a copy; the kept copy is, until its conflict is resolved.
+    @Test func f130_keptCopyFlagFollowsOpenConflicts() async throws {
+        let original = L.record("/Budget.numbers")
+        let copy = L.record("/Budget (Test Mac, 17 Dec 15.04).numbers")
+        let lookalike = L.record("/Smith, J (draft).docx")
+        let store = try StateStore(path: nil)
+        try await store.saveLibraries([L.lib])
+        try await store.save(upserts: [original, copy, lookalike], deletes: [])
+        try await store.addConflict(ConflictRecord(itemID: original.id, repo: repo, path: original.path, copyPath: copy.path, reason: .editedOnBoth))
+        let e = try await L.engine(L.SlowTransport(delay: .milliseconds(1)), store: store)
+        #expect(await e.item(copy.id)?.keptCopy == true)
+        #expect(await e.item(lookalike.id)?.keptCopy == false)
+        #expect(await e.item(original.id)?.keptCopy == false)
+        let look = try #require(try await e.needsALook().first { $0.kind == .keptBoth })
+        try await e.dismiss(look) // Mark as Resolved
+        #expect(await e.item(copy.id)?.keptCopy == false)
+    }
+
+    /// Finding 130: the sheet finds the row for the copy it was opened on, and says nothing false otherwise.
+    @Test func f130_sheetMatchesTheCopy() async throws {
+        let dir = SecurityFixTests.tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let db = dir.appendingPathComponent("state.db").path
+        let original = L.record("/Budget.numbers"), copy = L.record("/Budget (Mac, 17 Dec 15.04).numbers"), other = L.record("/Smith, J (draft).docx")
+        do {
+            let store = try StateStore(path: db)
+            try await store.saveLibraries([L.lib])
+            try await store.save(upserts: [original, copy, other], deletes: [])
+        }
+        let look = NeedsALookItem(id: "c1", kind: .keptBoth, library: "Lib", path: original.path, copyPath: copy.path,
+                                  itemID: original.id.raw, detail: nil, date: Date())
+        #expect(KeptCopies.match([look], stateDB: db, copy: copy.id) == look)
+        #expect(KeptCopies.match([look], stateDB: db, copy: other.id) == nil)
+        #expect(KeptCopies.explanation(copyName: "Budget (Mac, 17 Dec 15.04).numbers", originalName: "Budget.numbers")
+            == "“Budget (Mac, 17 Dec 15.04).numbers” has the changes made on this Mac. “Budget.numbers” has the version from the server. Keep the one you want and delete the other.")
+        // an upload the server refused is not a copy in the library
+        #expect(KeptCopies.keys([ConflictRecord(itemID: original.id, repo: repo, path: "/a", copyPath: "/staging/x", reason: .uploadRejected)]).isEmpty)
+    }
+
+    /// Finding 109: notifications for signed out (once), kept copies (batched), failed uploads (once each)
+    /// and imports; nothing for routine sync, and nothing for what was there at launch.
+    @Test func f109_notificationsAreSparing() {
+        var p = NotificationPolicy()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func snap(_ state: StatusSnapshot.State, _ looks: [NeedsALookItem] = []) -> StatusSnapshot {
+            StatusSnapshot(accountID: "a", state: state, needsALook: looks)
+        }
+        func kept(_ n: Int) -> NeedsALookItem {
+            NeedsALookItem(id: "c\(n)", kind: .keptBoth, library: "L", path: "/f\(n).txt", copyPath: "/f\(n) copy.txt", itemID: "i\(n)", detail: nil, date: t0)
+        }
+        let old = kept(0)
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.upToDate, [old]), now: t0).isEmpty) // baseline
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.syncing, [old]), now: t0).isEmpty)  // routine
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.offline, [old]), now: t0).isEmpty)
+        // two copies within the window: one notification at the end of it
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.upToDate, [old, kept(1)]), now: t0.addingTimeInterval(1)).isEmpty)
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.upToDate, [old, kept(1), kept(2)]), now: t0.addingTimeInterval(60)).isEmpty)
+        let batch = p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.upToDate, [old, kept(1), kept(2)]),
+                             now: t0.addingTimeInterval(1 + NotificationPolicy.batchWindow))
+        #expect(batch.map(\.kind) == [.keptBoth])
+        #expect(batch.first?.body == "2 files were changed on this Mac and on the server. Both versions of each were kept.")
+        // a failed upload: once
+        let failed = NeedsALookItem(id: "j9", kind: .uploadFailed, library: "L", path: "/Report.pdf", itemID: "i9", detail: "HTTP 500", date: t0)
+        let f1 = p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.upToDate, [failed]), now: t0.addingTimeInterval(400))
+        #expect(f1.map(\.kind) == [.uploadFailed] && f1.first?.button == "Try Again" && f1.first?.body.contains("HTTP") == false)
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.upToDate, [failed]), now: t0.addingTimeInterval(401)).isEmpty)
+        // signed out: once, again only after signing in and out again
+        let s1 = p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.signedOut), now: t0.addingTimeInterval(500))
+        #expect(s1.map(\.kind) == [.signedOut] && s1.first?.action == .signIn)
+        #expect(p.update(accountID: "a", accountName: "Seafile – h", snapshot: snap(.signedOut), now: t0.addingTimeInterval(501)).isEmpty)
+        // kept across launches
+        let again = try? JSONDecoder().decode(NotificationPolicy.self, from: JSONEncoder().encode(p))
+        #expect(again == p)
+        let done = NotificationPolicy.importNotice(accountID: "a", jobID: "j", folder: "Photos", library: "Family", files: 400, stopped: false, reason: nil)
+        #expect(done.body == "Imported “Photos” into “Family”: 400 files.")
+    }
+
+    /// Finding 118: an invalid alternate address is refused and the saved one kept; only an empty field
+    /// removes it.
+    @Test func f118_invalidAlternateKeepsTheOldAddress() throws {
+        let primary = try AccountConfig.normalize("files.example.org")
+        #expect(AlternateAddress.parse("files.example.org:8443/ x", primary: primary, allowInsecureHTTP: false) == .failure(.invalid))
+        #expect(AlternateAddress.parse("http://vpn.example.org", primary: primary, allowInsecureHTTP: false) == .failure(.insecure))
+        #expect(AlternateAddress.parse("files.example.org", primary: primary, allowInsecureHTTP: false) == .failure(.sameAsPrimary))
+        #expect(AlternateAddress.parse("  ", primary: primary, allowInsecureHTTP: false) == .success(nil))
+        #expect(AlternateAddress.parse("vpn.example.org", primary: primary, allowInsecureHTTP: false) == .success(URL(string: "https://vpn.example.org")))
+        #expect(AlternateAddress.Problem.invalid.description == "Enter a full address, such as https://files.example.org.")
+    }
+
+    /// Finding 123: the button that stops a change reaching the server is not "Dismiss": it is
+    /// "Don't Upload…", destructive and confirmed; notices are "Mark as Resolved".
+    @Test func f123_dontUploadIsDestructiveAndConfirmed() {
+        func item(_ k: NeedsALookItem.Kind) -> NeedsALookItem {
+            NeedsALookItem(id: "x", kind: k, library: "L", path: "/Report.pdf", itemID: "i", date: Date())
+        }
+        for k in [NeedsALookItem.Kind.uploadFailed, .readOnlyEdit] {
+            #expect(item(k).actions.contains(.dontUpload) && !item(k).actions.contains(.dismiss) && !item(k).actions.contains(.markResolved))
+        }
+        for k in [NeedsALookItem.Kind.keptBoth, .deleteRefused, .encryptedLibrary] {
+            #expect(item(k).actions.contains(.markResolved) && !item(k).actions.contains(.dontUpload) && !item(k).actions.contains(.dismiss))
+        }
+        let up = item(.uploadFailed)
+        #expect(NeedsALookItem.Action.dontUpload.isDestructive && !NeedsALookItem.Action.markResolved.isDestructive)
+        #expect(NeedsALookItem.Action.dontUpload.title == "Don't Upload…" && NeedsALookItem.Action.markResolved.title == "Mark as Resolved")
+        #expect(up.confirmation(for: .dontUpload) == Confirmation(title: "Stop trying to upload “Report.pdf”?",
+                                                                 message: "Your changed file stays on this Mac but won't be uploaded to the server.",
+                                                                 confirm: "Don't Upload"))
+        #expect(up.confirmation(for: .retry) == nil)
+        // every title is title case (finding 105)
+        let titles = [NeedsALookItem.Action.openInBrowser, .revealInFinder, .retry, .markResolved, .dontUpload, .signIn].map(\.title)
+        #expect(titles == ["Open in Web Browser", "Show in Finder", "Try Again", "Mark as Resolved", "Don't Upload…", "Sign In…"])
+        // the kept copy's name is shown (finding 122)
+        let k = NeedsALookItem(id: "c", kind: .keptBoth, library: "L", path: "/Budget.numbers", copyPath: "/Budget (Mac, 17 Dec 15.04).numbers", itemID: "i", date: Date())
+        #expect(k.detailLine == "Your version: “Budget (Mac, 17 Dec 15.04).numbers”")
+    }
+
+    /// Findings 102, 103: our own glyph, a distinct badge per state (signed out is not "needs a look"),
+    /// never an iCloud symbol, and a spoken label.
+    @Test func f102_f103_menuBarStatesAreDistinct() {
+        #expect(MenuBarState.derive(accounts: 0, signedOut: 0, needsALook: 0, states: []) == .notSetUp)
+        #expect(MenuBarState.derive(accounts: 2, signedOut: 1, needsALook: 3, states: [.upToDate, nil]) == .signedOut)
+        #expect(MenuBarState.derive(accounts: 1, signedOut: 0, needsALook: 1, states: [.offline]) == .needsALook)
+        #expect(MenuBarState.derive(accounts: 1, signedOut: 0, needsALook: 0, states: [.offline]) == .offline)
+        #expect(MenuBarState.derive(accounts: 1, signedOut: 0, needsALook: 0, states: [.syncing]) == .syncing)
+        #expect(MenuBarState.derive(accounts: 1, signedOut: 0, needsALook: 0, states: [.upToDate]) == .upToDate)
+        let badges = MenuBarState.allCases.map(\.badgeSymbol)
+        #expect(Set(badges).count == badges.count)
+        #expect(!badges.compactMap { $0 }.contains { $0.contains("icloud") })
+        #expect(MenuBarState.accessibilityLabel("Up to date") == "Seafile: Up to date")
+        #expect(Wording.needsALookButton(1) == "1 Item Needs a Look…" && Wording.needsALookButton(2) == "2 Items Need a Look…") // finding 105
+    }
+
+    /// Finding 114: sign-in failures read as sentences, never as the server's raw reply.
+    @Test func f114_signInErrorsArePlain() {
+        let body = "{\"non_field_errors\":[\"Unable to login with provided credentials.\"]}"
+        #expect(SignInProblem.message(SeafileError.server(status: 400, body: body), host: "h") == "The username or password is incorrect.")
+        #expect(SignInProblem.message(SeafileError.unauthorized, host: "h") == "The username or password is incorrect.")
+        #expect(SignInProblem.message(SeafileError.transport("timed out"), host: "files.example.org")
+            == "Seafile couldn't connect to “files.example.org”. Check the address, and that this Mac is online or on your VPN.")
+        #expect(SignInProblem.message(SeafileError.notFound, host: "h") == "That address doesn't look like a Seafile server.")
+        #expect(SignInProblem.message(NSError(domain: NSURLErrorDomain, code: -1202), host: "h") == "The server's security certificate isn't valid.")
+        #expect(SignInProblem.message(OnboardingFailure(.signIn, SeafileError.server(status: 400, body: body)), host: "h") == "The username or password is incorrect.")
+        for e: any Error in [SeafileError.server(status: 500, body: body), SeafileError.server(status: 400, body: body)] {
+            let m = SignInProblem.message(e, host: "h")
+            #expect(!m.contains("status") && !m.contains("non_field_errors"), "\(m)")
+        }
+    }
+
+    /// Findings 106, 137: plain status words, and "can't reach the server" when the app's watcher gets no
+    /// answer for 30 s, whatever the extension last wrote.
+    @Test func f137_unreachableServerShowsWithinAMinute() {
+        let t0 = Date(timeIntervalSince1970: 2_000_000)
+        var r = Reachability()
+        r.started(at: t0); r.succeeded(at: t0.addingTimeInterval(1))
+        #expect(!r.isUnreachable(now: t0.addingTimeInterval(100)))
+        // a hung request counts from its start
+        r.started(at: t0.addingTimeInterval(200))
+        #expect(!r.isUnreachable(now: t0.addingTimeInterval(220)))
+        #expect(r.isUnreachable(now: t0.addingTimeInterval(231)))
+        r.failed(SeafileError.transport("timed out"), at: t0.addingTimeInterval(260))
+        #expect(r.isUnreachable(now: t0.addingTimeInterval(261)))
+        r.started(at: t0.addingTimeInterval(275)); r.succeeded(at: t0.addingTimeInterval(276))
+        #expect(!r.isUnreachable(now: t0.addingTimeInterval(277)))
+        // a blip that clears on the quick second look never shows
+        r.started(at: t0.addingTimeInterval(300)); r.failed(SeafileError.transport("reset"), at: t0.addingTimeInterval(301))
+        #expect(!r.isUnreachable(now: t0.addingTimeInterval(316)))
+        r.started(at: t0.addingTimeInterval(316)); r.succeeded(at: t0.addingTimeInterval(317))
+        #expect(!r.isUnreachable(now: t0.addingTimeInterval(400)))
+        // an answer with an error is an answer
+        r.started(at: t0.addingTimeInterval(500)); r.failed(SeafileError.unauthorized, at: t0.addingTimeInterval(501))
+        #expect(!r.isUnreachable(now: t0.addingTimeInterval(600)))
+
+        let s = StatusSnapshot(accountID: "a", state: .upToDate, lastSync: t0)
+        #expect(s.shown(serverUnreachable: true).state == .offline)
+        #expect(s.shown(serverUnreachable: false) == s)
+        #expect(StatusSnapshot(accountID: "a", state: .signedOut).shown(serverUnreachable: true).state == .signedOut)
+        #expect(s.shown(serverUnreachable: true).line(now: t0.addingTimeInterval(3 * 3600)) == "Can't reach the server. Last synced 3 hours ago.")
+        #expect(RelativeTime.ago(t0, now: t0.addingTimeInterval(86400 * 2)) == "2 days ago")
+        #expect(RelativeTime.ago(t0, now: t0.addingTimeInterval(60)) == "1 minute ago")
+    }
+
+    /// Finding 119: the confirmation says what happens, including changes not uploaded yet.
+    @Test func f119_removeSaysWhatHappens() {
+        #expect(RemoveAccountText.title("Seafile – h") == "Remove “Seafile – h” from this Mac?")
+        #expect(RemoveAccountText.message(pending: 0) == "Its files will no longer appear in Finder on this Mac. Everything already uploaded stays on the server.")
+        #expect(RemoveAccountText.message(pending: 3).hasSuffix("3 changes haven't been uploaded yet. They will be saved in a folder on this Mac."))
+        #expect(RemoveAccountText.message(pending: 1).hasSuffix("1 change hasn't been uploaded yet. It will be saved in a folder on this Mac."))
+        #expect(RemoveAccountText.done(folder: "Seafile (Removed)") == "Changes that weren't uploaded were saved to “Seafile (Removed)”.")
+    }
+
+    /// Finding 125: running, stopped and finished imports each say one thing; a stopped one can run again.
+    @Test func f125_importRows() {
+        var j = ImportJob(accountID: "a", repo: repo.value, libraryName: "Family", destination: "/", bookmark: Data(), displayName: "Photos")
+        j.filesDone = 120; j.filesTotal = 400
+        #expect(j.row == .running && j.runningTitle == "Importing “Photos” into “Family”" && j.progressLine == "120 of 400 files")
+        j.fail("the server couldn't be reached")
+        #expect(j.row == .stopped && j.stoppedLine == "Import of “Photos” stopped: the server couldn't be reached")
+        j.restart()
+        #expect(j.row == .running && j.lastError == nil)
+        j.complete(ImportRunner.Progress(filesDone: 400, filesTotal: 400, bytesDone: 1, bytesTotal: 1, skippedExisting: 12, failed: 0))
+        #expect(j.row == .done && j.doneLine == "Imported “Photos”: 400 files, 12 already there")
+        j.restart() // only a stopped import restarts
+        #expect(j.row == .done)
+        var c = ImportJob(accountID: "a", repo: repo.value, libraryName: "Family", destination: "/", bookmark: Data(), displayName: "X")
+        c.cancel()
+        #expect(c.row == .hidden)
+        #expect(ImportText.reason(SeafileError.transport("x")) == "the server couldn't be reached")
+    }
+
+    /// Findings 132, 133, 134: the sheet's words, its Sign In link, the trash link and permission texts.
+    @Test func f132_f133_f134_finderTexts() throws {
+        let u = try #require(ActionSheetText.signInURL(accountID: "0a1b2c3d-0000-4000-8000-000000000000"))
+        #expect(u.absoluteString == "seafile-provider://sign-in/0a1b2c3d-0000-4000-8000-000000000000")
+        #expect(AppURL.parse(u) == .signIn(accountID: "0a1b2c3d-0000-4000-8000-000000000000"))
+        #expect(AppURL.parse(URL(string: "seafile-provider://")!) == .open)
+        #expect(AppURL.parse(URL(string: "https://example.org/sign-in/x")!) == nil)
+        let all = [ActionSheetText.signedOutMessage, ActionSheetText.cantSyncMessage, ActionSheetText.unknownAction, ActionSheetText.noDomain]
+            + [ActionLink.Failure.noItem, .noAccount, .noState, .notFound, .noURL, .dbError, .systemID].map(ActionSheetText.linkFailure)
+        #expect(!all.contains { $0.contains("menu bar") })
+        let server = URL(string: "https://files.example.org")!
+        #expect(WebLinks.trashURL(server: server, repo: repo)?.absoluteString == "https://files.example.org/repo/\(repo.value)/trash/")
+        #expect(WebLinks.trashURL(server: server, repo: repo, path: "/Docs")?.absoluteString == "https://files.example.org/repo/\(repo.value)/trash/?path=/Docs")
+        #expect(PermissionText.readOnly.contains("copy it to another folder"))
+        #expect(PermissionText.encrypted.contains("Open it on the website"))
+    }
+
+    /// Finding 112: plain http is offered only after the secure address failed for want of an answer.
+    @Test func f112_plainHTTPOnlyAfterTheSecureAddressFails() {
+        #expect(OnboardingText.offerPlainHTTP(typed: "files.example.org", error: SeafileError.transport("refused")))
+        #expect(!OnboardingText.offerPlainHTTP(typed: "files.example.org", error: SeafileError.unauthorized))
+        #expect(!OnboardingText.offerPlainHTTP(typed: "https://files.example.org", error: SeafileError.transport("refused")))
+        #expect(OnboardingText.offerPlainHTTP(typed: "http://files.example.org", error: AccountConfig.Problem.insecure("http://files.example.org")))
+    }
+
+    /// Finding 107: a problem in the menu says what to do and offers the fix.
+    @Test func f107_problemsOfferTheFix() {
+        #expect(AppProblem.loginItem.action == .openLoginItemsSettings && AppProblem.loginItem.button == "Open Login Items Settings")
+        for p in [AppProblem.loginItem, .inbox, .accounts, .keychain, .signOut, .importFailed("x")] {
+            #expect(!p.message.contains("Error") && !p.message.contains("(") , "\(p.message)")
+        }
+    }
+}

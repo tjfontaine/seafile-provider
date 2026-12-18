@@ -63,16 +63,25 @@ import Testing
 
 @Suite struct NamingHashingDiagnosticsTests {
     @Test func conflictNamesArePlain() {
-        let n = ConflictNamer(deviceName: "Sam's MacBook", timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        let la = TimeZone(identifier: "America/Los_Angeles")!
+        let n = ConflictNamer(deviceName: "Sam's MacBook", timeZone: la, locale: Locale(identifier: "en_GB"))
         let d = Date(timeIntervalSince1970: 1_797_548_640) // 2026-12-17 15:04 PT
-        #expect(n.copyName(for: "Budget.numbers", at: d) == "Budget (Sam's MacBook, 17 Dec 3.04 pm).numbers")
-        #expect(n.copyName(for: "Notes", at: d) == "Notes (Sam's MacBook, 17 Dec 3.04 pm)")
-        #expect(n.copyName(for: ".profile", at: d) == ".profile (Sam's MacBook, 17 Dec 3.04 pm)")
-        #expect(n.copyName(for: "a.tar.gz", at: d) == "a.tar (Sam's MacBook, 17 Dec 3.04 pm).gz")
-        let taken: Set<String> = ["Budget (Sam's MacBook, 17 Dec 3.04 pm).numbers"]
-        #expect(n.copyName(for: "Budget.numbers", at: d, taken: taken.contains) == "Budget (Sam's MacBook, 17 Dec 3.04 pm 2).numbers")
+        let now = d.addingTimeInterval(3600)
+        #expect(n.copyName(for: "Budget.numbers", at: d, now: now) == "Budget (Sam's MacBook, 17 Dec 15.04).numbers")
+        #expect(n.copyName(for: "Notes", at: d, now: now) == "Notes (Sam's MacBook, 17 Dec 15.04)")
+        #expect(n.copyName(for: ".profile", at: d, now: now) == ".profile (Sam's MacBook, 17 Dec 15.04)")
+        #expect(n.copyName(for: "a.tar.gz", at: d, now: now) == "a.tar (Sam's MacBook, 17 Dec 15.04).gz")
+        let taken: Set<String> = ["Budget (Sam's MacBook, 17 Dec 15.04).numbers"]
+        #expect(n.copyName(for: "Budget.numbers", at: d, now: now, taken: taken.contains) == "Budget (Sam's MacBook, 17 Dec 15.04 2).numbers")
         #expect(n.copyName(for: String(repeating: "x", count: 300) + ".mov", at: d).utf8.count <= 255)
         #expect(n.copyName(for: String(repeating: "x", count: 300) + ".mov", at: d).hasSuffix(".mov"))
+        // finding 135: the person's region and clock, and the year when it isn't this one; never ":" or "/"
+        let us = ConflictNamer(deviceName: "Mac", timeZone: la, locale: Locale(identifier: "en_US"))
+        let usName = us.copyName(for: "Budget.numbers", at: d, now: now)
+        #expect(usName.hasPrefix("Budget (Mac, Dec 17 3.04") && usName.hasSuffix("PM).numbers"))
+        let later = d.addingTimeInterval(400 * 86400)
+        #expect(n.copyName(for: "Budget.numbers", at: d, now: later) == "Budget (Sam's MacBook, 17 Dec 2026 15.04).numbers")
+        #expect(!usName.contains(":") && !usName.contains("/") && !usName.contains("\u{202F}"))
     }
 
     @Test func hasherPredictsServerIDs() throws {

@@ -21,6 +21,44 @@ public typealias NSRect = CGRect
 
 @MainActor public protocol NSApplicationDelegate: NSObjectProtocol {
     func applicationDidFinishLaunching(_ notification: Notification)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool
+    func application(_ application: NSApplication, open urls: [URL])
+}
+// optional in Objective-C
+extension NSApplicationDelegate {
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { true }
+    public func application(_ application: NSApplication, open urls: [URL]) {}
+}
+
+public typealias NSSize = CGSize
+
+// not Sendable (Apple docs)
+open class NSImage: NSObject {
+    public convenience init?(systemSymbolName name: String, accessibilityDescription description: String?) { stub() }
+    public convenience init(size: NSSize, flipped drawingHandlerShouldBeCalledWithFlippedContext: Bool, drawingHandler: @escaping (NSRect) -> Bool) { stub() }
+    open var isTemplate: Bool { get { stub() } set { stub() } }
+    open var size: NSSize { get { stub() } set { stub() } }
+    open func withSymbolConfiguration(_ configuration: SymbolConfiguration) -> NSImage? { stub() }
+    open func draw(in rect: NSRect) { stub() }
+    open class SymbolConfiguration: NSObject, @unchecked Sendable {
+        public convenience init(pointSize: CGFloat, weight: NSFont.Weight) { stub() }
+    }
+}
+open class NSFont: NSObject, @unchecked Sendable {
+    public struct Weight: Hashable, Sendable {
+        public let rawValue: CGFloat
+        public init(rawValue: CGFloat) { self.rawValue = rawValue }
+        public static let regular = Weight(rawValue: 0), medium = Weight(rawValue: 0.23), semibold = Weight(rawValue: 0.3)
+    }
+}
+public enum NSCompositingOperation: UInt, Sendable { case clear = 0, copy = 1, sourceOver = 2 }
+open class NSGraphicsContext: NSObject {
+    open class var current: NSGraphicsContext? { get { stub() } set { stub() } }
+    open var compositingOperation: NSCompositingOperation { get { stub() } set { stub() } }
+}
+open class NSBezierPath: NSObject {
+    public init(ovalIn rect: NSRect) { stub() }
+    open func fill() { stub() }
 }
 
 @MainActor open class NSApplication: NSResponder {
@@ -29,6 +67,7 @@ public typealias NSRect = CGRect
     open var keyWindow: NSWindow? { stub() }
     open var servicesProvider: AnyObject? { get { stub() } set { stub() } }
     open func terminate(_ sender: Any?) { stub() }
+    open func activate() { stub() }
     public struct ModalResponse: Equatable, Sendable {
         public let rawValue: Int
         public static let OK = ModalResponse(rawValue: 1)

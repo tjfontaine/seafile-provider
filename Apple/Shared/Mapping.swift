@@ -127,9 +127,10 @@ public enum ProviderErrorMapping {
 
     static func description(_ k: ProviderErrorKind) -> String {
         switch k {
-        case .readOnly: "This library is shared with you read-only."
+        // what to do, not only what happened (finding 134)
+        case .readOnly: PermissionText.readOnly
         case .notAllowed(let why): why
-        case .encryptedLibrary: "Encrypted libraries can only be opened in the browser."
+        case .encryptedLibrary: PermissionText.encrypted
         default: "\(k)"
         }
     }
@@ -183,7 +184,7 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
     public var isUploading: Bool { item.hasLocalChanges }
     /// Read by the custom-action activation rules in the extension's Info.plist.
     public var userInfo: [AnyHashable: Any]? {
-        ["pinned": item.pinned, "kind": "\(item.kind)", "readOnly": item.readOnly]
+        ["pinned": item.pinned, "kind": "\(item.kind)", "readOnly": item.readOnly, "keptCopy": item.keptCopy]
     }
 }
 

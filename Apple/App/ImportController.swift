@@ -6,6 +6,9 @@
 final class ImportController {
     var jobs: [ImportJob] = []
     private var running: [String: Task<Void, Never>] = [:]
+    /// A job finished, stopped or was cancelled (for its notification, finding 109).
+    @ObservationIgnored var onEnd: ((ImportJob) -> Void)?
+    @ObservationIgnored private var clients: [String: SeafileClient] = [:]
     // The app's own container, not the shared one: the extension (or anything else writing the App Group)
     // cannot swap a job's destination under its bookmark (review finding 22).
     private let file = AppGroup.appPrivateDirectory.appendingPathComponent("imports.json")
@@ -58,12 +61,13 @@ final class ImportController {
                             destination: destination, bookmark: bookmark, displayName: folder.lastPathComponent)
         jobs.append(job)
         save()
+        clients[job.id] = client
         run(job, client: client)
     }
 
     func resumeUnfinished(clientFor: (String) -> SeafileClient?) {
         for j in jobs where j.needsResume && running[j.id] == nil {
-            if let c = clientFor(j.accountID) { run(j, client: c) }
+            if let c = clientFor(j.accountID) { clients[j.id] = c; run(j, client: c) }
         }
     }
 
@@ -71,6 +75,16 @@ final class ImportController {
     func cancel(_ id: String) {
         running[id]?.cancel(); running[id] = nil
         update(id) { $0.cancel() }
+    }
+
+    /// Try Again on a stopped import (finding 125): files already done are skipped (the manifest).
+    func retry(_ id: String, clientFor: (String) -> SeafileClient?) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].outcome == .failed,
+              let c = clients[id] ?? clientFor(jobs[i].accountID) else { return }
+        jobs[i].restart()
+        save()
+        clients[id] = c
+        run(jobs[i], client: c)
     }
 
     func remove(_ id: String) {
@@ -88,7 +102,7 @@ final class ImportController {
             var stale = false
             guard let folder = try? URL(resolvingBookmarkData: job.bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale),
                   let repo = RepoID(job.repo) else {
-                self?.finish(job.id) { $0.fail("The folder can't be found any more.") }
+                self?.finish(job.id) { $0.fail(ImportText.folderGone) }
                 return
             }
             let ok = folder.startAccessingSecurityScopedResource()
@@ -108,7 +122,8 @@ final class ImportController {
                 self?.finish(job.id) { $0.cancel() }
             } catch {
                 // failed: shown as such, no longer "in progress", not restarted at launch (finding 50)
-                self?.finish(job.id) { $0.fail(Redact.error(error)) }
+                AppModel.log.error("import failed: \(Redact.code(error), privacy: .public)")
+                self?.finish(job.id) { $0.fail(ImportText.reason(error)) }
             }
         }
     }
@@ -116,6 +131,7 @@ final class ImportController {
     private func finish(_ id: String, _ f: (inout ImportJob) -> Void) {
         running[id] = nil
         update(id, f)
+        if let j = jobs.first(where: { $0.id == id }) { onEnd?(j) }
     }
 
     private func update(_ id: String, _ f: (inout ImportJob) -> Void) {

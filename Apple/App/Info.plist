@@ -14,6 +14,14 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 	<!-- menu bar app: no Dock icon -->
 	<key>LSUIElement</key><true/>
+	<!-- seafile-provider://sign-in/<account>: the Finder action sheet's Sign In… (finding 132) -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key><array><string>seafile-provider</string></array>
+		</dict>
+	</array>
 	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
 	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>

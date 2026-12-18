@@ -1,5 +1,8 @@
-/// First run, "Add account…" (finding 89) and "Sign in…" for an account (finding 90, pre-filled from
-/// `model.signInAccount`): server address, optional alternate address, then password or SSO.
+/// First run, "Add Account…" (finding 89) and "Sign In…" for an account (finding 90, pre-filled from
+/// `model.signInAccount`). One thing at a time (finding 112): the server address and Continue; then the
+/// sign-in fields; the rest under Options. Plain http is offered only after the secure address fails.
+/// Return does the next step and Escape cancels (finding 113); each error sits under what it is about,
+/// with an icon (findings 114, 134). The form starts empty each time it is opened (finding 138).
 struct OnboardingView: View {
     let model: AppModel
     @Environment(\.dismissWindow) private var dismissWindow
@@ -12,111 +15,184 @@ struct OnboardingView: View {
     @State private var deviceName = Host.current().localizedName ?? "Mac"
     @State private var allowHTTP = false
     @State private var allowHTTPAlternate = false
+    @State private var showOptions = false
+    @State private var offerPlainHTTP = false
     @State private var summary: SignInFlow.ServerSummary?
     @State private var busy = false
-    @State private var problem: String?
+    @State private var problem: Problem?
     @State private var added: AccountConfig?
     /// The account being signed in again (finding 90); nil for a new account.
     @State private var again: AccountConfig?
-    /// Add account found a signed-out account for this server and user (finding 99).
+    /// Add Account found a signed-out account for this server and user (finding 99).
     @State private var offerSignInAgain: String?
+    @FocusState private var passwordFocused: Bool
+
+    /// Where the message goes: under the server address, or under the sign-in fields.
+    struct Problem: Equatable {
+        enum Place { case server, signIn }
+        let place: Place
+        let message: String
+    }
 
     var body: some View {
         Form {
             if let a = again {
-                Text("Sign in again to \(a.displayName)").font(.headline)
+                Text("Sign in again to “\(a.displayName)”").font(.headline)
                     .accessibilityIdentifier(A11yID.Onboarding.signInAgain(a.id))
             }
-            Section("Server") {
-                TextField("Address", text: $server, prompt: Text("seafile.example.org"))
+            Section {
+                TextField("Server address", text: $server, prompt: Text("files.example.org"))
+                    .onSubmit { if summary == nil { Task { await check() } } }
                     .accessibilityIdentifier(A11yID.Onboarding.server)
-                    .disabled(again != nil) // signing in again is for this account only (finding 90)
-                TextField("Alternate address (optional)", text: $alternate, prompt: Text("e.g. a name that works over your VPN"))
-                    .accessibilityIdentifier(A11yID.Onboarding.alternate)
-                Toggle("Allow plain http for the address (not recommended)", isOn: $allowHTTP)
-                    .accessibilityIdentifier(A11yID.Onboarding.allowHTTP)
-                if !alternate.isEmpty {
-                    Toggle("Allow plain http for the alternate address (not recommended)", isOn: $allowHTTPAlternate)
-                        .accessibilityIdentifier(A11yID.Onboarding.allowHTTPAlternate)
+                    .disabled(again != nil || summary != nil) // signing in again is for this account only (finding 90)
+                if summary == nil {
+                    HStack {
+                        Spacer()
+                        if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
+                        Button("Continue") { Task { await check() } }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(server.isEmpty || busy)
+                            .accessibilityIdentifier(A11yID.Onboarding.checkServer)
+                    }
                 }
-                Button("Check server") { Task { await check() } }.disabled(server.isEmpty || busy)
-                    .accessibilityIdentifier(A11yID.Onboarding.checkServer)
+                problemRow(.server)
                 if let s = summary {
-                    Text("Seafile \(s.version) · reachable at \(s.reachable.compactMap(\.host).joined(separator: ", "))")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Seafile \(s.version)").font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier(A11yID.Onboarding.serverSummary)
                 }
             }
-            if let s = summary {
-                Section("Account") {
-                    if again == nil {
-                        TextField("Name in Finder", text: $name, prompt: Text("automatic, e.g. Seafile – \(serverHost)"))
-                            .accessibilityIdentifier(A11yID.Onboarding.name)
-                        TextField("This Mac's name (used for kept copies)", text: $deviceName)
+            if again == nil && added == nil {
+                DisclosureGroup("Options", isExpanded: $showOptions) {
+                    TextField("Name in Finder", text: $name, prompt: Text("Seafile – \(serverHost)"))
+                        .accessibilityIdentifier(A11yID.Onboarding.name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        TextField(OnboardingText.deviceName, text: $deviceName)
                             .accessibilityIdentifier(A11yID.Onboarding.deviceName)
+                        Text(OnboardingText.deviceNameFooter).font(.callout).foregroundStyle(.secondary)
                     }
+                    VStack(alignment: .leading, spacing: 2) {
+                        TextField("Other address for this server", text: $alternate, prompt: Text("Optional"))
+                            .accessibilityIdentifier(A11yID.Onboarding.alternate)
+                        Text(AlternateAddress.footer).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if alternate.lowercased().hasPrefix("http://") {
+                        Toggle("Allow plain http for this address", isOn: $allowHTTPAlternate)
+                            .toggleStyle(.checkbox)
+                            .accessibilityIdentifier(A11yID.Onboarding.allowHTTPAlternate)
+                    }
+                }
+                .accessibilityIdentifier(A11yID.Onboarding.options)
+            }
+            if let s = summary, added == nil {
+                Section("Sign In") {
                     TextField("Email or username", text: $username)
                         .accessibilityIdentifier(A11yID.Onboarding.username)
                         .disabled(again != nil) // signing in again is for this account only (finding 90)
                     if s.method != .sso {
                         SecureField("Password", text: $password)
+                            .focused($passwordFocused)
+                            .onSubmit { if canSignIn { Task { await signIn(sso: false) } } }
                             .accessibilityIdentifier(A11yID.Onboarding.password)
-                        Button("Sign in") { Task { await signIn(sso: false) } }.disabled(username.isEmpty || password.isEmpty || busy)
-                            .accessibilityIdentifier(A11yID.Onboarding.signIn)
                     }
-                    if s.method != .password {
-                        Button("Sign in with single sign-on…") { Task { await signIn(sso: true) } }.disabled(busy)
-                            .accessibilityIdentifier(A11yID.Onboarding.signInSSO)
+                    problemRow(.signIn)
+                    if let id = offerSignInAgain, let a = model.accounts.first(where: { $0.id == id }) {
+                        Button("Sign In Again") { offerSignInAgain = nil; model.showSignIn(a) }
+                            .accessibilityIdentifier(A11yID.Onboarding.signInAgainOffer)
+                    }
+                    HStack {
+                        if s.method != .password {
+                            Button("Sign In with Single Sign-On…") { Task { await signIn(sso: true) } }.disabled(busy)
+                                .accessibilityIdentifier(A11yID.Onboarding.signInSSO)
+                        }
+                        Spacer()
+                        if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
+                        if s.method != .sso {
+                            Button("Sign In") { Task { await signIn(sso: false) } }
+                                .keyboardShortcut(.defaultAction)
+                                .disabled(!canSignIn)
+                                .accessibilityIdentifier(A11yID.Onboarding.signIn)
+                        }
                     }
                 }
             }
             if let a = added {
                 // after sign-in: the steps that are still the person's (findings 72, 73, 76)
-                Section("Finish setting up") {
-                    Toggle("Open Seafile at login (notices server changes)", isOn: Binding(
-                        get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
-                        .accessibilityIdentifier(A11yID.Onboarding.startAtLogin)
+                Section("Finish Setting Up") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(SettingsText.openAtLogin, isOn: Binding(get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
+                            .toggleStyle(.checkbox)
+                            .accessibilityIdentifier(A11yID.Onboarding.startAtLogin)
+                        Text(SettingsText.openAtLoginFooter).font(.callout).foregroundStyle(.secondary)
+                    }
                     ForEach(model.notices[a.id] ?? [], id: \.message) { n in
-                        Text(n.message).font(.caption)
+                        Text(n.message).fixedSize(horizontal: false, vertical: true) // body size (finding 108)
                             .accessibilityIdentifier(A11yID.Onboarding.notice(step: n.step.rawValue))
                         if let action = n.action, let title = n.button {
                             Button(title) { model.perform(action, account: a) }
                                 .accessibilityIdentifier(A11yID.Onboarding.noticeButton(step: n.step.rawValue))
                         }
                     }
-                    if (model.notices[a.id] ?? []).isEmpty {
-                        Text("Seafile is ready in Finder.").font(.caption).accessibilityIdentifier(A11yID.Onboarding.ready)
+                    if (model.notices[a.id] ?? []).isEmpty { // once (finding 115)
+                        Text(OnboardingText.ready).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(A11yID.Onboarding.ready)
                     }
-                    if (model.notices[a.id] ?? []).isEmpty { Text("Seafile is ready in Finder.").font(.caption) }
-                    Button("Done") { model.signInAccount = nil; dismissWindow(id: WindowID.onboarding) }
-                        .accessibilityIdentifier(A11yID.Onboarding.done)
+                    Text(WebLinks.deletedFilesNote).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(A11yID.Onboarding.deletedFilesNote) // finding 133
+                    HStack {
+                        Spacer()
+                        Button("Open in Finder") { model.openInFinder(a) }
+                            .accessibilityIdentifier(A11yID.Onboarding.openInFinder)
+                        Button("Done") { finish() }
+                            .keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier(A11yID.Onboarding.done)
+                    }
                 }
             }
-            if busy { ProgressView().accessibilityIdentifier(A11yID.Onboarding.busy) }
-            if let problem {
-                Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(A11yID.Onboarding.problem)
-            }
-            if let id = offerSignInAgain, let a = model.accounts.first(where: { $0.id == id }) {
-                Button("Sign In Again") { offerSignInAgain = nil; model.showSignIn(a) }
-                    .accessibilityIdentifier(A11yID.Onboarding.signInAgainOffer)
+            if added == nil {
+                HStack {
+                    Spacer()
+                    Button("Cancel") { cancel() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier(A11yID.Onboarding.cancel)
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
-        .padding()
+        .frame(minWidth: 440, idealWidth: 480) // grows with larger text (finding 136)
         .onAppear { prefill(model.signInAccount) }
-        .onChange(of: model.signInAccount) { _, a in prefill(a) }
+        .onChange(of: model.signInRequest) { _, _ in prefill(model.signInAccount) }
+        // plain http only after the secure address failed, as a warning (finding 112)
+        .confirmationDialog(OnboardingText.insecureTitle, isPresented: $offerPlainHTTP, titleVisibility: .visible) {
+            Button(OnboardingText.insecureConfirm, role: .destructive) { connectInsecurely() }
+                .accessibilityIdentifier(A11yID.Onboarding.connectAnyway)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(OnboardingText.insecureMessage)
+        }
     }
 
-    var serverHost: String { (try? AccountConfig.normalize(server))?.host ?? "server" }
+    @ViewBuilder func problemRow(_ place: Problem.Place) -> some View {
+        if let p = problem, p.place == place {
+            Label(p.message, systemImage: "exclamationmark.triangle.fill")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(A11yID.Onboarding.problem)
+        }
+    }
 
-    /// Fills the form from the account being signed in again (finding 90), or clears it for a new one.
+    var canSignIn: Bool { !username.isEmpty && !password.isEmpty && !busy }
+
+    var serverHost: String { (try? AccountConfig.normalize(server, allowInsecureHTTP: true))?.host ?? "server" }
+
+    /// Starts the form over: empty for a new account, pre-filled for signing in again (findings 90, 138).
     func prefill(_ a: AccountConfig?) {
-        guard a?.id != again?.id || a == nil else { return }
         again = a
-        summary = nil; added = nil; problem = nil; password = ""; offerSignInAgain = nil
-        guard let a else { server = ""; alternate = ""; username = ""; name = ""; return }
+        summary = nil; added = nil; problem = nil; password = ""; offerSignInAgain = nil; busy = false
+        showOptions = false; offerPlainHTTP = false
+        guard let a else {
+            server = ""; alternate = ""; username = ""; name = ""; allowHTTP = false; allowHTTPAlternate = false
+            deviceName = Host.current().localizedName ?? "Mac"
+            return
+        }
         server = a.primaryURL.absoluteString
         alternate = a.alternateURL?.absoluteString ?? ""
         allowHTTP = a.allowInsecureHTTP
@@ -126,11 +202,24 @@ struct OnboardingView: View {
         deviceName = a.deviceName
     }
 
+    func cancel() {
+        model.signInAccount = nil
+        prefill(nil)
+        dismissWindow(id: WindowID.onboarding)
+    }
+
+    /// Done: notifications are asked for here, at the end of setup, never at launch (finding 109).
+    func finish() {
+        model.notifier.requestPermission()
+        model.signInAccount = nil
+        prefill(nil)
+        dismissWindow(id: WindowID.onboarding)
+    }
+
     func account() throws -> AccountConfig {
         let p = try AccountConfig.normalize(server, allowInsecureHTTP: allowHTTP)
         let a = alternate.isEmpty ? nil : try AccountConfig.normalize(alternate, allowInsecureHTTP: allowHTTPAlternate)
-        // signing in again keeps the account's id (its domain and token slot); AccountMatch in finishSignIn
-        // finds it by server and user too (finding 90)
+        // signing in again keeps the account's id (its domain and token slot) (finding 90)
         let acct = AccountConfig(id: again?.id ?? UUID().uuidString.lowercased(), displayName: name, primaryURL: p, alternateURL: a, username: username,
                                  deviceName: deviceName, allowInsecureHTTP: allowHTTP,
                                  allowInsecureHTTPAlternate: a != nil && allowHTTPAlternate)
@@ -141,8 +230,22 @@ struct OnboardingView: View {
     func check() async {
         busy = true; problem = nil
         defer { busy = false }
-        do { summary = try await model.inspect(try account()) }
-        catch { problem = "Can't reach that server: \(Redact.error(error))"; summary = nil }
+        do {
+            summary = try await model.inspect(try account())
+            passwordFocused = true
+        } catch {
+            summary = nil
+            AppModel.log.error("server check: \(Redact.code(error), privacy: .public)")
+            if !allowHTTP && OnboardingText.offerPlainHTTP(typed: server, error: error) { offerPlainHTTP = true }
+            problem = Problem(place: .server, message: SignInProblem.message(error, host: serverHost))
+        }
+    }
+
+    func connectInsecurely() {
+        allowHTTP = true
+        if !server.contains("://") { server = "http://" + server }
+        else if server.lowercased().hasPrefix("https://") { server = "http://" + server.dropFirst("https://".count) }
+        Task { await check() }
     }
 
     func signIn(sso: Bool) async {
@@ -155,12 +258,11 @@ struct OnboardingView: View {
             added = saved // stay open: the domain starts off until it is turned on in System Settings (finding 73)
         } catch let p as AddAccount.Problem {
             // nothing was signed in or saved (findings 99, 93b); the form stays open
-            problem = p.description
+            problem = Problem(place: .signIn, message: p.description)
             if case .alreadyAdded(_, let id, true) = p { offerSignInAgain = id }
-        } catch let f as OnboardingFailure {
-            problem = f.description
         } catch {
-            problem = "Can't use these settings: \(Redact.error(error))"
+            AppModel.log.error("sign in: \(Redact.code(error), privacy: .public)")
+            problem = Problem(place: .signIn, message: SignInProblem.message(error, host: serverHost))
         }
     }
 }

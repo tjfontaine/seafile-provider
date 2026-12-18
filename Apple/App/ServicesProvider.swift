@@ -1,4 +1,4 @@
-/// Finder integration: "Services > Import into Seafile" on folders, and "Open in Seafile (browser)" for
+/// Finder integration: "Services > Import into Seafile" on folders, and "Open in Web Browser" for
 /// items inside a Seafile location (declared under NSServices in the app's Info.plist).
 ///
 /// The handlers are Objective-C selectors, so they exist only where Objective-C does (the Mac). On Linux the

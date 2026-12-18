@@ -30,6 +30,8 @@ public struct ProviderItem: Sendable, Equatable {
     public var tagData: Data?
     public var lastUsedDate: Date?
     public var favoriteRank: Int64?
+    /// A kept-both copy of an open conflict: the only items "Why Is There a Copy?" shows on (finding 130).
+    public var keptCopy = false
     public var isDirectory: Bool { kind != .file }
     public var localMetadata: StateStore.LocalMetadata {
         .init(tagData: tagData, lastUsedDate: lastUsedDate, favoriteRank: favoriteRank)
@@ -81,6 +83,8 @@ public actor SyncEngine {
     private var shutDown = false
     /// Tags, last-used dates and favourite ranks the system set (review finding 46).
     private var localMeta: [ItemID: StateStore.LocalMetadata] = [:]
+    /// Open conflicts' copies (KeptCopies.key), refreshed whenever conflicts change (finding 130).
+    private var keptCopies: Set<String> = []
     /// Files the server could not make a thumbnail for (by content id): not asked again (finding 44).
     private var noThumbnail: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
@@ -94,6 +98,7 @@ public actor SyncEngine {
         map = try await store.loadIdentity()
         pins = try await store.pinned()
         localMeta = try await store.localMetadata()
+        keptCopies = KeptCopies.keys(try await store.openConflicts())
         for l in try await store.libraries() { libraries[l.id] = l }
     }
 
@@ -140,11 +145,18 @@ public actor SyncEngine {
 
     func providerItem(_ r: ItemRecord) -> ProviderItem {
         let ro = libraries[r.repo]?.isReadOnly ?? true
-        return ProviderItem(id: r.id, parent: r.parent, filename: r.name, kind: r.entry.isDirectory ? .folder : .file, size: r.entry.size,
+        var item = ProviderItem(id: r.id, parent: r.parent, filename: r.name, kind: r.entry.isDirectory ? .folder : .file, size: r.entry.size,
                             mtime: Date(timeIntervalSince1970: TimeInterval(r.entry.mtime)), contentVersion: r.contentVersion,
                             metadataVersion: r.metadataVersion, readOnly: ro, pinned: isPinned(r), hasLocalChanges: r.dirty,
                             repo: r.repo, path: r.path, fileID: r.entry.isDirectory ? nil : ObjectID(r.entry.id),
                             local: localMeta[r.id] ?? .init())
+        item.keptCopy = !r.entry.isDirectory && keptCopies.contains(KeptCopies.key(repo: r.repo, path: r.path))
+        return item
+    }
+
+    /// Re-reads which items are kept copies (after a conflict is added or resolved).
+    func conflictsChanged() async {
+        if let c = try? await store.openConflicts() { keptCopies = KeptCopies.keys(c) }
     }
 
     /// Pinned if the item or any ancestor is pinned (Apple's `.inherited` does the same on its side).
@@ -346,7 +358,7 @@ public actor SyncEngine {
             for c in u.conflicts {
                 // a server change hit an item with a pending local change: the pending write keeps both
                 try await store.addConflict(ConflictRecord(itemID: c.id, repo: repo, path: c.path, copyPath: nil,
-                                                           reason: u.deleted.contains(c.id) ? .deletedOnServerWhileEdited : .editedOnBoth))
+                                                           reason: u.deleted.contains(c.id) ? .deletedOnServerWhileEdited : .editedOnBoth)); await conflictsChanged()
                 await diagnostics.log(.warning, "sync", "server changed \(c.path) while it has local changes; both will be kept")
             }
         }
@@ -643,7 +655,7 @@ public actor SyncEngine {
             if final, error is ExecutorError { e.state = error as? ExecutorError == .serverVersionConflict ? .cancelled : .failed }
             if e.state == .cancelled { try await closed(e, removeStaged: true) } else { try await store.journalUpdate(e) }
             if e.state == .failed {
-                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: e.stagedFile, reason: .uploadRejected))
+                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: e.stagedFile, reason: .uploadRejected)); await conflictsChanged()
                 await diagnostics.log(.error, "write", "gave up on \(e.kind.rawValue) \(e.path): \(error); local copy kept")
             }
             throw error
@@ -700,7 +712,7 @@ public actor SyncEngine {
             e.state = .done
             e.resultFileID = entry?.id
             if case .doneRescued(_, _, let theirs) = out {
-                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: theirs, reason: .editedOnBoth))
+                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: theirs, reason: .editedOnBoth)); await conflictsChanged()
                 await diagnostics.log(.warning, "write", "\(e.path) was saved elsewhere at the same moment; that version is kept as \(theirs)")
             }
         case .keptBoth(let serverEntry, let copyPath, let copyEntry):
@@ -714,7 +726,7 @@ public actor SyncEngine {
                 map.adopt(.mint(), repo: e.repo, path: OperationExecutor.join(dir, serverEntry.name), entry: serverEntry)
             }
             try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: copyPath,
-                                                       reason: isCreate ? .nameTaken : .editedOnBoth))
+                                                       reason: isCreate ? .nameTaken : .editedOnBoth)); await conflictsChanged()
             await diagnostics.log(.warning, "write", "kept both: \(e.path) and \(copyPath)")
             e.state = .conflict
             e.resultName = copyPath

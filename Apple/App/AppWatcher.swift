@@ -64,6 +64,13 @@ final class AppWatcher {
 
     /// The app was activated, or the person asked: look now.
     func pollNow() { each { await $0.resume() } }
+
+    /// Accounts whose server hasn't answered for a while (finding 137).
+    func unreachable(now: Date = Date()) async -> Set<String> {
+        var out: Set<String> = []
+        for (id, w) in watches where await w.reach.isUnreachable(now: now) { out.insert(id) }
+        return out
+    }
 }
 
 /// Start at login (SMAppService.mainApp), a setting that is on by default (finding 72).

@@ -9,6 +9,7 @@
 @_exported import FileProvider
 @_exported import AuthenticationServices
 @_exported import ServiceManagement
+@_exported import UserNotifications
 @_exported import UniformTypeIdentifiers
 @_exported import os
 #endif
