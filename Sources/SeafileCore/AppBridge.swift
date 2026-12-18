@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 /// Requests from the app to the extension, through a file in the shared container: the app appends a
 /// command and signals the working set; the extension drains the inbox at the start of each change
@@ -27,8 +32,10 @@ public struct CommandInbox: Sendable {
 
     struct Signed: Codable { var t: Double; var c: AppCommand }
 
-    /// Appends one command (one JSON object per line). Safe to call from several app threads at once:
-    /// each line is written with a single append of less than PIPE_BUF.
+    /// Appends one command (one JSON object per line), under an exclusive lock on the inbox file and with
+    /// O_APPEND, so posts from several threads or processes and a drain in the extension never lose or
+    /// interleave a line (review finding 33).
+    /// VERIFY-ON-MAC (handoff VERIFY 19): flock between the sandboxed app and extension on the App Group file.
     public func post(_ c: AppCommand, now: Date = Date()) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var line: Data
@@ -39,20 +46,39 @@ public struct CommandInbox: Sendable {
             line = try JSONEncoder().encode(c)
         }
         line.append(0x0A)
-        if !FileManager.default.fileExists(atPath: url.path) { _ = FileManager.default.createFile(atPath: url.path, contents: nil) }
-        let h = try FileHandle(forWritingTo: url)
-        defer { try? h.close() }
-        try h.seekToEnd()
-        try h.write(contentsOf: line)
+        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { flock(fd, LOCK_UN) }
+        try line.withUnsafeBytes { b in
+            var off = 0
+            while off < b.count {
+                let n = write(fd, b.baseAddress! + off, b.count - off)
+                if n < 0 { if errno == EINTR { continue }; throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                off += n
+            }
+        }
     }
 
-    /// Takes every pending command: renames the inbox away first so posts during the drain land in a new file.
-    /// Lines that are not sealed with the shared key (once there is one), or are too old, are dropped.
+    /// Takes every pending command: reads and empties the inbox under the same lock posts take, so a post
+    /// lands either in this drain or in the next one, never in between (review finding 33). Lines that
+    /// are not sealed with the shared key (once there is one), or are too old, are dropped.
     public func drain(now: Date = Date()) -> [AppCommand] {
-        let taken = url.appendingPathExtension("draining-\(UUID().uuidString)")
-        guard (try? FileManager.default.moveItem(at: url, to: taken)) != nil else { return [] }
-        defer { try? FileManager.default.removeItem(at: taken) }
-        guard let data = try? Data(contentsOf: taken) else { return [] }
+        let fd = open(url.path, O_RDWR | O_CLOEXEC)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return [] }
+        defer { flock(fd, LOCK_UN) }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 64 << 10)
+        while true {
+            let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress!, $0.count) }
+            if n < 0 { if errno == EINTR { continue }; return [] }
+            if n == 0 { break }
+            data.append(contentsOf: buf[0..<n])
+        }
+        guard ftruncate(fd, 0) == 0 else { return [] } // not emptied: leave it for the next drain rather than run twice
         return data.split(separator: 0x0A).compactMap { decode(Data($0), now: now) }
     }
 
@@ -84,9 +110,9 @@ extension SyncEngine {
                 case .retry(let nid):
                     if let item = try await needsALook().first(where: { $0.id == nid }) { try await retry(item); signal = true }
                 case .setHiddenLibraries(let ids):
-                    setHiddenLibraries(Set(ids.compactMap(RepoID.init))); signal = true
+                    await setHiddenLibraries(Set(ids.compactMap(RepoID.init))); signal = true
                 case .resetChangeLog:
-                    try await store.pruneChangeLog(keep: 0); signal = true
+                    try await store.resetChangeLog(); signal = true // a new epoch: every anchor expires (31)
                 }
             } catch {
                 await diagnostics.log(.error, "command", "\(c): \(error)")

@@ -225,7 +225,7 @@ extension SeafileClient {
     public func uploadByBlocks(_ repo: RepoID, parentDir: String, name: String, source: any UploadSource,
                                mtime: Date? = nil, maxInFlight: Int = 4, replace: Bool = false,
                                progress: (@Sendable (Int64) -> Void)? = nil) async throws -> UploadResult {
-        let hashed = try ContentHasher().hash(source)
+        let hashed = try await ContentHasher().hashInBackground(source) // not on the client actor (finding 29)
         try await pushBlocks(repo, hashed: hashed, source: source, maxInFlight: maxInFlight, progress: progress)
         let dir = parentDir.hasSuffix("/") && parentDir != "/" ? String(parentDir.dropLast()) : parentDir
         let (fid, stored) = try await commitBlocks(repo, dir: dir, name: name, hashed: hashed, replace: replace, mtime: mtime)

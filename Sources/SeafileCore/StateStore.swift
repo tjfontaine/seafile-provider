@@ -105,12 +105,17 @@ public actor StateStore {
         return (repo, name, path, isDir ? .folder : .file)
     }
 
-    /// Saves what the map changed and appends it to the change log. Returns the new generation (anchor).
+    /// Saves what the map changed and appends it to the change log, with the journal rows that go with it
+    /// in the same transaction (review finding 32: a write is never "done" in the journal while its item
+    /// still says otherwise, or the other way round). Returns the new generation.
     @discardableResult
-    public func save(upserts ups: [ItemRecord], deletes dels: [ItemID], reportDeleted extra: [ItemID] = []) throws -> Int64 {
+    public func save(upserts ups: [ItemRecord], deletes dels: [ItemID], reportDeleted extra: [ItemID] = [],
+                     journal: [JournalEntry] = []) throws -> Int64 {
         // Deletes first, so a path freed by a delete can be taken by an upsert in the same save. OR REPLACE
         // also settles UNIQUE(repo, path_key) when items swap paths (every touched row is rewritten).
         try db.transaction {
+            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
+            try saveFault?()
             for d in Set(dels + extra) {
                 try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
                 try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 1)", [.text(d.raw)])
@@ -125,36 +130,85 @@ public actor StateStore {
         }
     }
 
+    /// Test seam (fault injection): runs inside `save`'s transaction, after the journal rows are written.
+    var saveFault: (@Sendable () throws -> Void)?
+    func setSaveFault(_ f: (@Sendable () throws -> Void)?) { saveFault = f }
+
     /// Records that an item (e.g. a library root) changed without a row in `items`.
     public func logChange(_ id: ItemID, deleted: Bool = false) throws {
         try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, ?)", [.text(id.raw), .int(deleted ? 1 : 0)])
     }
 
-    public func currentGeneration() throws -> Int64 { try db.query("SELECT COALESCE(MAX(gen), 0) FROM changelog")[0][0].int ?? 0 }
+    /// Several such changes in one transaction (a subtree that was pinned, hidden or shown).
+    public func logChanges(_ ids: [ItemID], deleted: Bool = false) throws {
+        try db.transaction {
+            for id in ids { try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, ?)", [.text(id.raw), .int(deleted ? 1 : 0)]) }
+        }
+    }
+
+    /// The newest generation ever handed out. From sqlite_sequence, so it never goes backwards when rows
+    /// are pruned or the log is reset (review finding 31).
+    public func currentGeneration() throws -> Int64 {
+        let seq = try db.query("SELECT seq FROM sqlite_sequence WHERE name='changelog'").first?[0].int ?? 0
+        let max = try db.query("SELECT COALESCE(MAX(gen), 0) FROM changelog")[0][0].int ?? 0
+        return Swift.max(seq, max)
+    }
     public func oldestGeneration() throws -> Int64 { try db.query("SELECT COALESCE(MIN(gen), 0) FROM changelog")[0][0].int ?? 0 }
+
+    /// Which change log an anchor belongs to: a reset starts a new epoch, so every older anchor expires.
+    public func changeLogEpoch() throws -> UInt64 {
+        if let s = try meta("changelog_epoch"), let e = UInt64(s) { return e }
+        let e = UInt64.random(in: 1...UInt64.max)
+        try setMeta("changelog_epoch", String(e))
+        return e
+    }
+    /// Generations at or below this were pruned: an anchor below it cannot be served.
+    func changeLogFloor() throws -> Int64 { Int64(try meta("changelog_floor") ?? "0") ?? 0 }
+
+    public func currentAnchor() throws -> ChangeAnchor { ChangeAnchor(epoch: try changeLogEpoch(), generation: try currentGeneration()) }
 
     public enum ChangesResult: Sendable, Equatable {
         case changes(updated: [ItemID], deleted: [ItemID], upTo: Int64, more: Bool)
         case expired // anchor older than the pruned log: the system must re-enumerate
     }
 
-    /// Changes after `anchor` (exclusive), latest state per item, at most `limit` log rows per page.
-    public func changes(after anchor: Int64, limit: Int = 500) throws -> ChangesResult {
-        let oldest = try oldestGeneration()
-        if anchor > 0, oldest > anchor + 1 { return .expired }
-        let rows = try db.query("SELECT gen, item_id, deleted FROM changelog WHERE gen > ? ORDER BY gen LIMIT ?", [.int(anchor), .int(Int64(limit))])
+    /// Changes after `anchor` (exclusive), latest state per item, at most `limit` log rows per page. An
+    /// anchor from another epoch (a reset, another database), below the pruned floor or ahead of the log
+    /// has expired: the system re-enumerates.
+    public func changes(after anchor: ChangeAnchor, limit: Int = 500) throws -> ChangesResult {
+        guard anchor.epoch == (try changeLogEpoch()), anchor.generation >= (try changeLogFloor()),
+              anchor.generation <= (try currentGeneration()) else { return .expired }
+        let rows = try db.query("SELECT gen, item_id, deleted FROM changelog WHERE gen > ? ORDER BY gen LIMIT ?", [.int(anchor.generation), .int(Int64(limit))])
         var last: [String: Bool] = [:]
         for r in rows { last[r[1].text!] = r[2].int == 1 }
-        let upTo = rows.last?[0].int ?? anchor
+        let upTo = rows.last?[0].int ?? anchor.generation
         let more = rows.count == limit
         return .changes(updated: last.filter { !$0.value }.keys.sorted().map(ItemID.init(raw:)),
                         deleted: last.filter { $0.value }.keys.sorted().map(ItemID.init(raw:)), upTo: upTo, more: more)
     }
 
+    /// The same for a bare generation in the current epoch.
+    public func changes(after generation: Int64, limit: Int = 500) throws -> ChangesResult {
+        try changes(after: ChangeAnchor(epoch: try changeLogEpoch(), generation: generation), limit: limit)
+    }
+
     /// Drops change-log rows older than `keep` generations (enumerators behind that re-enumerate).
     public func pruneChangeLog(keep: Int64 = 100_000) throws {
         let cur = try currentGeneration()
-        try db.query("DELETE FROM changelog WHERE gen <= ?", [.int(cur - keep)])
+        guard cur - keep > 0 else { return }
+        try db.transaction {
+            try db.query("DELETE FROM changelog WHERE gen <= ?", [.int(cur - keep)])
+            try setMeta("changelog_floor", String(Swift.max(try changeLogFloor(), cur - keep)))
+        }
+    }
+
+    /// After a restore: every anchor the system holds expires (new epoch), so it re-enumerates everything.
+    public func resetChangeLog() throws {
+        try db.transaction {
+            try db.exec("DELETE FROM changelog")
+            try setMeta("changelog_epoch", String(UInt64.random(in: 1...UInt64.max)))
+            try setMeta("changelog_floor", String(try currentGeneration()))
+        }
     }
 
     // MARK: anchors
@@ -195,6 +249,14 @@ public actor StateStore {
         try logChange(id)
     }
 
+    /// A pin and the subtree it covers, logged in one transaction (review finding 57).
+    public func setPinned(_ id: ItemID, _ on: Bool, subtree: [ItemID]) throws {
+        try db.transaction {
+            try setPinned(id, on)
+            for c in subtree { try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 0)", [.text(c.raw)]) }
+        }
+    }
+
     // MARK: conflicts ("Needs a look")
 
     public func addConflict(_ c: ConflictRecord) throws {
@@ -214,6 +276,25 @@ public actor StateStore {
 
 extension SQLiteDB.Value {
     var doubleValue: Double { switch self { case .double(let d): d; case .int(let i): Double(i); default: 0 } }
+}
+
+/// Where an enumerator is in the change log: the log's epoch and a generation, as the system keeps it
+/// (16 bytes, big-endian). Anything else (an anchor from an older version: 8 bytes) has expired.
+public struct ChangeAnchor: Sendable, Equatable {
+    public var epoch: UInt64
+    public var generation: Int64
+    public init(epoch: UInt64, generation: Int64) { self.epoch = epoch; self.generation = generation }
+    public init?(data: Data) {
+        guard data.count == 16 else { return nil }
+        let b = [UInt8](data)
+        epoch = b[0..<8].reduce(0) { $0 << 8 | UInt64($1) }
+        generation = Int64(bitPattern: b[8..<16].reduce(0) { $0 << 8 | UInt64($1) })
+    }
+    public var data: Data {
+        var d = Data()
+        for v in [epoch, UInt64(bitPattern: generation)] { for i in (0..<8).reversed() { d.append(UInt8(truncatingIfNeeded: v >> (UInt64(i) * 8))) } }
+        return d
+    }
 }
 
 /// A conflict the person may want to look at (the menu's "Needs a look" list). Nothing is lost: both copies exist.

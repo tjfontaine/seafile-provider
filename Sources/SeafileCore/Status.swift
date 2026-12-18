@@ -158,7 +158,9 @@ extension SyncEngine {
         if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row) }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
             e.state = .cancelled; e.updated = Date()
-            try await store.journalUpdate(e)
+            // through closed(): the item's dirty mark is derived from what is still open, in the same
+            // transaction as the journal row (review finding 32)
+            try await closed(e, removeStaged: false)
         }
     }
 

@@ -1,20 +1,6 @@
 /// "Import into Seafile": the person picks a folder (open panel, Finder Services menu or drag onto the
 /// menu), and a library folder to put it in. The folder is remembered with a security-scoped bookmark
-/// so an interrupted import resumes after a restart.
-struct ImportJob: Codable, Identifiable, Sendable, Equatable {
-    var id = UUID().uuidString.lowercased()
-    var accountID: String
-    var repo: String
-    var libraryName: String
-    var destination: String
-    var bookmark: Data
-    var displayName: String
-    var started = Date()
-    var finished: Date?
-    var filesDone = 0, filesTotal = 0, failed = 0
-    var bytesDone: Int64 = 0, bytesTotal: Int64 = 0
-    var lastError: String?
-}
+/// so an interrupted import resumes after a restart. Job state is SeafileCore's `ImportJob`.
 
 @MainActor @Observable
 final class ImportController {
@@ -59,12 +45,16 @@ final class ImportController {
     }
 
     func resumeUnfinished(clientFor: (String) -> SeafileClient?) {
-        for j in jobs where j.finished == nil && running[j.id] == nil {
+        for j in jobs where j.needsResume && running[j.id] == nil {
             if let c = clientFor(j.accountID) { run(j, client: c) }
         }
     }
 
-    func cancel(_ id: String) { running[id]?.cancel(); running[id] = nil }
+    /// Stops a job for good: it is marked cancelled, so the next launch does not restart it (finding 36).
+    func cancel(_ id: String) {
+        running[id]?.cancel(); running[id] = nil
+        update(id) { $0.cancel() }
+    }
 
     func remove(_ id: String) {
         cancel(id)
@@ -81,28 +71,34 @@ final class ImportController {
             var stale = false
             guard let folder = try? URL(resolvingBookmarkData: job.bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale),
                   let repo = RepoID(job.repo) else {
-                self?.update(job.id) { $0.lastError = "The folder can't be found any more."; $0.finished = Date() }
+                self?.finish(job.id) { $0.fail("The folder can't be found any more.") }
                 return
             }
             let ok = folder.startAccessingSecurityScopedResource()
             defer { if ok { folder.stopAccessingSecurityScopedResource() } }
             do {
-                let plan = try ImportPlan.scan(folder)
+                let plan = try await ImportPlan.scanInBackground(folder) // off the main actor (finding 36)
                 let dest = (job.destination == "/" ? "" : job.destination) + "/" + nfc(folder.lastPathComponent)
                 let runner = ImportRunner(client: client, repo: repo, destination: dest, root: folder, manifest: manifest)
                 let id = job.id
                 let p = try await runner.run(plan) { p in
                     Task { @MainActor in
-                        self?.update(id) { $0.filesDone = p.filesDone; $0.filesTotal = p.filesTotal; $0.bytesDone = p.bytesDone; $0.bytesTotal = p.bytesTotal; $0.failed = p.failed }
+                        self?.update(id) { $0.record(p) }
                     }
                 }
-                self?.update(job.id) { $0.filesDone = p.filesDone; $0.filesTotal = p.filesTotal; $0.failed = p.failed; $0.finished = Date() }
+                self?.finish(job.id) { $0.complete(p) }
             } catch is CancellationError {
-                return
+                self?.finish(job.id) { $0.cancel() }
             } catch {
-                self?.update(job.id) { $0.lastError = Redact.error(error) }
+                // failed: shown as such, no longer "in progress", not restarted at launch (finding 50)
+                self?.finish(job.id) { $0.fail(Redact.error(error)) }
             }
         }
+    }
+
+    private func finish(_ id: String, _ f: (inout ImportJob) -> Void) {
+        running[id] = nil
+        update(id, f)
     }
 
     private func update(_ id: String, _ f: (inout ImportJob) -> Void) {

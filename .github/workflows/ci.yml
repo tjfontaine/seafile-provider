@@ -50,7 +50,7 @@ jobs:
       - name: Integration tests
         run: |
           eval "$(scratch/scratch.sh env)"
-          swift test --skip-build --filter 'ScratchIntegrationTests|EngineScratchTests|ReviewScratchTests|SecurityScratchTests'
+          swift test --skip-build --filter 'ScratchIntegrationTests|EngineScratchTests|ReviewScratchTests|SecurityScratchTests|LifecycleScratchTests'
       - name: Seafile logs on failure
         if: failure()
         run: scratch/scratch.sh logs || true

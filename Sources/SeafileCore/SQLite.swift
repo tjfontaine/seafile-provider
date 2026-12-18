@@ -32,7 +32,9 @@ public final class SQLiteDB {
         sqlite3_busy_timeout(db, 5000)
         if path != nil { try exec("PRAGMA journal_mode=WAL") }
         try exec("PRAGMA foreign_keys=ON")
-        try exec("PRAGMA synchronous=NORMAL")
+        // FULL: a committed journal row survives a power cut, not only a crash (review finding 37). The
+        // writes are few and batched, so the extra fsync per commit is cheap.
+        try exec("PRAGMA synchronous=FULL")
     }
 
     deinit { sqlite3_close(db) }

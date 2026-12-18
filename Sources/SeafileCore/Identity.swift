@@ -63,6 +63,9 @@ public struct IdentityMap: Sendable, Codable {
     private(set) var byID: [ItemID: ItemRecord] = [:]
     private var byPath: [String: ItemID] = [:]       // "<repo>:<path>"
     private var childIndex: [ItemID: Set<ItemID>] = [:]
+    /// The paths below each path ("<repo>:<nfc path>" keys, every ancestor present), so a subtree is a walk
+    /// over its own entries instead of a scan of every path (review finding 56).
+    private var pathKids: [String: Set<String>] = [:]
     /// Paths of creates in flight ("<repo>:<nfc path>" -> the id the system gave the new item). A sync
     /// running meanwhile must not mint a second id for the same path (review finding 3): server items
     /// found there are held in `deferred` until the create finishes.
@@ -155,14 +158,56 @@ public struct IdentityMap: Sendable, Codable {
         remove(id)
     }
 
+    /// Every record of one library.
+    public func records(inLibrary repo: RepoID) -> [ItemRecord] { descendants(repo, "").compactMap { byID[$0] } }
+
+    /// Forgets a whole library (it was removed from the account): one walk, not one per record.
+    @discardableResult
+    public mutating func removeLibrary(_ repo: RepoID) -> [ItemID] {
+        let ids = descendants(repo, "")
+        for id in ids { remove(id) }
+        return ids
+    }
+
     private func descendants(_ repo: RepoID, _ path: String) -> [ItemID] {
-        let prefix = Self.key(repo, path) + "/"
-        return byPath.filter { $0.key.hasPrefix(prefix) }.map(\.value)
+        var out: [ItemID] = []
+        var stack = [Self.key(repo, path == "/" ? "" : path)]
+        while let k = stack.popLast() {
+            for c in pathKids[k] ?? [] {
+                if let id = byPath[c] { out.append(id) }
+                stack.append(c)
+            }
+        }
+        return out
+    }
+
+    private static func parentKey(_ k: String) -> String? { k.lastIndex(of: "/").map { String(k[..<$0]) } }
+
+    private mutating func indexPath(_ k: String) {
+        var child = k
+        while let p = Self.parentKey(child) {
+            guard pathKids[p, default: []].insert(child).inserted else { break }
+            child = p
+        }
+    }
+
+    private mutating func unindexPath(_ k: String) {
+        var child = k
+        while byPath[child] == nil, pathKids[child]?.isEmpty ?? true, let p = Self.parentKey(child) {
+            pathKids[child] = nil
+            pathKids[p]?.remove(child)
+            child = p
+        }
+    }
+
+    private mutating func setPath(_ k: String, _ id: ItemID?) {
+        byPath[k] = id
+        if id != nil { indexPath(k) } else { unindexPath(k) }
     }
 
     private mutating func remove(_ id: ItemID) {
         guard let r = byID.removeValue(forKey: id) else { return }
-        if byPath[Self.key(r.repo, r.path)] == id { byPath[Self.key(r.repo, r.path)] = nil }
+        if byPath[Self.key(r.repo, r.path)] == id { setPath(Self.key(r.repo, r.path), nil) }
         childIndex[r.parent]?.remove(id)
         touched.remove(id)
         removed.insert(id)
@@ -180,10 +225,10 @@ public struct IdentityMap: Sendable, Codable {
         if let old = byID[r.id] {
             if old.parent != r.parent { childIndex[old.parent]?.remove(r.id) }
             let ok = Self.key(old.repo, old.path)
-            if ok != k, byPath[ok] == r.id { byPath[ok] = nil }
+            if ok != k, byPath[ok] == r.id { setPath(ok, nil) }
         }
         byID[r.id] = r
-        byPath[k] = r.id
+        setPath(k, r.id)
         childIndex[r.parent, default: []].insert(r.id)
         touched.insert(r.id)
         removed.remove(r.id)

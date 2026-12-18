@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -7,7 +8,13 @@ import FoundationNetworking
 public protocol WebSocketConnection: Sendable {
     func send(_ text: String) async throws
     func receive() async throws -> String
+    /// A websocket ping; returns when the pong arrives (review finding 34).
+    func ping() async throws
     func close()
+}
+
+extension WebSocketConnection {
+    public func ping() async throws {}
 }
 
 public protocol WebSocketFactory: Sendable {
@@ -36,6 +43,12 @@ struct URLSessionWS: WebSocketConnection, @unchecked Sendable { // URLSessionWeb
         }
     }
     func close() { task.cancel(with: .goingAway, reason: nil) }
+    // VERIFY-ON-MAC (handoff VERIFY 18): sendPing's handler runs once per ping, also when the socket is closed.
+    func ping() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+            task.sendPing { error in if let error { c.resume(throwing: error) } else { c.resume() } }
+        }
+    }
 }
 
 /// Seafile notification-server messages (seafile-server `notification-server/`, protocol as used by
@@ -88,18 +101,34 @@ public actor ChangeWatcher {
     let websockets: (any WebSocketFactory)?
     public var pollInterval: Duration
     public var pushRetry: Duration
+    /// The push socket is pinged this often; no pong within `pingTimeout` closes it, so a dead connection
+    /// is noticed and polling takes over (review finding 34).
+    public var pingInterval: Duration
+    public var pingTimeout: Duration
     private var repos: [RepoID] = []
+    /// The socket in use, and whether it was closed to subscribe again (library list changed).
+    private var socket: (any WebSocketConnection)?
+    private var resubscribe = false
+    private var socketGen = 0
     private var heads: [RepoID: ObjectID] = [:]
     public private(set) var mode: Mode = .polling
     private var continuation: AsyncStream<Event>.Continuation?
     private var tasks: [Task<Void, Never>] = []
 
     public init(client: SeafileClient, websockets: (any WebSocketFactory)? = URLSessionWebSocketFactory(),
-                pollInterval: Duration = .seconds(30), pushRetry: Duration = .seconds(300)) {
+                pollInterval: Duration = .seconds(30), pushRetry: Duration = .seconds(300),
+                pingInterval: Duration = .seconds(30), pingTimeout: Duration = .seconds(10)) {
         self.client = client; self.websockets = websockets; self.pollInterval = pollInterval; self.pushRetry = pushRetry
+        self.pingInterval = pingInterval; self.pingTimeout = pingTimeout
     }
 
-    public func setRepos(_ r: [RepoID]) { repos = r }
+    /// The libraries to watch. A change while push is connected reconnects at once with the new list, so
+    /// a library added later is pushed too (review finding 34).
+    public func setRepos(_ r: [RepoID]) {
+        let changed = Set(r) != Set(repos)
+        repos = r
+        if changed, let socket { resubscribe = true; socket.close() }
+    }
 
     /// Starts watching; the stream ends when `stop()` is called.
     public func start() -> AsyncStream<Event> {
@@ -113,6 +142,8 @@ public actor ChangeWatcher {
     public func stop() {
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
+        socket?.close()
+        socket = nil
         continuation?.finish()
         continuation = nil
     }
@@ -146,9 +177,25 @@ public actor ChangeWatcher {
             do {
                 try await runPush()
             } catch {
+                if resubscribe && !Task.isCancelled { resubscribe = false; continue } // reconnect now with the new list
                 setMode(.polling)
             }
             try? await Task.sleep(for: pushRetry)
+        }
+    }
+
+    /// Pings `ws` every `pingInterval`; closes it when a pong does not come back in `pingTimeout`.
+    nonisolated func keepAlive(_ ws: any WebSocketConnection, interval: Duration, timeout: Duration) async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: interval)
+            if Task.isCancelled { return }
+            let answered = Mutex(false)
+            let ping = Task { do { try await ws.ping(); answered.withLock { $0 = true } } catch {} }
+            let deadline = ContinuousClock.now + timeout
+            while !answered.withLock({ $0 }), ContinuousClock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            if !answered.withLock({ $0 }) { ping.cancel(); ws.close(); return }
         }
     }
 
@@ -160,11 +207,16 @@ public actor ChangeWatcher {
         var c = URLComponents(url: base.appending(path: "notification"), resolvingAgainstBaseURL: false)!
         c.scheme = c.scheme == "https" ? "wss" : "ws"
         let ws = try await websockets.connect(c.url!, headers: ["User-Agent": client.userAgent])
-        defer { ws.close() }
+        socket = ws
+        socketGen += 1
+        let gen = socketGen
+        let pinger = Task { [pingInterval, pingTimeout] in await self.keepAlive(ws, interval: pingInterval, timeout: pingTimeout) }
+        defer { pinger.cancel(); ws.close(); if socketGen == gen { socket = nil } }
         try await ws.send(NotificationMessage.subscribe(subs))
         setMode(.push)
         while !Task.isCancelled {
-            let text = try await ws.receive()
+            // a receive that ignores cancellation is ended by closing the socket (review finding 34)
+            let text = try await withTaskCancellationHandler { try await ws.receive() } onCancel: { ws.close() }
             switch NotificationMessage.parse(text) {
             case .repoUpdate(let r, let commit)?:
                 if let commit { heads[r] = commit }

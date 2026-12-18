@@ -22,8 +22,16 @@ enum Scratch {
         // a dead first candidate proves endpoint fallback on every run
         let sel = EndpointSelector(candidates: [URL(string: "http://127.0.0.1:9")!, url], transport: t, probeTimeout: 2)
         let c = SeafileClient(endpoints: sel, transport: t)
-        try await c.signIn(username: env["SEAFILE_TEST_USER"]!, password: env["SEAFILE_TEST_PASSWORD"]!)
+        try await signIn(c)
         return c
+    }
+
+    /// Signs in, waiting out the server's sign-in throttle (429) when a run signs in many times a minute.
+    static func signIn(_ c: SeafileClient, device: DeviceInfo? = nil) async throws {
+        for attempt in 1... {
+            do { _ = try await c.signIn(username: env["SEAFILE_TEST_USER"]!, password: env["SEAFILE_TEST_PASSWORD"]!, device: device); return }
+            catch SeafileError.server(let status, _) where status == 429 && attempt < 20 { try await Task.sleep(for: .seconds(3)) }
+        }
     }
 }
 
@@ -38,7 +46,7 @@ extension SeafileClient {
         _ = try await send("api2/repos/\(repo.value)/\(dir ? "dir" : "file")/", method: "POST", query: [.init(name: "p", value: path)],
                            headers: ["Content-Type": "application/x-www-form-urlencoded"],
                            body: Data("operation=rename&newname=\(newName.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)".utf8),
-                           idempotent: false)
+                           idempotent: false, redirectMeansDone: true)
     }
     func tree(_ repo: RepoID) async throws -> (commit: Commit, files: [String: Dirent], source: RemoteDirectorySource) {
         let head = try await headCommitID(repo)
@@ -88,7 +96,8 @@ struct ScratchIntegrationTests {
             let big = pseudoRandom(20 * 1024 * 1024 + 4321, seed: 7)
             var opts = UploadOptions(); opts.chunkSize = 6 << 20; opts.mtime = Date(timeIntervalSince1970: 1_700_000_000)
             _ = try await c.send("api2/repos/\(repo.value)/dir/", method: "POST", query: [.init(name: "p", value: "/Videos")],
-                                 headers: ["Content-Type": "application/x-www-form-urlencoded"], body: Data("operation=mkdir".utf8), idempotent: false)
+                                 headers: ["Content-Type": "application/x-www-form-urlencoded"], body: Data("operation=mkdir".utf8), idempotent: false,
+                                 redirectMeansDone: true)
             await #expect(throws: SeafileError.self) {
                 try await c.upload(repo, parentDir: "/Videos", name: "clip.mov", source: FlakySource(inner: DataSource(big), failAfter: 12 << 20),
                                    precondition: .mustNotExist, options: opts)

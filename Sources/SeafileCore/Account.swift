@@ -54,10 +54,12 @@ public struct AccountConfig: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// The client for this account, with the plain-http guard for exactly the addresses allowed.
-    public func makeClient(transport: any HTTPTransport, token: String? = nil, probeTimeout: TimeInterval = 3) -> SeafileClient {
+    public func makeClient(transport: any HTTPTransport, token: String? = nil, credentials: (any CredentialStore)? = nil,
+                           probeTimeout: TimeInterval = 3) -> SeafileClient {
         let policy = OriginPolicy(allowedInsecure: insecureOrigins)
         return SeafileClient(endpoints: EndpointSelector(candidates: endpoints, transport: transport, probeTimeout: probeTimeout, policy: policy),
-                             transport: transport, accountToken: token, policy: policy)
+                             transport: transport, accountToken: token, policy: policy,
+                             credentials: credentials.map { ClientCredentials(store: $0, accountKey: credentialKey) })
     }
 
     /// Keychain account name for this account's token.
@@ -281,6 +283,7 @@ public actor SignInFlow {
         }
         try credentials.delete(account.credentialKey)
         try? credentials.delete(Self.deviceTokenKey(account))
+        try? credentials.delete(ClientCredentials.syncKey(account.credentialKey)) // sync tokens kept for this account
         if let problem { throw SignOutIncomplete(reason: problem) }
     }
 }

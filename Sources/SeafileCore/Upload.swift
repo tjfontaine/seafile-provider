@@ -49,8 +49,10 @@ public struct UploadResult: Sendable, Equatable {
 }
 
 public struct UploadOptions: Sendable {
-    /// Above this size the upload goes in resumable `Content-Range` chunks (64 MiB is a good size for imports).
-    public var chunkSize = 64 << 20
+    /// Above this size the upload goes in resumable `Content-Range` chunks. 8 MiB keeps a request body (and
+    /// the chunk it is built from) small enough for the extension's memory limit (review finding 54).
+    public static let maxChunkSize = 8 << 20
+    public var chunkSize = UploadOptions.maxChunkSize
     /// Set once the server runs the expected_file_id fileserver extension (see docs/ARCHITECTURE.md). Until then the
     /// precondition is checked by the client just before the write, which leaves a short race window.
     public var serverEnforcesPrecondition = false
@@ -115,14 +117,15 @@ extension SeafileClient {
         let q = [URLQueryItem(name: "ret-json", value: "1")]
 
         var last: HTTPResponse
-        if source.size <= Int64(options.chunkSize) {
+        let chunkSize = min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize)
+        if source.size <= Int64(chunkSize) {
             let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: try source.read(offset: 0, count: Int(source.size)))
             last = try await post(url, query: q, headers: ["Content-Type": ct], body: body)
         } else {
             var off: Int64 = isUpdate ? 0 : try await uploadedBytes(repo, parentDir: dir, name: name)
             if off < 0 || off >= source.size { off = 0 }
             repeat {
-                let chunk = try source.read(offset: off, count: options.chunkSize)
+                let chunk = try source.read(offset: off, count: chunkSize)
                 guard !chunk.isEmpty else { throw SeafileError.corrupt("short read at \(off)") }
                 let end = off + Int64(chunk.count) - 1
                 let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: chunk)

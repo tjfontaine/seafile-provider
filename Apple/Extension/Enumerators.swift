@@ -9,14 +9,8 @@ enum Paging {
     static func page(_ offset: Int) -> NSFileProviderPage {
         NSFileProviderPage(rawValue: withUnsafeBytes(of: Int64(offset).bigEndian) { Data($0) })
     }
-    static func anchor(_ gen: Int64) -> NSFileProviderSyncAnchor {
-        NSFileProviderSyncAnchor(rawValue: withUnsafeBytes(of: gen.bigEndian) { Data($0) })
-    }
-    static func generation(_ a: NSFileProviderSyncAnchor) -> Int64? {
-        let d = a.rawValue
-        guard d.count == 8 else { return nil }
-        return d.withUnsafeBytes { $0.loadUnaligned(as: Int64.self).bigEndian }
-    }
+    /// The engine's anchor bytes (ChangeAnchor: change-log epoch and generation) as the system keeps them.
+    static func anchor(_ data: Data) -> NSFileProviderSyncAnchor { NSFileProviderSyncAnchor(rawValue: data) }
 
     static func deliver(_ items: [ProviderItem], page: NSFileProviderPage, to observer: NSFileProviderEnumerationObserver) {
         let start = min(offset(page), items.count), end = min(start + pageSize, items.count)
@@ -53,7 +47,8 @@ final class ContainerEnumerator: NSObject, NSFileProviderEnumerator, @unchecked 
 
     func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
         let done = Unchecked(completionHandler), rt = runtime
-        Task { done.value(Paging.anchor((try? await rt.engine().currentAnchor()) ?? 0)) }
+        // no anchor rather than a made-up one when the engine can't answer (review finding 46)
+        Task { done.value((try? await rt.engine().currentAnchor()).map(Paging.anchor)) }
     }
 }
 
@@ -84,10 +79,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
             do {
                 let engine = try await rt.engine()
                 await rt.drainInbox(engine)
-                guard let gen = Paging.generation(anchor.value) else {
-                    obs.value.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired) as NSError); return
-                }
-                switch try await engine.changes(after: gen) {
+                switch try await engine.changes(after: anchor.value.rawValue) {
                 case .expired:
                     obs.value.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired) as NSError)
                 case .changes(let updated, let deleted, let next, let more):
@@ -103,6 +95,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
 
     func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
         let done = Unchecked(completionHandler), rt = runtime
-        Task { done.value(Paging.anchor((try? await rt.engine().currentAnchor()) ?? 0)) }
+        // no anchor rather than a made-up one when the engine can't answer (review finding 46)
+        Task { done.value((try? await rt.engine().currentAnchor()).map(Paging.anchor)) }
     }
 }

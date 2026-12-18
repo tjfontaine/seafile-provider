@@ -29,6 +29,9 @@ import Testing
         #expect(e.domain == NSFileProviderErrorDomain && e.code == NSFileProviderError.Code.notAuthenticated.rawValue)
         let ro = ProviderErrorMapping.nsError(EngineError.notAllowed("Docs is read-only"))
         #expect(ro.domain == NSCocoaErrorDomain && ro.code == NSFileWriteNoPermissionError)
+        // a cancellation is reported as one, not as an unreachable server (review finding 30)
+        let c = ProviderErrorMapping.nsError(CancellationError())
+        #expect(c.domain == NSCocoaErrorDomain && c.code == NSUserCancelledError)
     }
 
     @Test func itemAttributes() {

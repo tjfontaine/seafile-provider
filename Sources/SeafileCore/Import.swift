@@ -18,14 +18,23 @@ public struct ImportPlan: Sendable, Equatable {
         a.folders == b.folders && a.files == b.files && a.skipped.map(\.path) == b.skipped.map(\.path)
     }
 
+    /// `scan` on a background thread, never on the caller's actor: a large folder must not freeze the
+    /// app's main actor while it is walked (review finding 36). `visit` sees each relative path (tests).
+    @concurrent
+    public static func scanInBackground(_ root: URL, visit: (@Sendable (String) -> Void)? = nil) async throws -> ImportPlan {
+        try scan(root, visit: visit)
+    }
+
     /// Walks `root` (not following symlinks out of it). Junk files and names Seafile can't store are skipped.
-    public static func scan(_ root: URL) throws -> ImportPlan {
+    public static func scan(_ root: URL, visit: (@Sendable (String) -> Void)? = nil) throws -> ImportPlan {
         var plan = ImportPlan(folders: [], files: [], skipped: [])
         let fm = FileManager.default
         func walk(_ dir: URL, _ rel: String) throws {
             let names = try fm.contentsOfDirectory(atPath: dir.path).sorted()
             for name in names {
                 let r = rel.isEmpty ? nfc(name) : rel + "/" + nfc(name)
+                try Task.checkCancellation()
+                visit?(r)
                 if NameRules.isJunk(name) { continue }
                 if let why = NameRules.problem(name) { plan.skipped.append((r, why)); continue }
                 let u = dir.appendingPathComponent(name)
@@ -47,6 +56,42 @@ public struct ImportPlan: Sendable, Equatable {
         try walk(root, "")
         return plan
     }
+}
+
+/// One "Import into Seafile" job as the app remembers it (in its own container). A job ends completed,
+/// failed or cancelled; only a job that has not ended is resumed at the next launch (review findings 36,
+/// 50: a failed or cancelled import used to stay "in progress" and restart).
+public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
+    public enum Outcome: String, Codable, Sendable { case completed, failed, cancelled }
+    public var id = UUID().uuidString.lowercased()
+    public var accountID: String
+    public var repo: String
+    public var libraryName: String
+    public var destination: String
+    public var bookmark: Data
+    public var displayName: String
+    public var started = Date()
+    public var finished: Date?
+    public var filesDone = 0, filesTotal = 0, failed = 0
+    public var bytesDone: Int64 = 0, bytesTotal: Int64 = 0
+    public var lastError: String?
+    /// Nil while running (and in jobs saved by older versions, which only had `finished`).
+    public var outcome: Outcome?
+
+    public init(accountID: String, repo: String, libraryName: String, destination: String, bookmark: Data, displayName: String) {
+        self.accountID = accountID; self.repo = repo; self.libraryName = libraryName; self.destination = destination
+        self.bookmark = bookmark; self.displayName = displayName
+    }
+
+    public var needsResume: Bool { finished == nil && outcome == nil }
+    public var isRunning: Bool { needsResume }
+
+    public mutating func record(_ p: ImportRunner.Progress) {
+        filesDone = p.filesDone; filesTotal = p.filesTotal; bytesDone = p.bytesDone; bytesTotal = p.bytesTotal; failed = p.failed
+    }
+    public mutating func complete(_ p: ImportRunner.Progress, now: Date = Date()) { record(p); outcome = .completed; finished = now }
+    public mutating func fail(_ message: String, now: Date = Date()) { lastError = message; outcome = .failed; finished = now }
+    public mutating func cancel(now: Date = Date()) { if needsResume { outcome = .cancelled; finished = now } }
 }
 
 /// Runs an ImportPlan. One file at a time per runner (uploads are already parallel inside), optional

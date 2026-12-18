@@ -15,6 +15,11 @@ public struct ContentHasher: Sendable {
         public var blockSizes: [Int]
     }
 
+    /// The same, never on the caller's actor: a 10 GB hash must not hold the engine or the client for its
+    /// whole duration (review finding 29). Cancellation still stops it.
+    @concurrent
+    public func hashInBackground(_ source: any UploadSource) async throws -> Result { try hash(source) }
+
     public func hash(_ source: any UploadSource) throws -> Result {
         var ids: [ObjectID] = [], sizes: [Int] = []
         var off: Int64 = 0

@@ -18,8 +18,9 @@ struct MenuView: View {
                     openWindow(id: WindowID.needsALook)
                 }
             }
-            ForEach(model.imports.jobs.filter { $0.finished == nil }) { job in
-                ImportRow(job: job)
+            // running imports, and failed ones until removed (review finding 50)
+            ForEach(model.imports.jobs.filter { $0.isRunning || $0.outcome == .failed }) { job in
+                ImportRow(job: job, remove: { model.imports.remove(job.id) })
             }
             Divider()
             HStack {
@@ -62,8 +63,13 @@ struct AccountBlock: View {
 
 struct ImportRow: View {
     let job: ImportJob
+    let remove: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if job.outcome == .failed {
+                Text("Import of \(job.displayName) stopped: \(job.lastError ?? "unknown error")").font(.caption)
+                Button("Remove") { remove() }
+            }
             Text("Importing \(job.displayName) → \(job.libraryName)").font(.caption)
             ProgressView(value: Double(job.bytesDone), total: Double(max(job.bytesTotal, 1)))
             Text("\(job.filesDone) of \(job.filesTotal) files\(job.failed > 0 ? ", \(job.failed) failed" : "")")

@@ -239,8 +239,8 @@ public struct RetryPolicy: Sendable {
                     try await Task.sleep(for: delay(afterAttempt: attempt)); continue
                 }
                 return r
-            } catch is CancellationError {
-                throw CancellationError()
+            } catch let e where SeafileClient.isCancellation(e) {
+                throw CancellationError() // never retried: someone asked for it to stop (review finding 30)
             } catch SeafileError.insecureTransport(let host) {
                 throw SeafileError.insecureTransport(host)
             } catch {

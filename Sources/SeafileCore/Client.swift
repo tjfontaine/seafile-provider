@@ -46,6 +46,31 @@ public struct Library: Sendable, Equatable {
     public var isReadOnly: Bool { permission != "rw" }
 }
 
+/// Where a client finds its secrets: the account token (re-read after a 401, so a new sign-in in the app
+/// takes effect in a running extension, review finding 28) and the per-library sync tokens, kept across
+/// launches so `download-info` does not mint a new token on the server every launch.
+public struct ClientCredentials: Sendable {
+    public let store: any CredentialStore
+    public let accountKey: String
+    public init(store: any CredentialStore, accountKey: String) { self.store = store; self.accountKey = accountKey }
+    /// One keychain item holds every sync token of the account (JSON object, repo id -> token).
+    public static func syncKey(_ accountKey: String) -> String { accountKey + ":sync" }
+    var syncKey: String { Self.syncKey(accountKey) }
+
+    func token() -> String? { try? store.read(accountKey) }
+    func syncTokens() -> [String: String] {
+        guard let s = try? store.read(syncKey), let d = s.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: String] else { return [:] }
+        return o
+    }
+    func setSyncToken(_ repo: RepoID, _ token: String?) {
+        var all = syncTokens()
+        all[repo.value] = token
+        if all.isEmpty { try? store.delete(syncKey); return }
+        if let d = try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys]) { try? store.write(syncKey, String(decoding: d, as: UTF8.self)) }
+    }
+}
+
 /// Seafile's web API (`/api2`, `/api/v2.1`) with the account token, plus the sync protocol (`/seafhttp`)
 /// with per-library sync tokens. Reads use the sync protocol; writes use the server-built upload/update
 /// APIs (ARCHITECTURE.md, "Protocol choice"). Sendable and safe to share; sync tokens are cached.
@@ -55,14 +80,17 @@ public actor SeafileClient {
     let retry: RetryPolicy
     private var accountToken: String?
     private var syncTokens: [RepoID: String] = [:]
+    let credentials: ClientCredentials?
     public nonisolated let userAgent = "seafile-provider/0.1 (SeafileCore)"
 
     /// `policy`: which plain-http origins requests may go to (loopback and https always); every request,
-    /// including server-provided upload links, passes through it.
+    /// including server-provided upload links, passes through it. `credentials`: where the token is
+    /// (re-)read from and sync tokens are kept; without it, only `accountToken` and memory.
     public init(endpoints: EndpointSelector, transport: any HTTPTransport, accountToken: String? = nil, retry: RetryPolicy = .default,
-                policy: OriginPolicy = OriginPolicy()) {
+                policy: OriginPolicy = OriginPolicy(), credentials: ClientCredentials? = nil) {
         self.endpoints = endpoints; self.transport = GuardedTransport(transport, policy: policy)
-        self.accountToken = accountToken; self.retry = retry
+        self.accountToken = accountToken ?? credentials?.token(); self.retry = retry
+        self.credentials = credentials
     }
 
     public func setAccountToken(_ token: String?) { accountToken = token; syncTokens.removeAll() }
@@ -75,6 +103,33 @@ public actor SeafileClient {
               headers: [String: String] = [:], body: Data? = nil, timeout: TimeInterval = 60,
               idempotent: Bool? = nil, maxResponseBytes: Int = HTTPRequest.defaultMaxResponseBytes,
               redirectMeansDone: Bool = false) async throws -> HTTPResponse {
+        do {
+            return try await sendOnce(path, method: method, query: query, auth: auth, headers: headers, body: body, timeout: timeout,
+                                      idempotent: idempotent, maxResponseBytes: maxResponseBytes, redirectMeansDone: redirectMeansDone)
+        } catch SeafileError.unauthorized where reloadAccountToken() {
+            // the keychain holds a newer token than ours (signed in again in the app): one more try with it
+            return try await sendOnce(path, method: method, query: query, auth: auth, headers: headers, body: body, timeout: timeout,
+                                      idempotent: idempotent, maxResponseBytes: maxResponseBytes, redirectMeansDone: redirectMeansDone)
+        }
+    }
+
+    /// Re-reads the account token; true when it differs from the one just refused.
+    func reloadAccountToken() -> Bool {
+        guard let fresh = credentials?.token(), fresh != accountToken else { return false }
+        accountToken = fresh
+        return true
+    }
+
+    /// A cancelled request is the caller's decision, not an outage (review finding 30).
+    static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let u = error as? URLError, u.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    private func sendOnce(_ path: String, method: String, query: [URLQueryItem], auth: Auth, headers: [String: String], body: Data?,
+                          timeout: TimeInterval, idempotent: Bool?, maxResponseBytes: Int, redirectMeansDone: Bool) async throws -> HTTPResponse {
         var h = headers
         h["User-Agent"] = userAgent
         switch auth {
@@ -93,8 +148,8 @@ public actor SeafileClient {
         let r: HTTPResponse
         do {
             r = try await retry.run(idempotent: idempotent ?? req.isIdempotent) { try await t.send(req) }
-        } catch is CancellationError {
-            throw CancellationError()
+        } catch let e where Self.isCancellation(e) {
+            throw CancellationError() // the endpoint is fine: keep it
         } catch SeafileError.insecureTransport(let host) {
             throw SeafileError.insecureTransport(host) // a refusal, not an outage: keep the endpoint
         } catch {
@@ -107,10 +162,10 @@ public actor SeafileClient {
         case 200..<300: return r
         // Redirects are never followed (review finding 18). A few api2 writes (mkdir, rename) answer
         // success with a 301 to the new item; those callers say so.
-        case 301, 302, 303 where redirectMeansDone: return r
+        case 301...303 where redirectMeansDone: return r
         case 401: throw SeafileError.unauthorized
         case 403:
-            if case .sync(let repo) = auth { syncTokens[repo] = nil }
+            if case .sync(let repo) = auth { syncTokens[repo] = nil; credentials?.setSyncToken(repo, nil) }
             throw SeafileError.forbidden
         case 404: throw SeafileError.notFound
         case 409, 412: throw SeafileError.conflict(serverFileID: nil)
@@ -205,9 +260,12 @@ public actor SeafileClient {
     /// call this against a server with real data from tests.
     public func syncToken(_ repo: RepoID) async throws -> String {
         if let t = syncTokens[repo] { return t }
+        // kept from an earlier launch: each download-info call makes the server issue (and keep) a new one
+        if let t = credentials?.syncTokens()[repo.value], !t.isEmpty { syncTokens[repo] = t; return t }
         let o = try json(try await send("api2/repos/\(repo.value)/download-info/")) as? [String: Any]
         guard let t = o?["token"] as? String, !t.isEmpty else { throw SeafileError.forbidden }
         syncTokens[repo] = t
+        credentials?.setSyncToken(repo, t)
         return t
     }
 
@@ -286,28 +344,73 @@ public actor SeafileClient {
     }
 }
 
+/// Directory objects by id, least recently used dropped first, within a byte budget (review finding 55).
+struct DirectoryCache {
+    let budget: Int
+    private(set) var bytes = 0
+    private var items: [ObjectID: (dir: Directory, size: Int, tick: UInt64)] = [:]
+    private var order: [(ObjectID, UInt64)] = [] // use order (lazy: stale ticks are skipped)
+    private var tick: UInt64 = 0
+    init(budget: Int) { self.budget = budget }
+
+    var count: Int { items.count }
+
+    /// A rough size: each entry's name and fields, plus the object itself.
+    static func size(_ d: Directory) -> Int { 64 + d.entries.reduce(0) { $0 + 96 + $1.name.utf8.count + ($1.modifier?.utf8.count ?? 0) } }
+
+    mutating func get(_ id: ObjectID) -> Directory? {
+        guard let e = items[id] else { return nil }
+        tick += 1
+        items[id]?.tick = tick
+        order.append((id, tick))
+        return e.dir
+    }
+
+    mutating func put(_ id: ObjectID, _ d: Directory) {
+        let size = Self.size(d)
+        guard size <= budget else { return }
+        if let old = items[id] { bytes -= old.size }
+        tick += 1
+        items[id] = (d, size, tick)
+        order.append((id, tick))
+        bytes += size
+        var i = 0
+        while bytes > budget, i < order.count {
+            let (oid, t) = order[i]; i += 1
+            if let e = items[oid], e.tick == t { items[oid] = nil; bytes -= e.size }
+        }
+        if i > 0 { order.removeFirst(i) }
+        if order.count > items.count * 4 + 1024 { // compact the stale ticks
+            order = order.filter { items[$0.0]?.tick == $0.1 }
+        }
+    }
+}
+
 /// A DirectorySource over the server with a small cache (fs objects are immutable, so caching is safe).
 public actor RemoteDirectorySource: DirectorySource {
     let client: SeafileClient
     let repo: RepoID
-    private var cache: [ObjectID: Directory] = [:]
+    private var cache: DirectoryCache
+    /// The default budget: enough for the directories of a large library tree walk, bounded for the extension.
+    public static let defaultCacheBytes = 64 << 20
 
-    public init(client: SeafileClient, repo: RepoID) { self.client = client; self.repo = repo }
+    public init(client: SeafileClient, repo: RepoID, cacheBytes: Int = RemoteDirectorySource.defaultCacheBytes) {
+        self.client = client; self.repo = repo; cache = DirectoryCache(budget: cacheBytes)
+    }
 
     /// Warms the cache with every directory object reachable from `head` and new since `known`, in packs.
     public func prefetch(head: ObjectID, known: ObjectID?) async throws {
         let ids = try await client.fsIDList(repo, head: head, known: known, dirOnly: true)
-        for (id, o) in try await client.fsObjects(repo, ids.filter { cache[$0] == nil }) {
-            if case .directory(let d) = o { cache[id] = d }
+        for (id, o) in try await client.fsObjects(repo, ids.filter { cache.get($0) == nil }) {
+            if case .directory(let d) = o { cache.put(id, d) }
         }
     }
 
     public func directory(_ id: ObjectID) async throws -> Directory {
         if id.isEmpty { return Directory(entries: []) }
-        if let d = cache[id] { return d }
+        if let d = cache.get(id) { return d }
         guard case .directory(let d)? = try await client.fsObjects(repo, [id])[id] else { throw SeafileError.corrupt("\(id) is not a directory") }
-        if cache.count > 200_000 { cache.removeAll() }
-        cache[id] = d
+        cache.put(id, d)
         return d
     }
 }

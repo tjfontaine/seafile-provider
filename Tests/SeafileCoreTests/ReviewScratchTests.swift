@@ -56,7 +56,7 @@ struct ReviewScratchTests {
         let hooks = HookTransport()
         let url = URL(string: Scratch.env["SEAFILE_TEST_URL"]!)!
         let c = SeafileClient(endpoints: EndpointSelector(candidates: [url], transport: hooks, probeTimeout: 2), transport: hooks)
-        _ = try await c.signIn(username: Scratch.env["SEAFILE_TEST_USER"]!, password: Scratch.env["SEAFILE_TEST_PASSWORD"]!)
+        try await Scratch.signIn(c)
         let repo = try await other.createLibrary(name: "review-\(name)-\(UInt32.random(in: 0...UInt32.max))")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rev-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

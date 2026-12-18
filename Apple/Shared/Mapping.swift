@@ -108,6 +108,8 @@ public enum ProviderErrorMapping {
         case .directoryNotEmpty: return NSFileProviderError(.directoryNotEmpty, userInfo: info) as NSError
         case .versionNoLongerAvailable: return NSFileProviderError(.versionNoLongerAvailable, userInfo: info) as NSError
         case .versionMismatch, .cannotSynchronize: return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
+        // VERIFY-ON-MAC (handoff VERIFY 20): the system treats NSUserCancelledError as "stopped", with no badge.
+        case .userCancelled: return NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError, userInfo: info)
         case .readOnly, .notAllowed, .encryptedLibrary:
             info[NSLocalizedDescriptionKey] = description(kind)
             return NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError, userInfo: info)

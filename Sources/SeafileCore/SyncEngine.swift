@@ -53,7 +53,7 @@ public actor SyncEngine {
     public let store: StateStore
     public let diagnostics: Diagnostics
     public var executor: OperationExecutor
-    private var map: IdentityMap
+    var map: IdentityMap
     public private(set) var libraries: [RepoID: Library] = [:]
     private var pins: Set<ItemID> = []
     private var syncing: [RepoID: Task<Int, any Error>] = [:]
@@ -62,6 +62,13 @@ public actor SyncEngine {
     /// Libraries missing from the last library list (removed only when missing twice in a row).
     private var missingOnce: Set<RepoID> = []
     private var sources: [RepoID: RemoteDirectorySource] = [:]
+    /// Journal recovery, started in the background at launch (review finding 27).
+    private var recovery: Task<Void, Never>?
+    /// Saves to the store, one after another in the order their changes were taken (review finding 37).
+    private var persistTail: Task<Void, Never>?
+    private var shutDown = false
+    /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
+    public var changeLogKeep: Int64 = 100_000
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
     public var onChange: (@Sendable () -> Void)?
 
@@ -74,6 +81,26 @@ public actor SyncEngine {
     }
 
     public func setOnChange(_ f: (@Sendable () -> Void)?) { onChange = f }
+    public func setChangeLogKeep(_ n: Int64) { changeLogKeep = n }
+
+    /// Starts finishing interrupted writes in the background and returns at once, so the first request
+    /// of a launch never waits for a recovery that may re-upload gigabytes (review finding 27). Entries
+    /// recovery has not reached yet can be superseded by new writes meanwhile; `resume` re-reads each
+    /// entry before acting on it.
+    @discardableResult
+    public func startRecovery() -> Task<Void, Never> {
+        if let recovery { return recovery }
+        let t = Task { await self.recoverJournal() }
+        recovery = t
+        return t
+    }
+
+    /// The extension is going away (invalidate): stop background work so nothing outlives it (finding 37).
+    public func shutdown() {
+        shutDown = true
+        recovery?.cancel()
+        for t in syncing.values { t.cancel() }
+    }
 
     func source(_ repo: RepoID) -> RemoteDirectorySource {
         if let s = sources[repo] { return s }
@@ -109,8 +136,8 @@ public actor SyncEngine {
 
     public func item(_ id: ItemID) -> ProviderItem? {
         if id == .root { return nil }
-        if let repo = id.libraryRepo { return libraries[repo].map(libraryItem) }
-        return map.record(id).map(providerItem)
+        if let repo = id.libraryRepo { return libraries[repo].flatMap { isVisible(repo) ? libraryItem($0) : nil } }
+        return map.record(id).flatMap { isVisible($0.repo) ? providerItem($0) : nil }
     }
 
     /// Children of a container. Loads a library's tree the first time it is opened.
@@ -135,25 +162,47 @@ public actor SyncEngine {
 
     /// Libraries the person chose to hide, and encrypted ones (listed in Needs a look instead), are not shown.
     public private(set) var hiddenLibraries: Set<RepoID> = []
-    public func setHiddenLibraries(_ h: Set<RepoID>) { hiddenLibraries = h }
+
+    /// Hides or shows libraries, and tells the system (review finding 48): a library that is hidden now is
+    /// logged as deleted with everything in it, one shown again as updated. The last set is kept in the
+    /// store, so a launch that applies the same set changes nothing.
+    public func setHiddenLibraries(_ h: Set<RepoID>) async {
+        let before = (try? await store.meta("hidden_libraries")).map { Set($0.split(separator: ",").compactMap { RepoID(String($0)) }) } ?? hiddenLibraries
+        hiddenLibraries = h
+        let hidden = h.subtracting(before), shown = before.subtracting(h)
+        do {
+            for (repos, deleted) in [(hidden, true), (shown, false)] where !repos.isEmpty {
+                let ids = repos.map(ItemID.library) + map.allRecords.filter { repos.contains($0.repo) }.map(\.id)
+                try await store.logChanges(ids, deleted: deleted)
+            }
+            try await store.setMeta("hidden_libraries", h.map(\.value).sorted().joined(separator: ","))
+        } catch {
+            await diagnostics.log(.error, "sync", "hidden libraries: \(Redact.error(error))")
+        }
+        if !hidden.isEmpty || !shown.isEmpty { onChange?() }
+    }
     func isVisible(_ repo: RepoID) -> Bool { !hiddenLibraries.contains(repo) && libraries[repo]?.encrypted != true }
     var visibleLibraries: [Library] { libraries.values.filter { isVisible($0.id) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
 
-    public func currentAnchor() async throws -> Int64 { try await store.currentGeneration() }
+    /// The anchor the system keeps (ChangeAnchor bytes: the change log's epoch and generation).
+    public func currentAnchor() async throws -> Data { try await store.currentAnchor().data }
 
     public enum Changes: Sendable, Equatable {
-        case changes(updated: [ProviderItem], deleted: [ItemID], anchor: Int64, more: Bool)
+        case changes(updated: [ProviderItem], deleted: [ItemID], anchor: Data, more: Bool)
         case expired
     }
 
-    public func changes(after anchor: Int64) async throws -> Changes {
+    /// Changes since an anchor from `currentAnchor` or an earlier answer. Anything else (an older 8-byte
+    /// anchor, another epoch after a reset, a pruned generation) has expired (review finding 31).
+    public func changes(after anchorData: Data) async throws -> Changes {
+        guard let anchor = ChangeAnchor(data: anchorData) else { return .expired }
         switch try await store.changes(after: anchor) {
         case .expired: return .expired
         case .changes(let up, let del, let upTo, let more):
-            // an id logged as updated may have been removed since: report what is true now
+            // an id logged as updated may have been removed (or hidden) since: report what is true now
             var updated: [ProviderItem] = [], deleted = del
             for id in up { if let i = item(id) { updated.append(i) } else { deleted.append(id) } }
-            return .changes(updated: updated, deleted: deleted, anchor: upTo, more: more)
+            return .changes(updated: updated, deleted: deleted, anchor: ChangeAnchor(epoch: anchor.epoch, generation: upTo).data, more: more)
         }
     }
 
@@ -182,10 +231,9 @@ public actor SyncEngine {
         for id in gone {
             // library gone (deleted or unshared): its items go, except ones with edits not yet uploaded,
             // which stay (and their writes fail into Needs a look) rather than vanish with the edits
-            let records = map.allRecords.filter { $0.repo == id }
-            let dirty = records.filter(\.dirty)
+            let dirty = map.records(inLibrary: id).filter(\.dirty)
             if dirty.isEmpty {
-                for r in records { map.removeLocal(r.id) }
+                map.removeLibrary(id) // one walk over the library, not one scan per record (finding 56)
                 try await store.setAnchor(id, nil)
                 try await persist(extra: [.library(id)])
                 libraries[id] = nil
@@ -218,6 +266,8 @@ public actor SyncEngine {
         if known == head { return 0 }
         let feed = ChangeFeed(client: client, repo: repo, source: source(repo))
         let steps = try await feed.changes(since: known, to: head)
+        // the library may have been removed while we listened to the server: its records stay gone (37)
+        guard libraries[repo] != nil, !shutDown else { return 0 }
         var n = 0
         for s in steps {
             let u = map.apply(s.changes, repo: repo)
@@ -229,6 +279,7 @@ public actor SyncEngine {
                 await diagnostics.log(.warning, "sync", "server changed \(c.path) while it has local changes; both will be kept")
             }
         }
+        guard libraries[repo] != nil else { map.removeLibrary(repo); return 0 }
         try await persist()
         try await store.setAnchor(repo, head)
         await diagnostics.log(.info, "sync", "\(lib.name): \(n) change(s) to \(head.hex.prefix(8))")
@@ -241,14 +292,30 @@ public actor SyncEngine {
         for (repo, l) in libraries where isVisible(repo) {
             do { try await sync(repo) } catch { await diagnostics.log(.error, "sync", "\(l.name): \(error)") }
         }
+        // keep the change log bounded (review finding 31): enumerators further behind re-enumerate
+        do { try await store.pruneChangeLog(keep: changeLogKeep) } catch { await diagnostics.log(.error, "sync", "change log: \(error)") }
     }
 
     // MARK: content
 
-    func persist(extra: [ItemID] = []) async throws {
+    /// Saves what the map changed (and journal rows that go with it, in the same transaction). Saves run
+    /// in the order their changes were taken from the map, so an older snapshot of an item can never land
+    /// after a newer one (review finding 37).
+    func persist(extra: [ItemID] = [], journal: [JournalEntry] = []) async throws {
         let (ups, dels) = map.drainChanges()
-        _ = try await store.save(upserts: ups, deletes: dels, reportDeleted: extra)
+        let prev = persistTail, store = self.store
+        let t = Task { () async throws -> Void in
+            await prev?.value
+            try await persistGate?()
+            _ = try await store.save(upserts: ups, deletes: dels, reportDeleted: extra, journal: journal)
+        }
+        persistTail = Task { _ = try? await t.value }
+        try await t.value
     }
+
+    /// Test seam: runs before each save reaches the store.
+    var persistGate: (@Sendable () async throws -> Void)?
+    func setPersistGate(_ g: (@Sendable () async throws -> Void)?) { persistGate = g }
 
     func record(_ id: ItemID) throws -> ItemRecord {
         guard let r = map.record(id) else { throw EngineError.noSuchItem(id) }
@@ -268,13 +335,18 @@ public actor SyncEngine {
         let item = providerItem(r)
         let layout = try await self.layout(id)
         _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-        let h = try FileHandle(forWritingTo: url)
-        defer { try? h.close() }
-        try h.truncate(atOffset: UInt64(layout.size))
-        let writer = BlockFileWriter(handle: h)
-        try await BlockReader(client: client, repo: r.repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
-            try await writer.write(d, at: layout.start(ofBlock: i))
-            progress?(Int64(d.count))
+        do {
+            let h = try FileHandle(forWritingTo: url)
+            defer { try? h.close() }
+            try h.truncate(atOffset: UInt64(layout.size))
+            let writer = BlockFileWriter(handle: h)
+            try await BlockReader(client: client, repo: r.repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
+                try await writer.write(d, at: layout.start(ofBlock: i))
+                progress?(Int64(d.count))
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url) // a half-written file is nobody's (review finding 35)
+            throw error
         }
         await diagnostics.log(.info, "fetch", "\(r.path): \(layout.size) bytes")
         return item
@@ -307,21 +379,30 @@ public actor SyncEngine {
             layout = try await reader.layout(file: try ObjectID(r.entry.id).orThrow(EngineError.notAllowed("not a file")))
         }
         _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-        let h = try FileHandle(forWritingTo: url)
-        defer { try? h.close() }
-        try h.truncate(atOffset: UInt64(layout.size))
-        let served = layout.alignedRange(covering: range, alignment: alignment)
-        let idx = layout.blocks(covering: served)
-        guard !idx.isEmpty else { return (item, 0..<0) }
-        let writer = BlockFileWriter(handle: h)
-        try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)) }
-        return (item, served)
+        do {
+            let h = try FileHandle(forWritingTo: url)
+            defer { try? h.close() }
+            try h.truncate(atOffset: UInt64(layout.size))
+            let served = layout.alignedRange(covering: range, alignment: alignment)
+            let idx = layout.blocks(covering: served)
+            guard !idx.isEmpty else { return (item, 0..<0) }
+            let writer = BlockFileWriter(handle: h)
+            try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)) }
+            return (item, served)
+        } catch {
+            try? FileManager.default.removeItem(at: url) // review finding 35
+            throw error
+        }
     }
 
+    /// At most `ThumbnailPolicy.maxInFlight` thumbnail requests at a time, however many Finder asks for
+    /// (review finding 35).
     public func thumbnail(_ id: ItemID, size: Int) async throws -> Data {
         let r = try record(id)
-        return try await client.thumbnail(r.repo, path: r.path, size: size)
+        let client = self.client
+        return try await thumbnails.run { try await client.thumbnail(r.repo, path: r.path, size: size) }
     }
+    let thumbnails = AsyncLimiter(ThumbnailPolicy.maxInFlight)
 
     /// Name search across libraries; hits are mapped to known items (libraries are synced first if needed).
     public func search(_ query: String, limit: Int = 200) async throws -> [ProviderItem] {
@@ -348,13 +429,11 @@ public actor SyncEngine {
 
     public func setPinned(_ id: ItemID, _ on: Bool) async throws {
         if on { pins.insert(id) } else { pins.remove(id) }
-        try await store.setPinned(id, on)
-        // children inherit: tell the system about the subtree too
-        if let r = map.record(id) {
-            for c in map.allRecords where c.repo == r.repo && c.path.hasPrefix(r.path + "/") { try await store.logChange(c.id) }
-        } else if let repo = id.libraryRepo {
-            for c in map.allRecords where c.repo == repo { try await store.logChange(c.id) }
-        }
+        // children inherit: tell the system about the subtree too, in one transaction (review finding 57)
+        var subtree: [ItemID] = []
+        if map.record(id) != nil { subtree = map.subtree(of: id).map(\.id) }
+        else if let repo = id.libraryRepo { subtree = map.allRecords.filter { $0.repo == repo }.map(\.id) }
+        try await store.setPinned(id, on, subtree: subtree)
         onChange?()
     }
 
@@ -420,12 +499,11 @@ public actor SyncEngine {
             let final = Self.isFinal(error)
             e.state = (e.attempts >= 5 || final) ? .failed : .pending
             if final, error is ExecutorError { e.state = error as? ExecutorError == .serverVersionConflict ? .cancelled : .failed }
-            try await store.journalUpdate(e)
+            if e.state == .cancelled { try await closed(e, removeStaged: true) } else { try await store.journalUpdate(e) }
             if e.state == .failed {
                 try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: e.stagedFile, reason: .uploadRejected))
                 await diagnostics.log(.error, "write", "gave up on \(e.kind.rawValue) \(e.path): \(error); local copy kept")
             }
-            if e.state == .cancelled { try await closed(e, removeStaged: true) }
             throw error
         }
     }
@@ -440,13 +518,14 @@ public actor SyncEngine {
     }
 
     /// An entry left the open states: clear what it held (reservation, expected id, staged copy) and
-    /// derive the item's dirty mark from the entries still open (review finding 4).
+    /// derive the item's dirty mark from the entries still open (review finding 4). The entry's final row
+    /// is written in the same transaction as the items (review finding 32).
     func closed(_ e: JournalEntry, removeStaged: Bool) async throws {
         if e.kind == .createFile || e.kind == .createDirectory { map.release(repo: e.repo, path: e.path) }
         map.unexpect(e.itemID, fileID: e.expectedFileID)
         let stillOpen = try await store.journal(states: Self.openStates).contains { $0.itemID == e.itemID && $0.opID != e.opID }
         map.markDirty(e.itemID, stillOpen)
-        try await persist()
+        try await persist(journal: [e])
         if removeStaged, let f = e.stagedFile { try? FileManager.default.removeItem(atPath: f) }
     }
 
@@ -501,7 +580,6 @@ public actor SyncEngine {
             e.state = .conflict
         }
         e.updated = Date()
-        try await store.journalUpdate(e)
         try await closed(e, removeStaged: true)
         onChange?()
     }
@@ -511,6 +589,7 @@ public actor SyncEngine {
     /// rest are cancelled and their staged copies removed, so nothing stale replays later.
     func begin(_ e: JournalEntry) async throws {
         let isCreate = e.kind == .createFile || e.kind == .createDirectory
+        var superseded: [JournalEntry] = []
         for var old in try await store.journal(states: Self.openStates) where !executing.contains(old.opID) {
             let sameItem = old.itemID == e.itemID
             let samePath = isCreate && (old.kind == .createFile || old.kind == .createDirectory) && old.repo == e.repo && nfc(old.path) == nfc(e.path)
@@ -520,16 +599,16 @@ public actor SyncEngine {
                 continue
             }
             old.state = .cancelled; old.lastError = "superseded by \(e.opID)"; old.updated = Date()
-            try await store.journalUpdate(old)
             if old.kind == .createFile || old.kind == .createDirectory { map.release(repo: old.repo, path: old.path) }
             map.unexpect(old.itemID, fileID: old.expectedFileID)
-            if let f = old.stagedFile, f != e.stagedFile { try? FileManager.default.removeItem(atPath: f) }
+            superseded.append(old)
         }
-        try await store.journalInsert(e)
         if isCreate { map.reserve(e.itemID, repo: e.repo, path: e.path) }
         map.expect(e.itemID, fileID: e.expectedFileID)
         map.markDirty(e.itemID)
-        try await persist()
+        // the new entry, the ones it supersedes and the dirty mark: one transaction (review finding 32)
+        try await persist(journal: superseded + [e])
+        for old in superseded { if let f = old.stagedFile, f != e.stagedFile { try? FileManager.default.removeItem(atPath: f) } }
     }
 
     /// The item a finished create stands for: ours, or the one already there we merged into.
@@ -557,7 +636,7 @@ public actor SyncEngine {
         try checkWritable(repo)
         let id = ItemID.mint()
         var expected: ObjectID?
-        if !isDirectory, let f = stagedFile { expected = try ContentHasher().hash(try FileSource(url: URL(fileURLWithPath: f))).fileID }
+        if !isDirectory, let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
         let e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
                              stagedFile: stagedFile, expectedFileID: expected)
         try await begin(e)
@@ -583,7 +662,7 @@ public actor SyncEngine {
             await diagnostics.log(.warning, "write", "\(r.path): edited an older version")
         }
         let baseID = baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? base
-        let expected = try ContentHasher().hash(try FileSource(url: URL(fileURLWithPath: stagedFile))).fileID
+        let expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: stagedFile))).fileID
         if expected == baseID, baseID == base { // nothing changed in content (e.g. touched): no upload
             return providerItem(r)
         }
@@ -627,9 +706,13 @@ public actor SyncEngine {
     /// Settles one open entry: finished if the server shows it happened, re-run if not, abandoned if the
     /// world moved on.
     func resume(_ e0: JournalEntry) async throws {
-        var e = e0
-        guard !executing.contains(e.opID) else { return }
-        switch try await executor.recover(e) {
+        guard !executing.contains(e0.opID) else { return }
+        // what the store says now, not what a list read earlier said: a new write may have superseded it
+        guard var e = try await store.journalEntry(e0.opID), [.pending, .sent].contains(e.state), !executing.contains(e.opID) else { return }
+        executing.insert(e.opID)
+        let rec: OperationExecutor.Recovery
+        do { rec = try await executor.recover(e); executing.remove(e.opID) } catch { executing.remove(e.opID); throw error }
+        switch rec {
         case .alreadyDone(let out):
             try await finish(&e, out)
             await diagnostics.log(.info, "recover", "\(e.kind.rawValue) \(e.path) had already happened")
@@ -638,7 +721,6 @@ public actor SyncEngine {
             await diagnostics.log(.info, "recover", "re-ran \(e.kind.rawValue) \(e.path)")
         case .abandon(let why):
             e.state = .cancelled; e.lastError = why; e.updated = Date()
-            try await store.journalUpdate(e)
             try await closed(e, removeStaged: false)
         }
     }
@@ -648,6 +730,7 @@ public actor SyncEngine {
     public func recoverJournal() async {
         guard let open = try? await store.journal(states: [.pending, .sent]) else { return }
         for e in open where !executing.contains(e.opID) {
+            if Task.isCancelled || shutDown { return }
             do { try await resume(e) } catch { await diagnostics.log(.error, "recover", "\(e.kind.rawValue) \(e.path): \(error)") }
         }
     }
@@ -666,6 +749,25 @@ public actor SyncEngine {
     }
 
     public func conflicts() async throws -> [ConflictRecord] { try await store.openConflicts() }
+}
+
+/// At most `limit` bodies at once; the rest wait their turn (first come, first served).
+public actor AsyncLimiter {
+    let limit: Int
+    private var used = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    public init(_ limit: Int) { self.limit = max(1, limit) }
+    func acquire() async {
+        if used < limit { used += 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        if waiters.isEmpty { used -= 1 } else { waiters.removeFirst().resume() }
+    }
+    public nonisolated func run<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        await acquire()
+        do { let v = try await body(); await release(); return v } catch { await release(); throw error }
+    }
 }
 
 /// Serializes writes into one file handle from parallel block fetches.

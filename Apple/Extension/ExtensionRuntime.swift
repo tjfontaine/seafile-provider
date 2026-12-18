@@ -47,14 +47,19 @@ actor ExtensionRuntime {
     private func bootstrap() async throws -> SyncEngine {
         guard let account = try AppGroup.accounts.account(accountID) else { throw SeafileError.unauthorized }
         self.account = account
-        guard let token = try KeychainCredentialStore().read(account.credentialKey) else { throw SeafileError.unauthorized }
+        let keychain = KeychainCredentialStore()
+        guard try keychain.read(account.credentialKey) != nil else { throw SeafileError.unauthorized }
         let foreground = URLSessionTransport()
         let transport = RoutingTransport(primary: foreground, bulk: BackgroundTransport.shared(accountID: accountID))
-        let client = account.makeClient(transport: transport, token: token)
+        // the token is re-read from the keychain on a 401 (a new sign-in in the app takes effect without a
+        // restart), and sync tokens are kept there across launches (review finding 28)
+        let client = account.makeClient(transport: transport, credentials: keychain)
         let store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path)
         let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName)
         await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
-        await engine.recoverJournal()
+        // interrupted writes finish in the background: the first request of a launch is not held behind
+        // them (review finding 27)
+        await engine.startRecovery()
         let inUse = (try? await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile)) ?? []
         staging.removeOrphans(keeping: Set(inUse))
         startBackground(engine, client)
@@ -108,7 +113,11 @@ actor ExtensionRuntime {
     func setPush(_ on: Bool) { pushConnected = on }
     func noteSynced() { lastSync = Date(); online = true }
     func noteError(_ e: any Error) {
-        if ProviderErrors.classify(e) == .serverUnreachable { online = false }
+        switch ProviderErrors.classify(e) {
+        case .serverUnreachable: online = false
+        case .notAuthenticated: writeSignedOut() // the keychain had no better token either (finding 28)
+        default: break
+        }
         log.error("\(Redact.error(e), privacy: .private)")
     }
 
@@ -137,9 +146,16 @@ actor ExtensionRuntime {
                                                               needsALook: [NeedsALookItem(id: "signin", kind: .signInNeeded, library: "", path: "/", date: Date())]))
     }
 
+    /// Nothing outlives the extension instance (review finding 37): background loops, the watcher, the
+    /// engine's recovery and syncs, and an engine still being built.
     func invalidate() async {
         for t in background { t.cancel() }
         background.removeAll()
         await watcher?.stop()
+        if let t = engineTask {
+            t.cancel()
+            if let engine = try? await t.value { await engine.shutdown() }
+        }
+        engineTask = nil
     }
 }

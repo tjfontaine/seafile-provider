@@ -203,7 +203,7 @@ struct EngineScratchTests {
             #expect(try await e.sync(env.repo) > 0)
             guard case .changes(let up, let del, let next, _) = try await e.changes(after: anchor) else { Issue.record("expired"); return }
             #expect(Set(up.map(\.filename)).isSuperset(of: ["Server", "a.txt"]))
-            #expect(del.isEmpty && next > anchor)
+            #expect(del.isEmpty && ChangeAnchor(data: next)!.generation > ChangeAnchor(data: anchor)!.generation)
             let a = try #require(up.first { $0.filename == "a.txt" })
 
             try await env.client.rename(env.repo, path: "/Server/a.txt", to: "b.txt", isDirectory: false)

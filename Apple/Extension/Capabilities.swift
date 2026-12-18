@@ -41,15 +41,17 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
         let ids = itemIdentifiers, px = ThumbnailPolicy.serverSize(for: Double(max(size.width, size.height)), scale: 1)
         return run {
             guard let engine = try? await rt.engine() else { done.value(nil); return }
-            await withTaskGroup(of: Void.self) { g in
+            // Fetched in parallel (the engine caps how many at once); the per-thumbnail handler is called
+            // from this one task only, never from several at a time (review finding 35).
+            await withTaskGroup(of: (NSFileProviderItemIdentifier, Data?).self) { g in
                 for fid in ids {
                     g.addTask {
                         let id = ItemID(fid)
-                        guard let item = await engine.item(id), ThumbnailPolicy.worthAsking(item) else { each.value(fid, nil, nil); return }
-                        do { each.value(fid, try await engine.thumbnail(id, size: px), nil) }
-                        catch { each.value(fid, nil, nil) } // no thumbnail is not an error worth surfacing
+                        guard let item = await engine.item(id), ThumbnailPolicy.worthAsking(item) else { return (fid, nil) }
+                        return (fid, try? await engine.thumbnail(id, size: px)) // no thumbnail is not an error worth surfacing
                     }
                 }
+                for await (fid, data) in g { each.value(fid, data, nil) }
             }
             done.value(nil)
         }

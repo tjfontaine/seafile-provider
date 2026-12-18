@@ -270,7 +270,7 @@ public struct OperationExecutor: Sendable {
     func modifyNarrowWindow(_ e: JournalEntry, base: ObjectID, target: String, _ ctx: Context) async throws -> WriteOutcome {
         let (dir, name) = Self.split(e.path)
         let src = try source(e)
-        let hashed = try ContentHasher().hash(src)
+        let hashed = try await ContentHasher().hashInBackground(src) // off every actor (finding 29)
         if let x = e.expectedFileID, hashed.fileID != x { throw ExecutorError.resultMismatch("staged copy changed: \(hashed.fileID), journal \(x)") }
         try await client.pushBlocks(e.repo, hashed: hashed, source: src)
         guard let now = try await client.fileID(e.repo, path: e.path) else { throw SeafileError.conflict(serverFileID: nil) }

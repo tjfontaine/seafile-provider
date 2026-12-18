@@ -19,6 +19,7 @@ public enum ProviderErrorKind: Sendable, Equatable {
     case insufficientQuota
     case encryptedLibrary          // shown in Needs a look; never synced
     case cannotSynchronize(String) // anything else: the system keeps the item pending and retries
+    case userCancelled             // the system (or the person) cancelled: no badge, no backoff (finding 30)
 }
 
 public enum ProviderErrors {
@@ -55,8 +56,9 @@ public enum ProviderErrors {
             case .directoryNotEmpty: return .directoryNotEmpty
             case .resultMismatch(let why): return .cannotSynchronize("server stored something else: \(why)")
             }
-        case is CancellationError: return .cannotSynchronize("cancelled")
+        case is CancellationError: return .userCancelled
         default:
+            if SeafileClient.isCancellation(error) { return .userCancelled }
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain { return .serverUnreachable }
             return .cannotSynchronize(Redact.error(error))
@@ -199,6 +201,8 @@ public enum WebLinks {
 
 /// Which files the server can make thumbnails for (Seafile: images; video and PDF need server extras).
 public enum ThumbnailPolicy {
+    /// Thumbnail requests in flight at once per domain (review findings 35, 44).
+    public static let maxInFlight = 6
     public static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif"]
     public static func worthAsking(_ item: ProviderItem, maxBytes: Int64 = 200 << 20) -> Bool {
         guard item.kind == .file, item.size > 0, item.size <= maxBytes else { return false }
