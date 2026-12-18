@@ -20,6 +20,9 @@ actor ExtensionRuntime {
     private var account: AccountConfig?
     /// Closed after a 401 the keychain could not fix; opened by a different token (finding 91).
     private var gate = AuthGate()
+    /// Set once the engine is built: only a server's 401 closes the gate, not a missing account or token
+    /// at start (the engine is then retried on the next request).
+    private var engineReady = false
 
     init(domainID: NSFileProviderDomainIdentifier, displayName: String) {
         self.domainID = domainID
@@ -99,6 +102,7 @@ actor ExtensionRuntime {
         let inUse = (try? await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile)) ?? []
         staging.removeOrphans(keeping: Set(inUse))
         startBackground(engine, client)
+        engineReady = true
         log.info("engine ready for domain \(self.accountID, privacy: .public)")
         return engine
     }
@@ -184,7 +188,7 @@ actor ExtensionRuntime {
         case .serverUnreachable: online = false
         case .notAuthenticated:
             // the keychain had no better token either (finding 28): signed out until it does (finding 91)
-            gate.failed(token: currentToken())
+            if engineReady { gate.failed(token: currentToken()) }
             writeSignedOut()
         default: break
         }

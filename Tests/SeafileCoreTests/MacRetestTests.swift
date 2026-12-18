@@ -475,3 +475,49 @@ extension MacRetestTests {
         #expect(Wording.count(1, "account") == "1 account" && Wording.count(3, "account") == "3 accounts")
     }
 }
+
+// MARK: 93 (Mac re-sign-in test on 3362777)
+
+extension MacRetestTests {
+    struct AddFailed: Error {}
+
+    /// Finding 93: a new account is kept only if its domain is added. A failed add puts the account list
+    /// back (no ghost account, renamed accounts restored) and undoes the sign-in; a name already in use,
+    /// by an account or by a registered domain, is never given to the new one; 516 reads plainly.
+    @Test func f93_failedDomainAddKeepsNoAccount() async throws {
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AccountStore(directory: dir)
+        let first = Self.account("https://files.example.org", "ann@example.org", name: "Seafile – files.example.org")
+        try store.save([first])
+        var second = Self.account("https://files.example.org", "bob@example.org")
+        let all = DomainNaming.named([first, second])
+        second = all[1]
+        let renames = DomainNaming.renamed([first, second]).filter { $0.id != second.id }
+        #expect(renames.map(\.id) == [first.id])
+        let undone = Mutex(false)
+        do {
+            try await NewAccount.commit(second, renames: renames, store: store,
+                                        addDomain: { _ in throw NSError(domain: NSCocoaErrorDomain, code: 516) },
+                                        undoSignIn: { undone.withLock { $0 = true } })
+            Issue.record("a failed add must throw")
+        } catch let f as OnboardingFailure {
+            #expect(f.step == .addDomain)
+            #expect(f.description.contains("a Finder location with this name already exists"))
+        }
+        #expect(try store.load() == [first]) // no ghost, the first account's name restored
+        #expect(undone.withLock { $0 })
+
+        try await NewAccount.commit(second, renames: renames, store: store, addDomain: { _ in }, undoSignIn: { Issue.record("no undo") })
+        #expect(try store.load().map(\.id) == [first.id, second.id])
+        #expect(Set(try store.load().map(\.displayName)).count == 2)
+
+        // a name in use is never given again: by an account (typed duplicate) or by a registered domain
+        let dup = Self.account("https://other.example.net", "carl@example.org", name: "Seafile")
+        let legacy = Self.account("https://files.example.org", "ann@example.org", name: "Seafile")
+        #expect(DomainNaming.named([legacy, dup], reserved: ["Seafile – other.example.net"]).last?.displayName
+                == "Seafile – other.example.net (2)")
+        let typed = Self.account("https://other.example.net", "carl@example.org", name: "Scratch")
+        #expect(DomainNaming.named([typed], reserved: ["scratch"]).first?.displayName == "Seafile – other.example.net")
+    }
+}

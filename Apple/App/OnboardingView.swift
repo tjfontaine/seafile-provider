@@ -28,6 +28,7 @@ struct OnboardingView: View {
             Section("Server") {
                 TextField("Address", text: $server, prompt: Text("seafile.example.org"))
                     .accessibilityIdentifier(A11yID.Onboarding.server)
+                    .disabled(again != nil) // signing in again is for this account only (finding 90)
                 TextField("Alternate address (optional)", text: $alternate, prompt: Text("e.g. a name that works over your VPN"))
                     .accessibilityIdentifier(A11yID.Onboarding.alternate)
                 Toggle("Allow plain http for the address (not recommended)", isOn: $allowHTTP)
@@ -54,6 +55,7 @@ struct OnboardingView: View {
                     }
                     TextField("Email or username", text: $username)
                         .accessibilityIdentifier(A11yID.Onboarding.username)
+                        .disabled(again != nil) // signing in again is for this account only (finding 90)
                     if s.method != .sso {
                         SecureField("Password", text: $password)
                             .accessibilityIdentifier(A11yID.Onboarding.password)
@@ -139,7 +141,7 @@ struct OnboardingView: View {
         defer { busy = false }
         do {
             let a = try account()
-            let saved = try await model.finishSignIn(a, password: sso ? nil : password)
+            let saved = try await model.finishSignIn(a, password: sso ? nil : password, again: again)
             password = ""
             added = saved // stay open: the domain starts off until it is turned on in System Settings (finding 73)
         } catch let f as OnboardingFailure {

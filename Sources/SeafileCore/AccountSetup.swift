@@ -37,10 +37,13 @@ public enum DomainNaming {
     /// an earlier account already has it; otherwise the automatic name, made unique against the earlier
     /// ones (a number is added if needed). Automatic names follow the whole list: a second account on a
     /// host turns both into user@host.
-    public static func named(_ accounts: [AccountConfig]) -> [AccountConfig] {
+    /// `reserved`: names in use outside the list, e.g. a registered domain with no account (finding 93: a
+    /// name already in use makes the domain add fail with "a file with the same name already exists").
+    public static func named(_ accounts: [AccountConfig], reserved: Set<String> = []) -> [AccountConfig] {
         var out: [AccountConfig] = []
+        let reserved = Set(reserved.map { $0.lowercased() })
         for var a in accounts {
-            let taken = Set(out.map { $0.displayName.lowercased() })
+            let taken = reserved.union(out.map { $0.displayName.lowercased() })
             let typed = a.displayName.trimmingCharacters(in: .whitespaces)
             if !isAutomatic(typed), !taken.contains(typed.lowercased()) { a.displayName = typed; out.append(a); continue }
             let base = automaticName(for: a, among: accounts)
@@ -53,8 +56,8 @@ public enum DomainNaming {
     }
 
     /// The accounts whose name `named` changes (to save, and to give their domain the new name).
-    public static func renamed(_ accounts: [AccountConfig]) -> [AccountConfig] {
-        zip(accounts, named(accounts)).compactMap { old, new in old.displayName == new.displayName ? nil : new }
+    public static func renamed(_ accounts: [AccountConfig], reserved: Set<String> = []) -> [AccountConfig] {
+        zip(accounts, named(accounts, reserved: reserved)).compactMap { old, new in old.displayName == new.displayName ? nil : new }
     }
 }
 
@@ -155,5 +158,42 @@ public enum Wording {
     /// "1 item needs a look", "3 items need a look".
     public static func needsALook(_ n: Int) -> String {
         "\(count(n, "item")) \(n == 1 ? "needs" : "need") a look"
+    }
+}
+
+/// Saving a new account and adding its domain as one step (finding 93). Before, the account was saved and
+/// then the domain added; a failed add left an account with no domain ("could not be added to Finder").
+/// Now a failed add puts the account list back as it was (the new account gone, renamed ones restored),
+/// runs `undoSignIn` (the app revokes the new token and removes it from the keychain), and throws.
+public enum NewAccount {
+    public static func commit(_ account: AccountConfig, renames: [AccountConfig], store: AccountStore,
+                              addDomain: @Sendable (AccountConfig) async throws -> Void,
+                              undoSignIn: @Sendable () async -> Void) async throws {
+        let before = try store.load()
+        do {
+            try store.upsert(account)
+            for r in renames { try store.upsert(r) }
+        } catch {
+            try? store.save(before)
+            await undoSignIn()
+            throw OnboardingFailure(.saveAccount, error)
+        }
+        do { try await addDomain(account) } catch {
+            try? store.save(before)
+            await undoSignIn()
+            throw OnboardingFailure(.addDomain, detail: Setup.addDomainDetail(error))
+        }
+    }
+}
+
+extension Setup {
+    /// Why a domain add failed, in plain words where we know the error (finding 93): NSCocoaErrorDomain
+    /// 516 (NSFileWriteFileExistsError) is a Finder location with the same name.
+    public static func addDomainDetail(_ error: any Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == 516 {
+            return "a Finder location with this name already exists; choose another name in \"Name in Finder\""
+        }
+        return Redact.error(error)
     }
 }

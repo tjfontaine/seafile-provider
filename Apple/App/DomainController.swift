@@ -131,6 +131,12 @@ enum DomainController {
         await signal(account)
     }
 
+    /// Display names of registered domains other than `ids` (finding 93): a new account must not take one.
+    static func registeredNames(excluding ids: Set<String>) async -> Set<String> {
+        guard let all = try? await NSFileProviderManager.domains() else { return [] }
+        return Set(all.filter { !ids.contains($0.identifier.rawValue) }.map(\.displayName))
+    }
+
     /// Gives a registered domain a new name (finding 89): `add` again with the same identifier. Apple does
     /// not say whether that renames a registered domain; it is never removed for a name (removing loses
     /// the person's "on" switch in System Settings and re-downloads). VERIFY-ON-MAC (handoff VERIFY 45).

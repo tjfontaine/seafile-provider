@@ -161,19 +161,32 @@ final class AppModel {
         NotificationCenter.default.post(name: .showOnboarding, object: nil)
     }
 
-    /// Signs in and saves the account. The same server and user is the account already stored
-    /// (AccountMatch, finding 90): its id, domain and token slot are re-used and the new token replaces
-    /// the old one. A new account gets a name no other account has (DomainNaming, finding 89). Returns the
-    /// account as saved.
+    /// Signs in and saves the account.
+    /// - `again`: "Sign in…" for a stored account (finding 90). It always re-authenticates that account id:
+    ///   the token goes to its slot and replaces the old one, the gate is opened, and its domain is
+    ///   signalled. The new-account path never runs for it.
+    /// - Otherwise the same server and user is still the stored account (AccountMatch). A new account
+    ///   gets a name no other account or registered domain has (DomainNaming, findings 89 and 93) and is
+    ///   kept only if its domain is added (NewAccount, finding 93).
+    /// Returns the account as saved.
     @discardableResult
-    func finishSignIn(_ typed: AccountConfig, password: String?) async throws -> AccountConfig {
-        let (resolved, isNew) = AccountMatch.resolve(typed, among: accounts)
-        var account = resolved
+    func finishSignIn(_ typed: AccountConfig, password: String?, again: AccountConfig? = nil) async throws -> AccountConfig {
+        var account: AccountConfig
+        var isNew: Bool
+        if let again {
+            account = again
+            account.alternateURL = typed.alternateURL
+            account.allowInsecureHTTPAlternate = typed.allowInsecureHTTPAlternate
+            isNew = false
+        } else {
+            (account, isNew) = AccountMatch.resolve(typed, among: accounts)
+        }
         var renames: [AccountConfig] = []
         if isNew {
             let all = accounts + [account]
-            account = DomainNaming.named(all).last ?? account
-            renames = DomainNaming.renamed(all).filter { $0.id != account.id }
+            let reserved = await DomainController.registeredNames(excluding: Set(all.map(\.id)))
+            account = DomainNaming.named(all, reserved: reserved).last ?? account
+            renames = DomainNaming.renamed(all, reserved: reserved).filter { $0.id != account.id }
         }
         let flow = SignInFlow(transport: URLSessionTransport(), credentials: credentials)
         let client: SeafileClient
@@ -186,21 +199,27 @@ final class AppModel {
                 client = try await flow.signInWithSSO(account) { url in await sso.open(url) }
             }
         } catch { throw OnboardingFailure(.signIn, error) }
-        clients[account.id] = client
         // each step says what failed (finding 76): before, every failure read "Sign-in failed"
         do { try AppGroup.prepareSeal() } catch { throw OnboardingFailure(.keychain, error) } // before the account and its domain (finding 67)
-        do { try AppGroup.accounts.upsert(account) } catch { throw OnboardingFailure(.saveAccount, error) }
-        // a second account on a host: the first one's automatic name becomes user@host too (finding 89)
-        for r in renames {
-            do { try AppGroup.accounts.upsert(r); await DomainController.rename(r) } catch { lastError = Redact.error(error) }
-        }
-        reload()
-        let (registered, _) = await DomainController.state(account)
-        if isNew || registered == false {
-            do { try await DomainController.add(account) } catch { throw OnboardingFailure(.addDomain, error) }
+        if isNew {
+            // saved and added as one step: a failed add keeps no account and no token (finding 93)
+            let saved = account
+            try await NewAccount.commit(account, renames: renames, store: AppGroup.accounts,
+                                        addDomain: { try await DomainController.add($0) },
+                                        undoSignIn: { try? await flow.signOut(saved) })
+            clients[account.id] = client
+            // a second account on a host: the first one's automatic name becomes user@host too (finding 89)
+            for r in renames { await DomainController.rename(r) }
+            reload()
         } else {
-            // signing in again: the domain stays; the extension opens its gate and the system retries what
-            // failed with notAuthenticated (finding 91)
+            clients[account.id] = client
+            do { try AppGroup.accounts.upsert(account) } catch { throw OnboardingFailure(.saveAccount, error) }
+            reload()
+            if await DomainController.state(account).registered == false {
+                do { try await DomainController.add(account) } catch { throw OnboardingFailure(.addDomain, detail: Setup.addDomainDetail(error)) }
+            }
+            // the domain stays; the extension opens its gate and the system retries what failed with
+            // notAuthenticated (finding 91)
             do { try AppGroup.inbox(account.id).post(.signedIn) } catch { lastError = Redact.error(error) }
             await DomainController.signedIn(account)
         }
