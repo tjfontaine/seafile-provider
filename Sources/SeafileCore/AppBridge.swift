@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Darwin)
@@ -15,6 +16,9 @@ public enum AppCommand: Codable, Sendable, Equatable {
     case retry(needsALookID: String)
     case setHiddenLibraries([String])
     case resetChangeLog     // after a restore: makes the system re-enumerate everything
+    /// The notification server pushed a change for this library to the app: sync it now, ahead of the
+    /// catch-up's rate limit (finding 72b).
+    case syncLibrary(String)
 }
 
 public struct CommandInbox: Sendable {
@@ -113,6 +117,8 @@ extension SyncEngine {
                     await setHiddenLibraries(Set(ids.compactMap(RepoID.init))); signal = true
                 case .resetChangeLog:
                     try await store.resetChangeLog(); signal = true // a new epoch: every anchor expires (31)
+                case .syncLibrary(let id):
+                    if let repo = RepoID(id), try await syncIfOpened(repo) > 0 { signal = true }
                 }
             } catch {
                 await diagnostics.log(.error, "command", "\(c): \(error)")
@@ -166,22 +172,41 @@ final class LockedFlag: @unchecked Sendable {
 /// valid during the call). Files stay until the journal entry is done; orphans are removed at start.
 public struct StagingArea: Sendable {
     public let directory: URL
-    public init(directory: URL) { self.directory = directory }
+    /// Files this process staged and has not yet let go of: never orphans, whatever the journal says yet
+    /// (finding 81: a createItem replayed at launch staged its copy before the start-up sweep ran).
+    let live: Live
+    final class Live: Sendable {
+        let paths = Mutex<Set<String>>([])
+    }
+    public init(directory: URL) { self.directory = directory; live = Live() }
 
     public func stage(_ source: URL) throws -> String {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let dest = directory.appendingPathComponent(UUID().uuidString.lowercased())
+        live.paths.withLock { _ = $0.insert(dest.path) }
         // A copy, not a hard link: the system may reuse its file. On APFS copyItem clones, so it costs nothing.
-        try FileManager.default.copyItem(at: source, to: dest)
+        do { try FileManager.default.copyItem(at: source, to: dest) } catch { release(dest.path); throw error }
         return dest.path
     }
 
-    /// Removes staged files no open journal entry refers to.
+    /// The staged copy, staged again from `source` if it has gone (finding 81): a create is never failed
+    /// for a missing staged body while the system's URL is still there to read.
+    public func ensure(_ staged: String, from source: URL) throws -> String {
+        if FileManager.default.fileExists(atPath: staged) { return staged }
+        release(staged)
+        return try stage(source)
+    }
+
+    /// The process is done with a staged file (the journal holds it, or it was removed).
+    public func release(_ path: String) { live.paths.withLock { _ = $0.remove(path) } }
+    public func isLive(_ path: String) -> Bool { live.paths.withLock { $0.contains(path) } }
+
+    /// Removes staged files no open journal entry refers to and this process is not holding.
     public func removeOrphans(keeping inUse: Set<String>) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         for n in names {
             let p = directory.appendingPathComponent(n).path
-            if !inUse.contains(p) { try? FileManager.default.removeItem(atPath: p) }
+            if !inUse.contains(p), !isLive(p) { try? FileManager.default.removeItem(atPath: p) }
         }
     }
 }

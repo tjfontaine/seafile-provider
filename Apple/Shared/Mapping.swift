@@ -157,8 +157,10 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
                                   metadataVersion: item.metadataVersion.isEmpty ? Data("0".utf8) : item.metadataVersion)
     }
     public var documentSize: NSNumber? { item.isDirectory ? nil : NSNumber(value: item.size) }
-    public var contentModificationDate: Date? { item.kind == .library ? nil : item.mtime }
-    public var creationDate: Date? { nil }
+    /// Every item has a date, libraries included: Finder shows a nil date as 31 Dec 1969 (finding 77b).
+    /// Seafile keeps no creation time, so the creation date is the modification date (never the epoch).
+    public var contentModificationDate: Date? { item.mtime }
+    public var creationDate: Date? { item.mtime }
     /// Kept on this Mac (Seafile has nowhere to store them), so what Finder sets reads back (finding 46).
     /// `favoriteRank` has no item property on macOS (Mac Catalyst only): that field stays "handled".
     public var lastUsedDate: Date? { item.lastUsedDate }

@@ -148,12 +148,13 @@ struct EngineScratchTests {
             let (_, got) = try await e.fetchPartial(file.id, range: want, alignment: 4096, to: u)
             #expect(got.lowerBound <= want.lowerBound && got.upperBound >= want.upperBound)
             let part = try Data(contentsOf: u)
-            #expect(part.count == big.count)
+            #expect(part.count == Int(got.upperBound)) // the file ends where the range ends (finding 83)
             #expect(part[Int(got.lowerBound)..<Int(got.upperBound)] == big[Int(got.lowerBound)..<Int(got.upperBound)])
         }
     }
 
-    /// Review finding 1: the partial file holds the bytes at their real offsets (sparse elsewhere), the
+    /// Review finding 1: the partial file holds the bytes at their real offsets (sparse before, and it ends
+    /// where the range ends, finding 83), the
     /// range is aligned to `alignment`, and the requested version is honoured (strict: refused if gone).
     @Test func partialFetchIsSparseAlignedAndVersioned() async throws {
         try await Self.withEngine("partial") { env in
@@ -167,7 +168,7 @@ struct EngineScratchTests {
             #expect(got.lowerBound <= want.lowerBound && got.upperBound >= want.upperBound)
             #expect(got.lowerBound % (1 << 20) == 0 && got.upperBound % (1 << 20) == 0)
             let part = try Data(contentsOf: u)
-            #expect(part.count == v1.count) // full size, sparse outside the range
+            #expect(part.count == Int(got.upperBound)) // ends where the range ends, sparse before it (finding 83)
             #expect(part[Int(got.lowerBound)..<Int(got.upperBound)] == v1[Int(got.lowerBound)..<Int(got.upperBound)])
 
             // tail range ends at end of file, not on the alignment

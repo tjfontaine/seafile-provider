@@ -69,7 +69,6 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let fetched = try await rt.track {
                     try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
                 }
-                Quarantine.mark(url, item: fetched)
                 done.value(url, FileProviderItem(fetched), nil)
             } catch {
                 done.value(nil, nil, ProviderErrorMapping.nsError(error))
@@ -99,22 +98,37 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
         let size = staged.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value } ?? 0
         let progress = Progress(totalUnitCount: max(size, 1))
+        // the system keeps the template's identifier when it replays this call after a crash (Apple:
+        // createItem): the engine finds the create it repeats by it (finding 81)
+        let template = itemTemplate.itemIdentifier.rawValue
         let t = Task {
             // Until the engine takes the staged copy, it is ours to remove (finding 49).
             var handedOff = false
-            defer { if !handedOff, let staged { try? FileManager.default.removeItem(atPath: staged) } }
+            var body = staged
+            defer {
+                if !handedOff, let body { try? FileManager.default.removeItem(atPath: body) }
+                if let body { rt.staging.release(body) }
+                if let staged, staged != body { rt.staging.release(staged) }
+            }
             do {
                 // stays on this Mac without an error badge (review finding 42); junk names likewise (engine)
                 if isLink { throw EngineError.excludedFromSync }
                 let engine = try await rt.engine()
-                // mayAlreadyExist (re-import after a domain reset) needs nothing special (finding 11): the
-                // engine returns the existing item for the same content or a folder, and keeps both when
-                // the content differs. Never matched by name alone.
-                _ = mayExist
+                // A re-import with no local content (Apple: mayAlreadyExist, url nil): matched by name, as
+                // there is nothing local to lose; no match means nil, and the system drops its empty copy.
+                // With content, the engine matches by content (finding 11) and by the replayed template.
+                if mayExist, url == nil, !isFolder {
+                    let match = try await engine.existing(in: parent, name: name, isDirectory: false)
+                    done.value(match.map { FileProviderItem($0) }, [], false, nil)
+                    return
+                }
+                // never fail a create for a missing staged body while the system's URL is there (finding 81)
+                if let s = body, let url { body = try rt.staging.ensure(s, from: url) }
                 handedOff = true
+                let file = body
                 let item = try await rt.track {
-                    try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: staged, mtime: mtime,
-                                            progress: { n in progress.completedUnitCount += n })
+                    try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: file, mtime: mtime,
+                                            template: template, progress: { n in progress.completedUnitCount += n })
                 }
                 if !local.isEmpty { try? await engine.setLocalMetadata(item.id, local) }
                 // Fields the server can't keep are reported as handled so the system stops retrying them.

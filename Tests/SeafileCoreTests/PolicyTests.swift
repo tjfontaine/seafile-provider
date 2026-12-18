@@ -226,7 +226,9 @@ final class Counter: @unchecked Sendable {
         let a = try s.stage(src), b = try s.stage(src)
         try Data("changed".utf8).write(to: src)
         #expect(try Data(contentsOf: URL(fileURLWithPath: a)) == Data("x".utf8))
-        s.removeOrphans(keeping: [a])
+        // the sweep at the next launch (a new process): what the journal keeps stays (files this process
+        // still holds are never orphans, finding 81: MacRetestTests)
+        StagingArea(directory: s.directory).removeOrphans(keeping: [a])
         #expect(FileManager.default.fileExists(atPath: a) && !FileManager.default.fileExists(atPath: b))
     }
 }

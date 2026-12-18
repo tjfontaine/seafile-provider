@@ -24,6 +24,21 @@ import Testing
         #expect(ContentPolicy.downloadEagerlyAndKeepDownloaded.fileProvider == .downloadEagerlyAndKeepDownloaded)
     }
 
+    /// Finding 77b: libraries and every other item carry a modification and a creation date (the item's
+    /// mtime); nil showed in Finder as 31 Dec 1969.
+    @Test func f77b_everyItemHasDates() {
+        let t = Date(timeIntervalSince1970: 1_797_548_640)
+        for kind in [ProviderItem.Kind.library, .folder, .file] {
+            let p = ProviderItem(id: kind == .library ? .library(RepoID("0f0e0d0c-0b0a-4908-8706-050403020100")!) : .mint(), parent: .root,
+                                 filename: "x", kind: kind, size: 0, mtime: t, contentVersion: Data(), metadataVersion: Data(),
+                                 readOnly: false, pinned: false, hasLocalChanges: false,
+                                 repo: RepoID("0f0e0d0c-0b0a-4908-8706-050403020100"), path: kind == .library ? "/" : "/x", fileID: nil)
+            let item = FileProviderItem(p)
+            #expect(item.contentModificationDate == t)
+            #expect(item.creationDate == t)
+        }
+    }
+
     #if !os(Linux)
     @Test func errorsMapToFileProviderCodes() {
         let e = ProviderErrorMapping.nsError(SeafileError.unauthorized)

@@ -465,8 +465,8 @@ public actor SyncEngine {
         return item
     }
 
-    /// For partial content fetching (Apple's contract): `url` gets a sparse file of the item's full size
-    /// with real bytes at their real offsets over the returned range, which covers `range`, starts on a
+    /// For partial content fetching (Apple's contract): `url` gets a file that ends where the returned
+    /// range ends (finding 83), with real bytes at their real offsets over that range, which covers `range`, starts on a
     /// multiple of `alignment` and ends on one or at end of file. `version` is the content version the
     /// system asked for: it is served if the server still has it (content is addressed by file id), else
     /// the current version, unless `strictVersion` (the system's strictVersioning option), which throws
@@ -495,18 +495,38 @@ public actor SyncEngine {
         do {
             let h = try FileHandle(forWritingTo: url)
             defer { try? h.close() }
-            try h.truncate(atOffset: UInt64(layout.size))
             // report what was written (whole blocks), aligned; never an empty range for a non-empty file (78)
-            let (idx, served) = layout.partialPlan(requested: range, alignment: alignment)
+            let (idx, served, variant) = Self.partialAnswer(layout, requested: range, alignment: alignment)
             guard !idx.isEmpty else { return (item, 0..<0) } // an empty file: nothing to fetch
             let writer = BlockFileWriter(handle: h)
             try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)) }
-            await diagnostics.log(.info, "fetch", "partial \(r.path): asked \(range) align \(alignment), served \(served) of \(layout.size)\(served == 0..<layout.size ? " (whole file)" : "")")
+            // The temp file ends where the served range ends (finding 83): a file longer than the range (we
+            // used to make it the full size, sparse) is refused by the system with EINVAL / cannotMaterialize
+            // ("extent length is not as expected", Apple developer forums thread 802063), whatever the
+            // documentation says about sparse space after the range.
+            try h.truncate(atOffset: UInt64(served.upperBound))
+            try h.synchronize()
+            await diagnostics.log(.info, "fetch", "partial \(r.path): asked \(range) align \(alignment), served \(served) of \(layout.size) (\(variant.rawValue))")
             return (item, served)
         } catch {
             try? FileManager.default.removeItem(at: url) // review finding 35
             throw error
         }
+    }
+
+    /// How a partial fetch was answered, logged so the Mac shows which one ran (finding 83).
+    public enum PartialVariant: String, Sendable { case wholeSmall = "whole file, small", wholeAsked = "whole file", range = "range" }
+    /// Files up to this size are answered whole: one answer, no partial bookkeeping (finding 83).
+    public static let partialWholeFileLimit: Int64 = 16 << 20
+
+    /// The blocks to fetch and the range to report for a partial request. The temp file is cut at the
+    /// end of the reported range.
+    public static func partialAnswer(_ layout: FileLayout, requested: Range<Int64>, alignment: Int) -> (blocks: Range<Int>, served: Range<Int64>, variant: PartialVariant) {
+        if layout.size <= partialWholeFileLimit {
+            return (layout.size == 0 ? 0..<0 : 0..<layout.ends.count, 0..<layout.size, .wholeSmall)
+        }
+        let (idx, served) = layout.partialPlan(requested: requested, alignment: alignment)
+        return (idx, served, served == 0..<layout.size ? .wholeAsked : .range)
     }
 
     /// At most `ThumbnailPolicy.maxInFlight` thumbnail requests at a time, however many Finder asks for
@@ -745,8 +765,13 @@ public actor SyncEngine {
     /// Creates a file or folder. `stagedFile` is our own copy of the content (moved into the staging area by
     /// the caller); it is deleted once the server has it. Returns the item; its name may differ if the server
     /// kept both, and its id may be that of an item already there (same content, or a folder merged into).
+    ///
+    /// Idempotent across a crash (finding 81): `template` is createItem's template identifier, which the
+    /// system keeps when it replays the call after a kill. A replay of a create the journal still holds (or
+    /// finished within `replayWindow`) gets that create's item back instead of a second upload or a
+    /// keep-both copy; so does the same content at the same name without a template.
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                       progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+                       template: String? = nil, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         // The staged copy is ours from the call: removed on every throw before the journal holds it
         // (findings 49, 70), the top-level and junk refusals included.
         var journaled = false
@@ -755,6 +780,9 @@ public actor SyncEngine {
         if NameRules.isJunk(name) { throw EngineError.excludedFromSync }
         if parent == .root {
             guard isDirectory else { throw EngineError.notAllowed("only folders (libraries) at the top level") }
+            // a library of that name is already there (a re-import, finding 82, or a replay): merge into it,
+            // as a folder create does, never a second library of the same name
+            if let lib = visibleLibraries.first(where: { nfc($0.name) == nfc(name) }), let i = item(.library(lib.id)) { return i }
             let repo = try await client.createLibrary(name: name)
             try await refreshLibraries()
             guard let i = item(.library(repo)) else { throw EngineError.noSuchItem(.library(repo)) }
@@ -765,8 +793,13 @@ public actor SyncEngine {
         let id = ItemID.mint()
         var expected: ObjectID?
         if !isDirectory, let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
-        let e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
+        if let prior = try await replayed(repo: repo, path: path, isDirectory: isDirectory, expected: expected, template: template) {
+            await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept")
+            return prior
+        }
+        var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
                              stagedFile: stagedFile, expectedFileID: expected)
+        e.templateID = template
         try await begin(e)
         journaled = true
         let out = try await run(e, mtime: mtime, progress: progress)
@@ -774,6 +807,56 @@ public actor SyncEngine {
         case .done, .keptBoth, .doneRescued: return try await createdItem(id, opID: e.opID)
         case .deleteRefused: throw EngineError.notAllowed("unexpected")
         }
+    }
+
+    /// How long a finished create still answers a replay of itself that carries no template (finding 81).
+    static let replayWindow: TimeInterval = 15 * 60
+
+    /// The item an earlier create of the same thing made, finishing that create first if the journal still
+    /// holds it (a recovery running it is waited for). nil: nothing to reuse, create as usual.
+    func replayed(repo: RepoID, path: String, isDirectory: Bool, expected: ObjectID?, template: String?) async throws -> ProviderItem? {
+        let kind: JournalEntry.Kind = isDirectory ? .createDirectory : .createFile
+        let usable: Set<JournalEntry.State> = [.pending, .sent, .done]
+        func same(_ c: JournalEntry) -> Bool {
+            c.kind == kind && c.repo == repo && nfc(c.path) == nfc(path) && (isDirectory || (expected != nil && c.expectedFileID == expected))
+        }
+        var candidates: [JournalEntry] = []
+        if let template { candidates += try await store.journal(templateID: template).filter { usable.contains($0.state) && same($0) } }
+        if !isDirectory, expected != nil {
+            let now = Date()
+            candidates += try await store.journal(states: [.pending, .sent, .done]).reversed()
+                .filter { same($0) && ($0.state != .done || now.timeIntervalSince($0.updated) < Self.replayWindow) }
+        }
+        var seen = Set<String>()
+        for c in candidates where seen.insert(c.opID).inserted {
+            // a recovery (or the original call) is running it now: wait for it rather than race it
+            while executing.contains(c.opID) {
+                try Task.checkCancellation()
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard var cur = try await store.journalEntry(c.opID) else { continue }
+            if cur.state == .pending || cur.state == .sent {
+                try? await resume(cur)
+                guard let again = try await store.journalEntry(c.opID) else { continue }
+                cur = again
+            }
+            guard cur.state == .done else { continue }
+            if let i = try? await createdItem(cur.itemID, opID: cur.opID) { return i }
+        }
+        return nil
+    }
+
+    /// The item already at `name` in `parent`, for a re-import that brings no content (Apple: createItem
+    /// with mayAlreadyExist and no URL): matched by name, as there is no local content to lose. nil: none,
+    /// and the system then drops its empty local copy.
+    public func existing(in parent: ItemID, name: String, isDirectory: Bool) throws -> ProviderItem? {
+        if parent == .root {
+            guard isDirectory, let lib = visibleLibraries.first(where: { nfc($0.name) == nfc(name) }) else { return nil }
+            return item(.library(lib.id))
+        }
+        let (repo, path) = try path(in: parent, name: name)
+        guard let id = map.id(repo: repo, path: path), let i = item(id), i.isDirectory == isDirectory else { return nil }
+        return i
     }
 
     /// New content for a file. `baseContentVersion` is the version the system edited (from the item it

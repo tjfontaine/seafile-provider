@@ -38,6 +38,7 @@ final class AppModel {
         Task { [weak self] in
             guard let self else { return }
             await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
+            await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()) // older domains (finding 82)
             self.imports.resumeUnfinished { self.client(for: $0) }
             do { try LoginItem.apply() } catch { self.lastError = "\(error)" } // on by default (finding 72)
             await self.checkSetup()

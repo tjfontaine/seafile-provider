@@ -49,6 +49,12 @@ final class AppWatcher {
                 if case .libraries(let c) = reason {
                     log.info("server changed: +\(c.added.count, privacy: .public) -\(c.removed.count, privacy: .public) ~\(c.moved.count, privacy: .public)")
                 }
+                // a push names the library: the extension syncs it as soon as it drains its inbox, ahead
+                // of the catch-up's rate limit (finding 72b)
+                if case .pushed(let repo) = reason {
+                    log.info("server pushed a change")
+                    try? AppGroup.inbox(account.id).post(.syncLibrary(repo.value))
+                }
                 await DomainController.signal(account)
             }
             watches[a.id] = w

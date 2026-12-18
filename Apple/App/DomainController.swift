@@ -1,10 +1,14 @@
 /// File Provider domains: one per account. Adding the domain makes Finder show "Seafile – <name>" under
 /// Locations; removing it removes the local replica (files not yet uploaded are kept by the system).
 enum DomainController {
+    static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "domain")
+
     static func add(_ account: AccountConfig) async throws {
         let d = account.domain
         configure(d)
         try await NSFileProviderManager.add(d)
+        // made with the current properties: nothing to upgrade at the next launch (finding 82)
+        UserDefaults.standard.set(DomainFormat.current, forKey: DomainFormat.key(account.id))
     }
 
     /// `NSFileProviderDomain.supportsStringSearchRequest` (macOS 26): lets Finder and
@@ -38,6 +42,47 @@ enum DomainController {
         for a in accounts ?? [] where plan.add.contains(a.id) { try? await add(a) }
         for d in have where plan.remove.contains(d.identifier.rawValue) {
             _ = try? await NSFileProviderManager.remove(d, mode: .preserveDirtyUserData)
+        }
+    }
+
+    /// Brings domains made by an older build up to date, once per format (finding 82; DomainFormat in
+    /// Core decides). The gentlest step first: `add` again with the current properties (the domain stays
+    /// on and keeps its files), then `reimportItems(below: .rootContainer)`, which re-matches every item
+    /// (createItem with mayAlreadyExist: same content or a name with no local content is the existing
+    /// item) and so clears what an older build left half-fetched (finding 78's photo.png). Apple does not
+    /// say whether `add` changes the properties of a domain that exists; if the registered domain still
+    /// reports trash syncing at the next launch, it is removed (edits not yet uploaded kept) and added
+    /// again, once, and the person is asked to turn it back on (Setup notices, finding 73).
+    /// VERIFY-ON-MAC (handoff VERIFY 38).
+    static func upgrade(_ accounts: [AccountConfig]?) async {
+        guard let accounts, let have = try? await NSFileProviderManager.domains() else { return }
+        let defaults = UserDefaults.standard
+        for a in accounts {
+            let key = DomainFormat.key(a.id), resetKey = DomainFormat.escalatedKey(a.id)
+            let registered = have.first { $0.identifier.rawValue == a.id }
+            let stored = defaults.object(forKey: key) as? Int
+            let steps = DomainFormat.plan(registered: registered != nil, stored: stored, escalated: defaults.bool(forKey: resetKey),
+                                          registeredSyncsTrash: registered?.supportsSyncingTrash)
+            var ok = true
+            for step in steps {
+                do {
+                    switch step {
+                    case .reAdd: try await add(a)
+                    case .reimport: try await reimport(a)
+                    case .removeAndAdd:
+                        _ = try await remove(a)
+                        try await add(a)
+                        defaults.set(true, forKey: resetKey)
+                    }
+                    log.info("domain upgrade: \(step.rawValue, privacy: .public) done")
+                } catch {
+                    ok = false
+                    log.error("domain upgrade: \(step.rawValue, privacy: .public) failed: \(Redact.code(error), privacy: .public)")
+                    break
+                }
+            }
+            // tried again at the next launch if a step failed (add records the current format itself)
+            defaults.set(ok ? DomainFormat.current : (stored ?? 1), forKey: key)
         }
     }
 

@@ -4,7 +4,9 @@
 // MARK: partial contents (large media opened by apps that read ranges)
 
 /// Apple's contract (fetchPartialContents discussion): the temp file holds the retrieved range at the
-/// same offset as in the original, the rest may be sparse; the range starts and ends on multiples of
+/// same offset as in the original; space before it may be sparse, and the file ENDS where the range ends
+/// (finding 83: a full-size sparse file is refused with EINVAL / cannotMaterialize, Apple developer
+/// forums thread 802063, against the documentation's "after" may be sparse); the range starts and ends on multiples of
 /// `alignment` (or ends at end of file); with `.strictVersioning` a version we cannot serve is
 /// `versionNoLongerAvailable`. The engine does all of that (EngineScratchTests.partialFetchIsSparseAlignedAndVersioned).
 extension FileProviderExtension: NSFileProviderPartialContentFetching {
@@ -22,9 +24,11 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
                 let url = dir.appendingPathComponent(UUID().uuidString)
                 let (item, got) = try await rt.track { try await engine.fetchPartial(id, range: want, alignment: alignment, version: version, strictVersion: strict, to: url) }
                 let range = NSRange(location: Int(got.lowerBound), length: Int(got.upperBound - got.lowerBound))
-                // numbers only (no names): what was asked, what was served, and whether it is the whole file (78)
-                rt.log.info("partial fetch: asked \(want.lowerBound, privacy: .public)..<\(want.upperBound, privacy: .public) align \(alignment, privacy: .public), served \(got.lowerBound, privacy: .public)..<\(got.upperBound, privacy: .public) of \(item.size, privacy: .public)\(got == 0..<item.size ? " (whole file)" : "", privacy: .public)")
-                Quarantine.mark(url, item: item)
+                let variant: SyncEngine.PartialVariant = item.size <= SyncEngine.partialWholeFileLimit ? .wholeSmall : (got == 0..<item.size ? .wholeAsked : .range)
+                let length = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1
+                // numbers only (no names): what was asked, what was served, which answer and the temp file's
+                // length, which must end where the range ends (findings 78, 83)
+                rt.log.info("partial fetch: asked \(want.lowerBound, privacy: .public)..<\(want.upperBound, privacy: .public) align \(alignment, privacy: .public), served \(got.lowerBound, privacy: .public)..<\(got.upperBound, privacy: .public) of \(item.size, privacy: .public) (\(variant.rawValue, privacy: .public)), temp file \(length, privacy: .public) bytes")
                 done.value(url, FileProviderItem(item), range, [], nil)
             } catch {
                 rt.log.error("partial fetch failed: \(Redact.code(error), privacy: .public) \(Redact.error(error), privacy: .private)")

@@ -117,6 +117,8 @@ public actor ChangeWatcher {
     public private(set) var mode: Mode = .polling
     private var continuation: AsyncStream<Event>.Continuation?
     private var tasks: [Task<Void, Never>] = []
+    /// The wait before the next push attempt: ended early when the library list changes (finding 72b).
+    private var retryNap: Task<Void, Never>?
     /// False: push only. The app's ServerWatch polls the library list itself (review finding 72).
     let polls: Bool
 
@@ -133,6 +135,9 @@ public actor ChangeWatcher {
         let changed = Set(r) != Set(repos)
         repos = r
         if changed, let socket { resubscribe = true; socket.close() }
+        // not connected (no libraries yet, or a failed attempt): try now with the new list rather than
+        // after `pushRetry` (finding 72b: the app started with none and waited five minutes)
+        else if changed, socket == nil, !r.isEmpty { retryNap?.cancel() }
     }
 
     /// Starts watching; the stream ends when `stop()` is called.
@@ -147,6 +152,7 @@ public actor ChangeWatcher {
     public func stop() {
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
+        retryNap?.cancel(); retryNap = nil
         socket?.close()
         socket = nil
         continuation?.finish()
@@ -185,7 +191,11 @@ public actor ChangeWatcher {
                 if resubscribe && !Task.isCancelled { resubscribe = false; continue } // reconnect now with the new list
                 setMode(.polling)
             }
-            try? await Task.sleep(for: pushRetry)
+            let d = pushRetry
+            let nap = Task { _ = try? await Task.sleep(for: d) }
+            retryNap = nap
+            await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+            retryNap = nil
         }
     }
 

@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 4
+    public static let schemaVersion: Int64 = 5
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -57,6 +57,10 @@ public actor StateStore {
         // v4: libraries.mtime, the library's last change (review finding 77)
         if !(try db.query("PRAGMA table_info(libraries)").compactMap { $0[1].text }.contains("mtime")) {
             try db.exec("ALTER TABLE libraries ADD COLUMN mtime INTEGER")
+        }
+        // v5: journal.template_id, createItem's template identifier (review finding 81)
+        if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("template_id")) {
+            try db.exec("ALTER TABLE journal ADD COLUMN template_id TEXT")
         }
         try db.query("INSERT OR REPLACE INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
     }
@@ -128,7 +132,7 @@ public actor StateStore {
         // Deletes first, so a path freed by a delete can be taken by an upsert in the same save. OR REPLACE
         // also settles UNIQUE(repo, path_key) when items swap paths (every touched row is rewritten).
         try db.transaction {
-            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
+            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
             try saveFault?()
             for d in Set(dels + extra) {
                 try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
@@ -238,14 +242,18 @@ public actor StateStore {
     // MARK: journal
 
     public func journalInsert(_ op: JournalEntry) throws {
-        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
     }
     public func journalUpdate(_ op: JournalEntry) throws {
-        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
     }
     public func journal(states: [JournalEntry.State]) throws -> [JournalEntry] {
         let q = "SELECT * FROM journal WHERE state IN (\(states.map { _ in "?" }.joined(separator: ","))) ORDER BY created"
         return try db.query(q, states.map { .text($0.rawValue) }).compactMap(JournalEntry.init(row:))
+    }
+    /// The creates made from one createItem template, newest first (finding 81).
+    public func journal(templateID: String) throws -> [JournalEntry] {
+        try db.query("SELECT * FROM journal WHERE template_id=? ORDER BY created DESC", [.text(templateID)]).compactMap(JournalEntry.init(row:))
     }
     public func journalEntry(_ id: String) throws -> JournalEntry? {
         try db.query("SELECT * FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))
