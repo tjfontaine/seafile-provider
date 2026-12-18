@@ -110,3 +110,4 @@ swiftui/viewmodifier
 swiftui/view/modifier(_:)
 swiftui/menu
 swiftui/primitivebuttonstyle/bordered
+swiftui/view/onexitcommand(perform:)

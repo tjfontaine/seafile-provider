@@ -9,6 +9,7 @@ struct NeedsALookView: View {
             if model.needsALookCount == 0 {
                 ContentUnavailableView("Nothing Needs a Look", systemImage: "checkmark.circle",
                                        description: Text("Conflicts and files that couldn't sync appear here."))
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(A11yID.NeedsALook.empty)
             } else {
                 List {

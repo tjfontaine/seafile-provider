@@ -260,7 +260,14 @@ final class AppModel {
             let saved = account
             try await NewAccount.commit(account, store: AppGroup.accounts,
                                         addDomain: { try await DomainController.add($0) },
-                                        undoSignIn: { try? await flow.signOut(saved) })
+                                        undoSignIn: { try? await flow.signOut(saved) },
+                                        folder: { a in
+                                            // the folder the system really made (Mac re-test 93b); logged so the Mac can check it
+                                            let name = await DomainController.rootURL(a)?.lastPathComponent
+                                            Self.log.notice("new domain folder: \(name ?? "unknown", privacy: .public)")
+                                            return name
+                                        },
+                                        removeDomain: { a in _ = try? await DomainController.remove(a) })
             clients[account.id] = client
             reload()
             applyLoginItem() // the checkbox is on screen now, under "Finish setting up" (finding 110)

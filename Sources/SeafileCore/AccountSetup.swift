@@ -27,6 +27,18 @@ public enum DomainNaming {
         return (scheme == "https" && p == 443) || (scheme == "http" && p == 80) ? h : "\(h):\(p)"
     }
 
+    /// The folder Finder should make for `displayName`.
+    public static func expectedFolder(_ displayName: String) -> String { folderPrefix + displayName }
+
+    /// True when the system made `folder` for `displayName` under a different name because a folder of
+    /// that name was already in ~/Library/CloudStorage (Mac re-test 93b: an empty "Seafile-Collide" was
+    /// there, the app is sandboxed and can't list CloudStorage, so the check runs on the folder the system
+    /// actually made). Unknown (nil) is not a collision.
+    public static func folderCollided(_ folder: String?, displayName: String) -> Bool {
+        guard let folder else { return false }
+        return folder.precomposedStringWithCanonicalMapping != expectedFolder(displayName).precomposedStringWithCanonicalMapping
+    }
+
     /// Display names taken by CloudStorage folders (their names, as listed in ~/Library/CloudStorage).
     public static func namesFromFolders(_ folders: [String]) -> Set<String> {
         Set(folders.filter { $0.hasPrefix(folderPrefix) }.map { String($0.dropFirst(folderPrefix.count)) })
@@ -187,7 +199,9 @@ public enum Wording {
 public enum NewAccount {
     public static func commit(_ account: AccountConfig, store: AccountStore,
                               addDomain: @Sendable (AccountConfig) async throws -> Void,
-                              undoSignIn: @Sendable () async -> Void) async throws {
+                              undoSignIn: @Sendable () async -> Void,
+                              folder: @Sendable (AccountConfig) async -> String? = { _ in nil },
+                              removeDomain: @Sendable (AccountConfig) async -> Void = { _ in }) async throws {
         let before = try store.load()
         do {
             try store.upsert(account)
@@ -201,17 +215,25 @@ public enum NewAccount {
             await undoSignIn()
             throw OnboardingFailure(.addDomain, detail: Setup.addDomainDetail(error))
         }
+        // Mac re-test 93b: with an empty "Seafile-<name>" folder already there and no account of that
+        // name, the add succeeds and Finder's folder gets another name; that is a collision too
+        if DomainNaming.folderCollided(await folder(account), displayName: account.displayName) {
+            await removeDomain(account)
+            try? store.save(before)
+            await undoSignIn()
+            throw OnboardingFailure(.addDomain, detail: Setup.folderTakenDetail)
+        }
     }
 }
 
 extension Setup {
     /// Why a domain add failed, in plain words where we know the error (finding 93): NSCocoaErrorDomain
     /// 516 (NSFileWriteFileExistsError) is a Finder location with the same name.
+    public static let folderTakenDetail = "a Finder location with this name already exists; choose another name in \"Name in Finder\""
+
     public static func addDomainDetail(_ error: any Error) -> String {
         let ns = error as NSError
-        if ns.domain == NSCocoaErrorDomain && ns.code == 516 {
-            return "a Finder location with this name already exists; choose another name in \"Name in Finder\""
-        }
+        if ns.domain == NSCocoaErrorDomain && ns.code == 516 { return folderTakenDetail }
         return Redact.error(error)
     }
 }

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ProviderShared
 
@@ -69,5 +70,60 @@ import Testing
         // a child is always under its parent's identifier
         #expect(A11yID.Menu.accountStatus(Self.account).hasPrefix(A11yID.Menu.account(Self.account) + "."))
         #expect(A11yID.Menu.accountNoticeButton(Self.account, step: "signIn").hasPrefix(A11yID.Menu.accountNotice(Self.account, step: "signIn")))
+    }
+
+    /// Mac re-test of ba30fae: an identifier on a container (a DisclosureGroup, Form, stack…) is reported by
+    /// every child that has none of its own, and even overrides the children's own, unless the container is
+    /// made an element that contains them. So every identifier set on a multi-line container view must
+    /// follow `.accessibilityElement(children: .contain)` in the same modifier chain.
+    /// Reads the app's and the action sheet's sources (they are next to this file in the repository).
+    @Test func containerIdentifiersDoNotLeakToChildren() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let containers = ["Form", "List", "DisclosureGroup", "ContentUnavailableView", "VStack", "HStack", "ScrollView",
+                          "Section", "TabView", "Group", "GeneralSettings", "AccountsSettings"]
+        var offenders: [String] = []
+        for dir in ["App", "FileProviderUI"] {
+            let folder = apple.appendingPathComponent(dir)
+            for f in try FileManager.default.contentsOfDirectory(atPath: folder.path) where f.hasSuffix(".swift") {
+                let lines = try String(contentsOf: folder.appendingPathComponent(f), encoding: .utf8).components(separatedBy: "\n")
+                for (n, line) in lines.enumerated() where line.trimmingCharacters(in: .whitespaces).hasPrefix(".accessibilityIdentifier(") {
+                    // the modifier chain above it, then the view it modifies (walking back over a multi-line body)
+                    var k = n - 1
+                    var chain: [String] = []
+                    while k >= 0, lines[k].trimmingCharacters(in: .whitespaces).hasPrefix(".") { chain.append(lines[k]); k -= 1 }
+                    guard k >= 0 else { continue }
+                    var depth = 0, start = k
+                    repeat {
+                        let l = lines[start]
+                        depth += l.filter { $0 == "}" || $0 == ")" }.count - l.filter { $0 == "{" || $0 == "(" }.count
+                        if depth > 0 { start -= 1 }
+                    } while depth > 0 && start >= 0
+                    guard start >= 0 else { continue }
+                    let root = lines[start].trimmingCharacters(in: .whitespaces)
+                    let isContainer = containers.contains { root.hasPrefix($0 + "(") || root.hasPrefix($0 + " {") || root.hasPrefix($0 + "{") || root.hasPrefix($0 + "<") }
+                    // a one-line view with its own id, e.g. `GeneralSettings(model: model).accessibilityIdentifier(…)`
+                    if isContainer && !chain.contains(where: { $0.contains(".accessibilityElement(children:") }) {
+                        offenders.append("\(dir)/\(f):\(n + 1)")
+                    }
+                }
+                for (n, line) in lines.enumerated() where containers.contains(where: { line.contains($0 + "(model: model).accessibilityIdentifier(") }) {
+                    offenders.append("\(dir)/\(f):\(n + 1)")
+                }
+            }
+        }
+        #expect(offenders.isEmpty, "container identifiers without .accessibilityElement(children: .contain): \(offenders)")
+    }
+
+    /// Mac re-test of ba30fae: Options couldn't be opened with AXPress (a DisclosureGroup with a text
+    /// label), and Escape didn't close Set Up Seafile. Options is now driven by a binding and a Button
+    /// label; the onboarding window handles the exit command and stops its work on cancel.
+    @Test func onboardingOptionsAndEscape() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let src = try String(contentsOf: apple.appendingPathComponent("App/OnboardingView.swift"), encoding: .utf8)
+        #expect(src.contains("DisclosureGroup(isExpanded: $showOptions)"))
+        #expect(src.contains("Button(\"Options\")"))
+        #expect(src.contains(".onExitCommand"))
+        #expect(src.contains("work?.cancel()"))
+        #expect(!src.contains("Task { await check() }") && !src.contains("Task { await signIn("))
     }
 }

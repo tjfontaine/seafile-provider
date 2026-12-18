@@ -81,6 +81,7 @@ public struct Menu<Content: View>: View {
 }
 public struct DisclosureGroup<Content: View>: View {
     public init<S: StringProtocol>(_ title: S, isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content) {}
+    public init<L: View>(isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> L) {}
     public var body: Never { return stub() }
 }
 
@@ -249,6 +250,7 @@ extension View {
     public func buttonStyle<S: PrimitiveButtonStyle>(_ style: S) -> StubView { StubView() }
     public func controlSize(_ size: ControlSize) -> StubView { StubView() }
     public func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> StubView { StubView() }
+    public func onExitCommand(perform action: (() -> Void)?) -> StubView { StubView() }
     public func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> StubView { StubView() }
     public func focused(_ condition: FocusState<Bool>.Binding) -> StubView { StubView() }
     public func confirmationDialog<S: StringProtocol, A: View, M: View>(_ title: S, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic,

@@ -6,10 +6,14 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") {
-                GeneralSettings(model: model).accessibilityIdentifier(A11yID.Settings.general)
+                GeneralSettings(model: model)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(A11yID.Settings.general)
             }
             Tab("Accounts", systemImage: "person.crop.circle") {
-                AccountsSettings(model: model).accessibilityIdentifier(A11yID.Settings.accounts)
+                AccountsSettings(model: model)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(A11yID.Settings.accounts)
             }
         }
         .frame(minWidth: 620, idealWidth: 680, minHeight: 420)
@@ -68,6 +72,7 @@ struct AccountsSettings: View {
                         .tag(a.id)
                     }
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(A11yID.Settings.accountList)
                 HStack(spacing: 0) {
                     Button { model.showSignIn(nil) } label: { Image(systemName: "plus") }
@@ -92,6 +97,7 @@ struct AccountsSettings: View {
             } else {
                 ContentUnavailableView(model.accounts.isEmpty ? "No Accounts" : "No Account Selected", systemImage: "person.crop.circle",
                                        description: Text(model.accounts.isEmpty ? "Choose + to add a Seafile account." : "Choose an account on the left."))
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(A11yID.Settings.noAccounts)
             }
         }
@@ -207,6 +213,7 @@ struct AccountDetail: View {
             }
         }
         .formStyle(.grouped)
+        .accessibilityElement(children: .contain) // the id stays on the form, not its fields (Mac re-test of ba30fae)
         .accessibilityIdentifier(A11yID.Settings.account(account.id))
         .task(id: account.id) {
             alternate = account.alternateURL?.absoluteString ?? ""

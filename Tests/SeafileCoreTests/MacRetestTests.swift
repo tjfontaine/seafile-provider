@@ -539,6 +539,46 @@ extension MacRetestTests {
     }
 }
 
+// MARK: 93b (Mac re-test of ba30fae)
+
+extension MacRetestTests {
+    /// Mac re-test 93b: an empty ~/Library/CloudStorage/Seafile-Collide and no account named Collide; a
+    /// new "Collide" was accepted and its folder got another name. The sandboxed app can't list
+    /// CloudStorage, so the commit checks the folder the system made: a different name rolls everything
+    /// back (domain removed, account list restored, sign-in undone) and is refused plainly.
+    @Test func f93b_folderMadeUnderAnotherNameIsRefused() async throws {
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AccountStore(directory: dir)
+        let first = Self.account("https://files.example.org", "ann@example.org", name: "Seafile – files.example.org")
+        try store.save([first])
+        var second = Self.account("https://files.example.org", "bob@example.org")
+        second.displayName = "Collide"
+        let undone = Mutex(false), removed = Mutex<[String]>([])
+        do {
+            try await NewAccount.commit(second, store: store, addDomain: { _ in },
+                                        undoSignIn: { undone.withLock { $0 = true } },
+                                        folder: { _ in "Seafile-Collide 2" },
+                                        removeDomain: { a in removed.withLock { $0.append(a.id) } })
+            Issue.record("a folder made under another name must be refused")
+        } catch let f as OnboardingFailure {
+            #expect(f.step == .addDomain)
+            #expect(f.description.contains("a Finder location with this name already exists"))
+        }
+        #expect(try store.load() == [first])
+        #expect(undone.withLock { $0 })
+        #expect(removed.withLock { $0 } == [second.id])
+
+        // the expected folder (or one the system can't report) is not a collision
+        try await NewAccount.commit(second, store: store, addDomain: { _ in }, undoSignIn: { Issue.record("no undo") },
+                                    folder: { _ in "Seafile-Collide" }, removeDomain: { _ in Issue.record("no remove") })
+        #expect(try store.load().map(\.id) == [first.id, second.id])
+        #expect(!DomainNaming.folderCollided(nil, displayName: "Collide"))
+        #expect(DomainNaming.folderCollided("Seafile-Collide 2", displayName: "Collide"))
+        #expect(!DomainNaming.folderCollided("Seafile-Caf\u{65}\u{301}", displayName: "Caf\u{e9}"))
+    }
+}
+
 // MARK: 94-96 (Mac VERIFY 39-43 on 3362777)
 
 extension MacRetestTests {

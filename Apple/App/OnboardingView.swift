@@ -26,6 +26,8 @@ struct OnboardingView: View {
     /// Add Account found a signed-out account for this server and user (finding 99).
     @State private var offerSignInAgain: String?
     @FocusState private var passwordFocused: Bool
+    /// The server check or sign-in in progress; Cancel and Escape stop it (Mac re-test 113b).
+    @State private var work: Task<Void, Never>?
 
     /// Where the message goes: under the server address, or under the sign-in fields.
     struct Problem: Equatable {
@@ -42,14 +44,14 @@ struct OnboardingView: View {
             }
             Section {
                 TextField("Server address", text: $server, prompt: Text("files.example.org"))
-                    .onSubmit { if summary == nil { Task { await check() } } }
+                    .onSubmit { if summary == nil { run { await check() } } }
                     .accessibilityIdentifier(A11yID.Onboarding.server)
                     .disabled(again != nil || summary != nil) // signing in again is for this account only (finding 90)
                 if summary == nil {
                     HStack {
                         Spacer()
                         if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
-                        Button("Continue") { Task { await check() } }
+                        Button("Continue") { run { await check() } }
                             .keyboardShortcut(.defaultAction)
                             .disabled(server.isEmpty || busy)
                             .accessibilityIdentifier(A11yID.Onboarding.checkServer)
@@ -62,7 +64,9 @@ struct OnboardingView: View {
                 }
             }
             if again == nil && added == nil {
-                DisclosureGroup("Options", isExpanded: $showOptions) {
+                // the label is a button, so VoiceOver, AXPress and the keyboard can open it, and only it
+                // carries the id: an id on the group is reported by every field inside (Mac re-test of ba30fae)
+                DisclosureGroup(isExpanded: $showOptions) {
                     TextField("Name in Finder", text: $name, prompt: Text("Seafile – \(serverHost)"))
                         .accessibilityIdentifier(A11yID.Onboarding.name)
                     VStack(alignment: .leading, spacing: 2) {
@@ -80,8 +84,12 @@ struct OnboardingView: View {
                             .toggleStyle(.checkbox)
                             .accessibilityIdentifier(A11yID.Onboarding.allowHTTPAlternate)
                     }
+                } label: {
+                    Button("Options") { showOptions.toggle() }
+                        .buttonStyle(.borderless)
+                        .accessibilityValue(showOptions ? "expanded" : "collapsed")
+                        .accessibilityIdentifier(A11yID.Onboarding.options)
                 }
-                .accessibilityIdentifier(A11yID.Onboarding.options)
             }
             if let s = summary, added == nil {
                 Section("Sign In") {
@@ -91,7 +99,7 @@ struct OnboardingView: View {
                     if s.method != .sso {
                         SecureField("Password", text: $password)
                             .focused($passwordFocused)
-                            .onSubmit { if canSignIn { Task { await signIn(sso: false) } } }
+                            .onSubmit { if canSignIn { run { await signIn(sso: false) } } }
                             .accessibilityIdentifier(A11yID.Onboarding.password)
                     }
                     problemRow(.signIn)
@@ -101,13 +109,13 @@ struct OnboardingView: View {
                     }
                     HStack {
                         if s.method != .password {
-                            Button("Sign In with Single Sign-On…") { Task { await signIn(sso: true) } }.disabled(busy)
+                            Button("Sign In with Single Sign-On…") { run { await signIn(sso: true) } }.disabled(busy)
                                 .accessibilityIdentifier(A11yID.Onboarding.signInSSO)
                         }
                         Spacer()
                         if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
                         if s.method != .sso {
-                            Button("Sign In") { Task { await signIn(sso: false) } }
+                            Button("Sign In") { run { await signIn(sso: false) } }
                                 .keyboardShortcut(.defaultAction)
                                 .disabled(!canSignIn)
                                 .accessibilityIdentifier(A11yID.Onboarding.signIn)
@@ -159,6 +167,9 @@ struct OnboardingView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 440, idealWidth: 480) // grows with larger text (finding 136)
+        // Escape cancels even while a text field has focus (Mac re-test 113b: the Cancel button's
+        // shortcut alone didn't close the window)
+        .onExitCommand { if added == nil { cancel() } else { finish() } }
         .onAppear { prefill(model.signInAccount) }
         .onChange(of: model.signInRequest) { _, _ in prefill(model.signInAccount) }
         // plain http only after the secure address failed, as a warning (finding 112)
@@ -202,7 +213,17 @@ struct OnboardingView: View {
         deviceName = a.deviceName
     }
 
+    /// Runs one step at a time, so Cancel can stop it.
+    func run(_ step: @escaping @MainActor () async -> Void) {
+        work?.cancel()
+        work = Task { await step() }
+    }
+
+    /// Cancel or Escape: stops a check or sign-in in progress (its requests are cancelled, and a sign-in
+    /// that hadn't saved the account saves nothing: NewAccount rolls back on any error), clears the form and
+    /// closes the window.
     func cancel() {
+        work?.cancel(); work = nil
         model.signInAccount = nil
         prefill(nil)
         dismissWindow(id: WindowID.onboarding)
@@ -210,6 +231,7 @@ struct OnboardingView: View {
 
     /// Done: notifications are asked for here, at the end of setup, never at launch (finding 109).
     func finish() {
+        work = nil
         model.notifier.requestPermission()
         model.signInAccount = nil
         prefill(nil)
@@ -245,7 +267,7 @@ struct OnboardingView: View {
         allowHTTP = true
         if !server.contains("://") { server = "http://" + server }
         else if server.lowercased().hasPrefix("https://") { server = "http://" + server.dropFirst("https://".count) }
-        Task { await check() }
+        run { await check() }
     }
 
     func signIn(sso: Bool) async {

@@ -3928,3 +3928,12 @@ nonisolated struct Menu<Label, Content> where Label : View, Content : View
 ```swift
 @export(implementation) nonisolated static var bordered: BorderedButtonStyle { get }
 ```
+
+## onExitCommand(perform:)
+
+`swiftui/view/onexitcommand(perform:)` · macOS 10.15+
+
+```swift
+nonisolated func onExitCommand(perform action: (() -> Void)?) -> some View
+
+```
