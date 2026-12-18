@@ -386,7 +386,11 @@ public actor SyncEngine {
             _ = try await store.save(upserts: ups, deletes: dels, reportDeleted: extra, journal: journal)
         }
         persistTail = Task { _ = try? await t.value }
-        try await t.value
+        do { try await t.value } catch {
+            // nothing of it reached the store: keep the changes for the next save (review finding 62)
+            map.requeue(ups.map(\.id) + dels)
+            throw error
+        }
     }
 
     /// Test seam: runs before each save reaches the store.
@@ -622,6 +626,9 @@ public actor SyncEngine {
             case .move:
                 map.moveLocal(e.itemID, toPath: p)
                 if let entry { map.setEntry(e.itemID, entry) }
+            case .moveAcross:
+                if let tRepo = e.targetRepo { map.moveAcross(e.itemID, toRepo: tRepo, toPath: p) }
+                if let entry { map.setEntry(e.itemID, entry) }
             default:
                 if isCreate, let other = map.id(repo: e.repo, path: p), other != e.itemID, map.record(e.itemID) == nil {
                     // merged into what was already there and known (a folder, or the same content): the
@@ -788,15 +795,12 @@ public actor SyncEngine {
         if try await client.dirent(toRepo, path: target) != nil { throw EngineError.nameTaken }
         let landed = OperationExecutor.join(tdir, r.name)
         if tname != r.name, try await client.dirent(toRepo, path: landed) != nil { throw EngineError.nameTaken }
-        do {
-            try await client.move(r.repo, path: r.path, toRepo: toRepo, toDir: tdir)
-        } catch {
-            guard try await client.dirent(r.repo, path: r.path) == nil, try await client.dirent(toRepo, path: landed) != nil else { throw error }
-        }
-        if tname != r.name { try await client.rename(toRepo, path: landed, to: tname, isDirectory: r.entry.isDirectory) }
-        map.moveAcross(r.id, toRepo: toRepo, toPath: target)
-        if let d = try await client.dirent(toRepo, path: target) { map.setEntry(r.id, d) }
-        try await persist()
+        // journaled like every other write (review finding 63): a crash between the move and the rename
+        // is finished by recovery, and the map follows in `finish`
+        let e = JournalEntry(kind: .moveAcross, itemID: r.id, repo: r.repo, path: r.path, targetPath: target, targetRepo: toRepo,
+                             baseFileID: r.entry.isDirectory ? nil : ObjectID(r.entry.id))
+        try await begin(e)
+        _ = try await run(e, mtime: nil)
         // Replaying our own commits (add under the old name, then rename) would give the items new ids:
         // when the target's new commits are exactly ours, the map already shows them.
         if let base, let head = try? await client.headCommitID(toRepo) {

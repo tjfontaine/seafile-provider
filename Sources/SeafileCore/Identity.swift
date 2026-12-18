@@ -101,6 +101,12 @@ public struct IdentityMap: Sendable, Codable {
         return (touched.compactMap { byID[$0] }, Array(removed.subtracting(touched.filter { byID[$0] != nil })))
     }
 
+    /// Marks ids as changed again after their save failed (review finding 62): the next drain saves
+    /// whatever they are by then (a record, or a delete if they are gone).
+    public mutating func requeue(_ ids: some Sequence<ItemID>) {
+        for id in ids { if byID[id] != nil { touched.insert(id) } else { removed.insert(id) } }
+    }
+
     /// Rebuilds a map from stored rows (no change tracking).
     public init(records: [ItemRecord]) {
         for r in records { put(r) }

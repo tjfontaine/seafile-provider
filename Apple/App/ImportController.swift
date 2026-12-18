@@ -24,6 +24,23 @@ final class ImportController {
 
     func save() { try? JSONEncoder().encode(jobs).write(to: file, options: .atomic) }
 
+    /// Progress ticks write the file at most once a second; state changes at once (finding 69).
+    private var throttle = SaveThrottle()
+
+    private func saveSoon(stateChanged: Bool) {
+        switch throttle.decide(stateChanged: stateChanged) {
+        case .now: save()
+        case .alreadyScheduled: break
+        case .later(let d):
+            Task { [weak self] in
+                try? await Task.sleep(for: d)
+                guard let self else { return }
+                self.throttle.flushed()
+                self.save()
+            }
+        }
+    }
+
     /// Asks for a folder with the open panel.
     func chooseFolder() -> URL? {
         let p = NSOpenPanel()
@@ -103,7 +120,8 @@ final class ImportController {
 
     private func update(_ id: String, _ f: (inout ImportJob) -> Void) {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        let before = (jobs[i].outcome, jobs[i].isRunning)
         f(&jobs[i])
-        save()
+        saveSoon(stateChanged: before.0 != jobs[i].outcome || before.1 != jobs[i].isRunning)
     }
 }

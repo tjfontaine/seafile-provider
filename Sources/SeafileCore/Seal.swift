@@ -19,11 +19,11 @@ public struct ConfigSeal: Sendable, Equatable {
     /// The key in `store`, or nil when none was made yet. With `create`, makes one when missing
     /// (the app only); `created` tells the caller this is the first sealed run.
     public static func load(from store: any CredentialStore, create: Bool) throws -> (seal: ConfigSeal, created: Bool)? {
-        if let hex = try store.read(credentialKey), let k = Self.bytes(hex: hex), k.count >= 16 { return (ConfigSeal(key: k), false) }
+        if let hex = try store.read(credentialKey), let k = Hex.decode(hex), k.count >= 16 { return (ConfigSeal(key: k), false) }
         guard create else { return nil }
         var g = SystemRandomNumberGenerator()
         let k = (0..<32).map { _ in UInt8.random(in: 0...255, using: &g) }
-        try store.write(credentialKey, SHA1.hex(k))
+        try store.write(credentialKey, Hex.encode(k)) // the key itself, not a hash of it (finding 60)
         return (ConfigSeal(key: k), true)
     }
 
@@ -35,7 +35,7 @@ public struct ConfigSeal: Sendable, Equatable {
         return SHA1.digest(k.map { $0 ^ 0x5c } + inner)
     }
 
-    public func mac(_ message: some DataProtocol) -> String { SHA1.hex(Self.hmac(key: key, message)) }
+    public func mac(_ message: some DataProtocol) -> String { Hex.encode(Self.hmac(key: key, message)) }
 
     /// Constant-time comparison of a hex MAC.
     public func verify(_ message: some DataProtocol, mac: String) -> Bool {
@@ -46,18 +46,6 @@ public struct ConfigSeal: Sendable, Equatable {
         return diff == 0
     }
 
-    static func bytes(hex: String) -> [UInt8]? {
-        let u = Array(hex.utf8)
-        guard u.count % 2 == 0 else { return nil }
-        var out: [UInt8] = []
-        out.reserveCapacity(u.count / 2)
-        var i = 0
-        while i < u.count {
-            guard let b = UInt8(String(decoding: u[i..<i + 2], as: UTF8.self), radix: 16) else { return nil }
-            out.append(b); i += 2
-        }
-        return out
-    }
 }
 
 /// A sealed JSON document: the payload is kept as the exact string that was signed.
@@ -84,7 +72,7 @@ public enum AccountID {
     /// The id as a path component: the id itself when it is a UUID, otherwise a hash that cannot name
     /// anything outside the directory (callers refuse such ids first; this is the last line).
     public static func pathComponent(_ s: String) -> String {
-        isValid(s) ? s.lowercased() : "invalid-" + SHA1.hex(SHA1.digest(Array(s.utf8)))
+        isValid(s) ? s.lowercased() : "invalid-" + SHA1.hexDigest(SHA1.digest(Array(s.utf8)))
     }
 }
 
@@ -105,5 +93,18 @@ public enum ContainerChoice {
         if let groupURL { return groupURL }
         guard let group, !group.isEmpty, !group.hasPrefix("XXXXXXXXXX."), !allowFallback else { return fallback }
         throw Unavailable(group: group)
+    }
+}
+
+/// What the extensions read from the shared container. Only the app creates the seal (`prepareSeal`, at
+/// launch and again before a domain is registered); the extensions never accept an unsealed file or
+/// command, so one that runs before the app has set up the seal trusts nothing and does not start
+/// (review finding 67), instead of taking whatever is in the container on trust.
+public enum ExtensionView {
+    public static func accounts(directory: URL, seal: ConfigSeal?) -> AccountStore {
+        AccountStore(directory: directory, seal: seal, acceptUnsealed: false)
+    }
+    public static func inbox(directory: URL, accountID: String, seal: ConfigSeal?) -> CommandInbox {
+        CommandInbox(directory: directory, accountID: accountID, seal: seal, acceptUnsealed: false)
     }
 }

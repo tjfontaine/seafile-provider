@@ -23,10 +23,13 @@ public protocol WebSocketFactory: Sendable {
 
 public struct URLSessionWebSocketFactory: WebSocketFactory {
     public init() {}
+    /// The session websockets are opened on.
+    public static var session: URLSession { URLSessionTransport.secureSession }
     public func connect(_ url: URL, headers: [String: String]) async throws -> any WebSocketConnection {
         var r = URLRequest(url: url)
         for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
-        let task = URLSession.shared.webSocketTask(with: r)
+        // the client's session: no cookie store or cache, same TLS policy (review finding 66)
+        let task = Self.session.webSocketTask(with: r)
         task.resume()
         return URLSessionWS(task: task)
     }

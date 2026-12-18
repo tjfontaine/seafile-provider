@@ -51,7 +51,8 @@ actor ExtensionRuntime {
     }
 
     private func bootstrap() async throws -> SyncEngine {
-        guard let account = try AppGroup.accounts.account(accountID) else { throw SeafileError.unauthorized }
+        // sealed by the app only; before the app has made the seal this throws and the domain waits (finding 67)
+        guard let account = try AppGroup.extensionAccounts.account(accountID) else { throw SeafileError.unauthorized }
         self.account = account
         let keychain = KeychainCredentialStore()
         guard try keychain.read(account.credentialKey) != nil else { throw SeafileError.unauthorized }
@@ -112,7 +113,7 @@ actor ExtensionRuntime {
     }
 
     func drainInbox(_ engine: SyncEngine) async {
-        let commands = AppGroup.inbox(accountID).drain()
+        let commands = AppGroup.extensionInbox(accountID).drain()
         guard !commands.isEmpty else { return }
         if await engine.apply(commands) { await signalWorkingSet() }
         await writeStatus(engine)

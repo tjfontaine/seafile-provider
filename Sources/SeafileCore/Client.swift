@@ -11,7 +11,7 @@ public struct DeviceInfo: Sendable, Equatable {
     public var platformVersion = "macOS"
 
     public init(accountID: String, deviceName: String) {
-        deviceID = SHA1.hex(SHA1.digest(Array("seafile-provider:\(accountID)".utf8)))
+        deviceID = SHA1.hexDigest(SHA1.digest(Array("seafile-provider:\(accountID)".utf8)))
         self.deviceName = deviceName.isEmpty ? "Mac" : deviceName
     }
 

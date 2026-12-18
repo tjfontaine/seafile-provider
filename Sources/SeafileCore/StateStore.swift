@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 2
+    public static let schemaVersion: Int64 = 3
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -28,7 +28,7 @@ public actor StateStore {
         CREATE TABLE IF NOT EXISTS journal(op_id TEXT PRIMARY KEY, kind TEXT NOT NULL, item_id TEXT NOT NULL,
             repo TEXT NOT NULL, path TEXT NOT NULL, target_path TEXT, base_fs_id TEXT, staged_file TEXT,
             expected_fs_id TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-            created REAL NOT NULL, updated REAL NOT NULL, last_error TEXT, result_fs_id TEXT, result_name TEXT);
+            created REAL NOT NULL, updated REAL NOT NULL, last_error TEXT, result_fs_id TEXT, result_name TEXT, target_repo TEXT);
         CREATE INDEX IF NOT EXISTS journal_state ON journal(state);
         CREATE TABLE IF NOT EXISTS pins(item_id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS local_meta(item_id TEXT PRIMARY KEY, tag_data BLOB, last_used REAL, favorite_rank INTEGER);
@@ -50,6 +50,10 @@ public actor StateStore {
             }
         }
         try db.exec("CREATE UNIQUE INDEX IF NOT EXISTS items_path ON items(repo, path_key)")
+        // v3: journal.target_repo, for moves into another library (review finding 63)
+        if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("target_repo")) {
+            try db.exec("ALTER TABLE journal ADD COLUMN target_repo TEXT")
+        }
         try db.query("INSERT OR REPLACE INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
     }
 
@@ -119,7 +123,7 @@ public actor StateStore {
         // Deletes first, so a path freed by a delete can be taken by an upsert in the same save. OR REPLACE
         // also settles UNIQUE(repo, path_key) when items swap paths (every touched row is rewritten).
         try db.transaction {
-            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
+            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
             try saveFault?()
             for d in Set(dels + extra) {
                 try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
@@ -229,10 +233,10 @@ public actor StateStore {
     // MARK: journal
 
     public func journalInsert(_ op: JournalEntry) throws {
-        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
     }
     public func journalUpdate(_ op: JournalEntry) throws {
-        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
     }
     public func journal(states: [JournalEntry.State]) throws -> [JournalEntry] {
         let q = "SELECT * FROM journal WHERE state IN (\(states.map { _ in "?" }.joined(separator: ","))) ORDER BY created"

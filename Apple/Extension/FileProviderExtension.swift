@@ -154,17 +154,23 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if failOnConflict, plan.uploadContents, !current.contentVersion.isEmpty, current.contentVersion != base {
                     done.value(nil, [], false, Self.conflictError()); return
                 }
-                if let m = plan.move {
-                    current = try await rt.track { try await engine.move(id, toParent: m.parent, newName: m.name) }
+                let move: (() async throws -> ProviderItem)? = plan.move.map { m in
+                    { try await rt.track { try await engine.move(id, toParent: m.parent, newName: m.name) } }
                 }
+                var upload: (() async throws -> ProviderItem)?
                 if plan.uploadContents, let staged {
                     handedOff = true
                     // failOnConflict is checked against the server too, not only our map (finding 47)
-                    current = try await rt.track {
-                        try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime, failOnConflict: failOnConflict,
-                                                        progress: { n in progress.completedUnitCount += n })
+                    upload = {
+                        try await rt.track {
+                            try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime, failOnConflict: failOnConflict,
+                                                            progress: { n in progress.completedUnitCount += n })
+                        }
                     }
                 }
+                // a move that went through stays visible even when the upload after it fails (finding 64)
+                current = try await ModifySteps.run(current: current, move: move, upload: upload,
+                                                    movedButFailed: { _ in rt.signalWorkingSetSoon() })
                 // tags, last-used date, favourite rank: kept here so they read back (review finding 46)
                 if plan.setsLocalMetadata {
                     var m = current.localMetadata

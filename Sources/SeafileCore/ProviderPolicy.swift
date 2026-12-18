@@ -190,6 +190,28 @@ public struct ModifyPlan: Sendable, Equatable {
     }
 }
 
+/// Runs a modify's steps in order: the move, then the upload. When the move went through and the upload
+/// did not, the item has a new place on the server and in our map, but the system still has the old one:
+/// `movedButFailed` is called with the moved item (the extension signals the working set, so the system
+/// learns the new location) before the error is returned (review finding 64).
+public enum ModifySteps {
+    public static func run(current: ProviderItem,
+                           move: (() async throws -> ProviderItem)?,
+                           upload: (() async throws -> ProviderItem)?,
+                           movedButFailed: (ProviderItem) async -> Void) async throws -> ProviderItem {
+        var item = current
+        var moved = false
+        if let move { item = try await move(); moved = true }
+        if let upload {
+            do { item = try await upload() } catch {
+                if moved { await movedButFailed(item) }
+                throw error
+            }
+        }
+        return item
+    }
+}
+
 /// Seafile web URLs for "Open in browser" and the Needs-a-look list.
 public enum WebLinks {
     public static func url(server: URL, item: ProviderItem, libraryName: String) -> URL? {

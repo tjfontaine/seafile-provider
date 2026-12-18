@@ -138,7 +138,8 @@ public actor ImportRunner {
             let url = root.appendingPathComponent(f.relativePath)
             do {
                 let src = try FileSource(url: url)
-                let want = try ContentHasher().hash(src).fileID
+                // off this actor, and stopped by a cancel (review finding 65)
+                let want = try await ContentHasher().hashInBackground(src).fileID
                 let path = remote(f.relativePath)
                 if let have = try await client.dirent(repo, path: path) {
                     if have.id == want { p.skippedExisting += 1 }
@@ -176,4 +177,26 @@ public actor ImportRunner {
             if try await client.dirent(repo, path: cur) == nil { try await client.makeDirectory(repo, path: cur) }
         }
     }
+}
+
+/// When to write the import jobs file (review finding 69): at once when a job's state changes (started,
+/// finished, failed, cancelled, removed), otherwise at most once per `interval`, with one write
+/// scheduled at the end of the interval so the last progress is not lost.
+public struct SaveThrottle: Sendable {
+    public enum Decision: Equatable, Sendable { case now, later(Duration), alreadyScheduled }
+    public let interval: Duration
+    private var last: ContinuousClock.Instant?
+    private var scheduled = false
+
+    public init(interval: Duration = .seconds(1)) { self.interval = interval }
+
+    public mutating func decide(stateChanged: Bool, now: ContinuousClock.Instant = .now) -> Decision {
+        if stateChanged || last.map({ now - $0 >= interval }) ?? true { last = now; return .now }
+        if scheduled { return .alreadyScheduled }
+        scheduled = true
+        return .later(interval - (now - last!))
+    }
+
+    /// The scheduled write ran.
+    public mutating func flushed(now: ContinuousClock.Instant = .now) { scheduled = false; last = now }
 }

@@ -11,7 +11,7 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
     static func shared(accountID: String) -> BackgroundTransport {
         registry.with { r in
             if let t = r[accountID] { return t }
-            let t = BackgroundTransport(identifier: "\(AppGroup.bundlePrefix).bg.\(AccountID.pathComponent(accountID))")
+            let t = BackgroundTransport(identifier: "\(AppGroup.bundlePrefix).bg.\(AccountID.pathComponent(accountID))", accountID: accountID)
             r[accountID] = t
             return t
         }
@@ -25,22 +25,30 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
 
     private var session: URLSession!
     private let pending = Mutexed<[Int: Pending]>([:])
-    private let spool: URL
+    /// This account's spool only; the sweep spares bodies of requests this process started (finding 61).
+    private let spool: UploadSpool
 
-    init(identifier: String) {
-        spool = AppGroup.container.appendingPathComponent("spool", isDirectory: true)
+    init(identifier: String, accountID: String) {
+        spool = UploadSpool(root: AppGroup.container, accountID: accountID)
         super.init()
-        try? FileManager.default.createDirectory(at: spool, withIntermediateDirectories: true)
         session = URLSession(configuration: Self.configuration(identifier), delegate: self, delegateQueue: nil)
-        let spoolDir = spool
-        session.getAllTasks { stale in
-            // Nothing of this process has started yet: every task here belongs to an earlier one.
-            for t in stale { t.cancel() }
-            for f in (try? FileManager.default.contentsOfDirectory(at: spoolDir, includingPropertiesForKeys: nil)) ?? [] {
-                try? FileManager.default.removeItem(at: f)
+        let session = self.session!, spool = self.spool
+        let started = startedHere
+        Task {
+            await spool.sweep {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    session.getAllTasks { tasks in
+                        // tasks this process started are kept; the rest belong to an earlier one
+                        for t in tasks where !started.with({ $0.contains(t.taskIdentifier) }) { t.cancel() }
+                        c.resume()
+                    }
+                }
             }
         }
     }
+
+    /// Task ids this process started on this session (the sweep cancels only the others).
+    private let startedHere = Mutexed<Set<Int>>([])
 
     static func configuration(_ identifier: String) -> URLSessionConfiguration {
         #if os(Linux)
@@ -62,13 +70,10 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         r.httpMethod = request.method
         for (k, v) in request.headers { r.setValue(v, forHTTPHeaderField: k) }
         var file: URL?
-        if let body = request.body {
-            let f = spool.appendingPathComponent(UUID().uuidString)
-            try body.write(to: f)
-            file = f
-        }
-        try Task.checkCancellation()
+        if let body = request.body { file = try spool.write(body) }
+        do { try Task.checkCancellation() } catch { if let file { spool.release(file) }; throw error }
         let task: URLSessionTask = file.map { session.uploadTask(with: r, fromFile: $0) } ?? session.downloadTask(with: r)
+        startedHere.with { _ = $0.insert(task.taskIdentifier) }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPResponse, any Error>) in
                 pending.with { $0[task.taskIdentifier] = Pending(continuation: c, spooled: file) }
@@ -97,7 +102,8 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         guard let p = pending.with({ $0.removeValue(forKey: task.taskIdentifier) }) else { return }
-        if let f = p.spooled { try? FileManager.default.removeItem(at: f) }
+        startedHere.with { _ = $0.remove(task.taskIdentifier) }
+        if let f = p.spooled { spool.release(f) }
         if let error {
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { p.continuation.resume(throwing: CancellationError()); return }

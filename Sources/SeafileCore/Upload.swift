@@ -25,18 +25,42 @@ public struct DataSource: UploadSource {
     }
 }
 
+/// A file to upload, opened once: every block is read through the same descriptor with `pread` (no shared
+/// offset, so reads from several tasks are safe), not an open and close per block (review finding 68).
+/// The upload also reads the file it was given even if the path is replaced meanwhile.
 public struct FileSource: UploadSource {
+    final class Descriptor: @unchecked Sendable { // fd is only read with pread, and closed once
+        let fd: Int32
+        init(_ fd: Int32) { self.fd = fd }
+        deinit { close(fd) }
+    }
     public let url: URL
     public let size: Int64
+    let file: Descriptor
+
     public init(url: URL) throws {
         self.url = url
-        size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path]) }
+        file = Descriptor(fd)
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        size = Int64(st.st_size)
     }
+
     public func read(offset: Int64, count: Int) throws -> Data {
-        let h = try FileHandle(forReadingFrom: url)
-        defer { try? h.close() }
-        try h.seek(toOffset: UInt64(offset))
-        return try h.read(upToCount: count) ?? Data()
+        var out = Data(count: count)
+        var got = 0
+        try out.withUnsafeMutableBytes { b in
+            while got < count {
+                let n = pread(file.fd, b.baseAddress! + got, count - got, off_t(offset) + off_t(got))
+                if n < 0 { if errno == EINTR { continue }; throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                if n == 0 { break }
+                got += n
+            }
+        }
+        out.count = got
+        return out
     }
 }
 

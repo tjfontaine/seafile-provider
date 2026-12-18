@@ -149,7 +149,7 @@ func pong(_ r: HTTPRequest) -> HTTPResponse? {
         let t = FakeTransport(delay: .milliseconds(10)) { r in
             if let p = pong(r) ?? Self.syncToken(r) { return p }
             let id = r.url.lastPathComponent
-            return HTTPResponse(status: 200, body: blocks.first { SHA1.hex($0) == id }!)
+            return HTTPResponse(status: 200, body: blocks.first { SHA1.hexDigest($0) == id }!)
         }
         let file = FileObject(size: 10_000, blockIDs: blocks.map(SHA1.objectID))
         let layout = try FileLayout(file: file, blockSizes: Array(repeating: 1000, count: 10))

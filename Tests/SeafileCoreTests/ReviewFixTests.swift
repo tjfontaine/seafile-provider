@@ -157,7 +157,7 @@ import Testing
         }
         let store = try StateStore(path: path)
         #expect(try await store.loadIdentity().count == 1)
-        #expect(try await store.meta("schema") == "2")
+        #expect(try await store.meta("schema") == "3") // v3: journal.target_repo (finding 63)
         let r = ItemRecord(id: ItemID(raw: "i:c"), repo: Self.repo, parent: .library(Self.repo), path: "/Caf\u{e9}", entry: DirentSnapshot(Self.dirent("Caf\u{e9}")))
         try await store.save(upserts: [r], deletes: [])
         #expect(try await store.loadIdentity().count == 1) // the stale row at the same path is replaced

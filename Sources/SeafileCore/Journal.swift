@@ -3,7 +3,7 @@ import Foundation
 /// One write, recorded before it is sent (ARCHITECTURE.md, D3). After a crash, a dropped connection or a killed
 /// extension, `OperationExecutor.recover` asks the server what actually happened; nothing is retried blind.
 public struct JournalEntry: Sendable, Equatable {
-    public enum Kind: String, Sendable { case createFile, createDirectory, modify, move, delete }
+    public enum Kind: String, Sendable { case createFile, createDirectory, modify, move, delete, moveAcross }
     public enum State: String, Sendable, CaseIterable { case pending, sent, done, conflict, failed, cancelled }
 
     public var opID: String
@@ -12,6 +12,7 @@ public struct JournalEntry: Sendable, Equatable {
     public var repo: RepoID
     public var path: String
     public var targetPath: String?       // move/rename destination
+    public var targetRepo: RepoID?       // moveAcross: the library it goes to (review finding 63)
     public var baseFileID: ObjectID?     // the version the person edited (modify, delete)
     public var stagedFile: String?       // our own copy of the content, kept until done
     public var expectedFileID: ObjectID? // what the server will call our content (ContentHasher)
@@ -24,10 +25,10 @@ public struct JournalEntry: Sendable, Equatable {
     public var resultName: String?
     public var isDirectory: Bool { kind == .createDirectory || (kind != .createFile && kind != .modify && stagedFile == nil && baseFileID == nil) }
 
-    public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, baseFileID: ObjectID? = nil,
-                stagedFile: String? = nil, expectedFileID: ObjectID? = nil, now: Date = Date()) {
+    public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, targetRepo: RepoID? = nil,
+                baseFileID: ObjectID? = nil, stagedFile: String? = nil, expectedFileID: ObjectID? = nil, now: Date = Date()) {
         opID = UUID().uuidString.lowercased(); self.kind = kind; self.itemID = itemID; self.repo = repo; self.path = path
-        self.targetPath = targetPath; self.baseFileID = baseFileID; self.stagedFile = stagedFile
+        self.targetPath = targetPath; self.targetRepo = targetRepo; self.baseFileID = baseFileID; self.stagedFile = stagedFile
         self.expectedFileID = expectedFileID; state = .pending; attempts = 0; created = now; updated = now
     }
 
@@ -35,7 +36,7 @@ public struct JournalEntry: Sendable, Equatable {
         func t(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }
         return [.text(opID), .text(kind.rawValue), .text(itemID.raw), .text(repo.value), .text(path), t(targetPath), t(baseFileID?.hex),
                 t(stagedFile), t(expectedFileID?.hex), .text(state.rawValue), .int(Int64(attempts)), .double(created.timeIntervalSinceReferenceDate),
-                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName)]
+                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value)]
     }
 
     init?(row r: SQLiteDB.Row) {
@@ -46,6 +47,7 @@ public struct JournalEntry: Sendable, Equatable {
         expectedFileID = r[8].text.flatMap(ObjectID.init); self.state = state; attempts = Int(r[10].int ?? 0)
         created = Date(timeIntervalSinceReferenceDate: r[11].doubleValue); updated = Date(timeIntervalSinceReferenceDate: r[12].doubleValue)
         lastError = r[13].text; resultFileID = r[14].text.flatMap(ObjectID.init); resultName = r[15].text
+        targetRepo = r.count > 16 ? r[16].text.flatMap(RepoID.init) : nil
     }
 }
 
@@ -181,6 +183,9 @@ public struct OperationExecutor: Sendable {
         case .move:
             return try await move(e)
 
+        case .moveAcross:
+            return try await moveAcross(e)
+
         case .delete:
             guard let current = try await client.dirent(e.repo, path: e.path) else { return .done(path: e.path, entry: nil) }
             if !current.isDirectory, let base = e.baseFileID, current.id != base {
@@ -305,6 +310,35 @@ public struct OperationExecutor: Sendable {
     /// Rename and/or move, resumable from any step (review findings 8, 15): the item is found at its
     /// source, its parking name in the source or target folder, or the target; every step names our
     /// item, never a name someone else may hold.
+    /// A move into another library (review findings 42, 63): Seafile's sync-batch-move lands it under its
+    /// own name in the target folder, then a rename gives it the new name. Each step is checked on the
+    /// server first, so a re-run after a crash picks up where the last one stopped.
+    func moveAcross(_ e: JournalEntry) async throws -> WriteOutcome {
+        guard let target = e.targetPath, let tRepo = e.targetRepo else { throw SeafileError.corrupt("move without a target") }
+        let (_, name) = Self.split(e.path)
+        let (tdir, tname) = Self.split(target)
+        let landed = Self.join(tdir, name)
+        if let src = try await client.dirent(e.repo, path: e.path) {
+            if !src.isDirectory, let b = e.baseFileID, src.id != b { throw SeafileError.conflict(serverFileID: src.id) }
+            if try await client.dirent(tRepo, path: target) != nil { throw ExecutorError.targetExists }
+            if nfc(tname) != nfc(name), try await client.dirent(tRepo, path: landed) != nil { throw ExecutorError.targetExists }
+            do {
+                try await client.move(e.repo, path: e.path, toRepo: tRepo, toDir: tdir)
+            } catch {
+                // a lost answer: gone from the source and present at the target means it happened
+                guard try await client.dirent(e.repo, path: e.path) == nil, try await client.dirent(tRepo, path: landed) != nil else { throw error }
+            }
+        } else if let d = try await client.dirent(tRepo, path: target) {
+            return .done(path: target, entry: d) // finished before
+        }
+        if tname != name {
+            guard let l = try await client.dirent(tRepo, path: landed) else { throw SeafileError.notFound }
+            try await client.rename(tRepo, path: landed, to: tname, isDirectory: l.isDirectory)
+        }
+        guard let done = try await client.dirent(tRepo, path: target) else { throw SeafileError.corrupt("moved item not found at \(target)") }
+        return .done(path: target, entry: done)
+    }
+
     func move(_ e: JournalEntry) async throws -> WriteOutcome {
         guard let target = e.targetPath else { throw SeafileError.corrupt("move without a target") }
         let (dir, name) = Self.split(e.path)
@@ -398,6 +432,14 @@ public struct OperationExecutor: Sendable {
             return .abandon("neither source nor target exists")
         case .delete:
             return try await client.dirent(e.repo, path: e.path) == nil ? .alreadyDone(.done(path: e.path, entry: nil)) : .retry
+        case .moveAcross:
+            guard let t = e.targetPath, let tRepo = e.targetRepo else { return .abandon("no target") }
+            let src = try await client.dirent(e.repo, path: e.path), dst = try await client.dirent(tRepo, path: t)
+            if src == nil, let dst { return .alreadyDone(.done(path: t, entry: dst)) }
+            let landed = Self.join(Self.split(t).dir, name)
+            if src != nil { return .retry } // not started
+            if try await client.dirent(tRepo, path: landed) != nil { return .retry } // moved; the rename is left
+            return .abandon("neither source nor target exists")
         }
     }
 }

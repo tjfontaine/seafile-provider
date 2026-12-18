@@ -16,7 +16,11 @@ final class AppModel {
             lastError = problem // shown instead of running against a container the extension can't see (finding 51)
             return
         }
-        do { try AppGroup.prepareSeal() } catch { lastError = "Can't set up the shared keychain item: \(Redact.error(error))" }
+        do { try AppGroup.prepareSeal() } catch {
+            // no seal, no domains: the extensions would refuse every file anyway (finding 67)
+            lastError = "Can't set up the shared keychain item: \(Redact.error(error))"
+            return
+        }
         reload()
         refresher = Task { [weak self] in
             while !Task.isCancelled {
@@ -86,6 +90,7 @@ final class AppModel {
             client = try await flow.signInWithSSO(account) { url in await sso.open(url) }
         }
         clients[account.id] = client
+        try AppGroup.prepareSeal() // the seal exists before the account is written and its domain registered (finding 67)
         try AppGroup.accounts.upsert(account)
         reload()
         try await DomainController.add(account)

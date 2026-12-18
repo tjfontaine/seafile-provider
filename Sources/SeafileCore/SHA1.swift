@@ -6,12 +6,12 @@ import CryptoKit
 /// SHA-1, used only to verify content-addressed Seafile objects and blocks (not for security).
 /// CryptoKit on Apple platforms; a small portable implementation elsewhere (Linux tests and tools).
 public enum SHA1 {
-    public static func hex(_ data: some DataProtocol) -> String {
-        digest(data).map { String(format: "%02x", $0) }.joined()
-    }
+    /// The SHA-1 of `data`, in hex. Not a hex encoder: for bytes as hex use `Hex.encode` (review
+    /// finding 60: the seal key and MAC went through this and came out hashed).
+    public static func hexDigest(_ data: some DataProtocol) -> String { Hex.encode(digest(data)) }
 
     public static func objectID(_ data: some DataProtocol) -> ObjectID {
-        ObjectID(unchecked: hex(data))
+        ObjectID(unchecked: hexDigest(data))
     }
 
     public static func digest(_ data: some DataProtocol) -> [UInt8] {
@@ -83,5 +83,37 @@ public enum SHA1 {
             }
             h = (h.0 &+ a, h.1 &+ b, h.2 &+ c, h.3 &+ d, h.4 &+ e)
         }
+    }
+}
+
+
+/// Bytes as lowercase hex, and back.
+public enum Hex {
+    public static func encode(_ bytes: some Sequence<UInt8>) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var out: [UInt8] = []
+        for b in bytes { out.append(digits[Int(b >> 4)]); out.append(digits[Int(b & 0x0f)]) }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    public static func decode(_ hex: String) -> [UInt8]? {
+        let u = Array(hex.utf8)
+        guard u.count % 2 == 0 else { return nil }
+        func nibble(_ c: UInt8) -> UInt8? {
+            switch c {
+            case 0x30...0x39: c - 0x30
+            case 0x61...0x66: c - 0x61 + 10
+            case 0x41...0x46: c - 0x41 + 10
+            default: nil
+            }
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(u.count / 2)
+        var i = 0
+        while i < u.count {
+            guard let hi = nibble(u[i]), let lo = nibble(u[i + 1]) else { return nil }
+            out.append(hi << 4 | lo); i += 2
+        }
+        return out
     }
 }

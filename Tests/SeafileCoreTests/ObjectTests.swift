@@ -9,11 +9,11 @@ import Testing
         ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "84983e441c3bd26ebaae4aa1f95129e5e54670f1"),
     ])
     func sha1Vectors(input: String, hex: String) {
-        #expect(SHA1.hex(Data(input.utf8)) == hex)
+        #expect(SHA1.hexDigest(Data(input.utf8)) == hex)
     }
 
     @Test func sha1Million() {
-        #expect(SHA1.hex(Data(repeating: UInt8(ascii: "a"), count: 1_000_000)) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f")
+        #expect(SHA1.hexDigest(Data(repeating: UInt8(ascii: "a"), count: 1_000_000)) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f")
     }
 
     @Test func zlibRoundTrip() throws {

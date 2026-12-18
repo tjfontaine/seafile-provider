@@ -55,7 +55,7 @@ final class ActionViewController: FPUIActionExtensionViewController {
     }
 
     static func webURL(accountID: String, id: ItemID?) async -> URL? {
-        guard let id, let account = try? AppGroup.accounts.account(accountID),
+        guard let id, let account = try? AppGroup.extensionAccounts.account(accountID),
               let store = try? StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path),
               let loc = try? await store.locate(id) else { return nil }
         return WebLinks.url(server: account.primaryURL, repo: loc.repo, libraryName: loc.library, path: loc.path, kind: loc.kind)

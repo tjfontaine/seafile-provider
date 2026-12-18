@@ -68,6 +68,9 @@ public enum AppGroup {
     }
 
     public static var accounts: AccountStore { AccountStore(directory: container, seal: seal) }
+    /// The extensions' view: sealed files and commands only; no seal yet means nothing is trusted (finding 67).
+    public static var extensionAccounts: AccountStore { ExtensionView.accounts(directory: container, seal: seal) }
+    public static func extensionInbox(_ accountID: String) -> CommandInbox { ExtensionView.inbox(directory: container, accountID: accountID, seal: seal) }
     public static func status(_ accountID: String) -> StatusFile { StatusFile(directory: container, accountID: accountID) }
     public static func inbox(_ accountID: String) -> CommandInbox { CommandInbox(directory: container, accountID: accountID, seal: seal) }
     public static func stateDirectory(_ accountID: String) -> URL {
