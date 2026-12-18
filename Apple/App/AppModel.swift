@@ -7,7 +7,8 @@ final class AppModel {
     /// A problem shown in the menu until the next success or until closed (finding 107).
     var problem: AppProblem?
     /// Where removing an account saved its changes not yet uploaded (finding 119).
-    var removedFolder: URL?
+    /// What Remove Account kept (finding 142); nil while no alert is due.
+    var removed: RemovedAccount?
     nonisolated static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "app")
     @ObservationIgnored let notifier = Notifier()
     /// What each account still needs from the person (findings 73, 76): turn it on in System Settings,
@@ -301,8 +302,11 @@ final class AppModel {
     /// Removes the account and its domain. The system keeps changes not yet uploaded in a folder it
     /// returns; that folder is kept and shown (finding 119: it was discarded).
     func remove(_ account: AccountConfig) async {
-        do { removedFolder = try await DomainController.remove(account) }
-        catch { Self.log.error("remove domain: \(Redact.code(error), privacy: .public)") }
+        do {
+            let url = try await DomainController.remove(account)
+            removed = RemovedAccount.outcome(url)
+            Self.log.notice("removed domain: preserved \(url == nil ? "none" : (self.removed?.folder == nil ? "empty or missing" : "kept"), privacy: .public)")
+        } catch { Self.log.error("remove domain: \(Redact.code(error), privacy: .public)") }
         do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
         catch { Self.log.error("sign out on remove: \(Redact.code(error), privacy: .public)") }
         try? AppGroup.accounts.remove(account.id)

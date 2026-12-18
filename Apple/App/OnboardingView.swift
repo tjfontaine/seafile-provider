@@ -9,7 +9,7 @@ struct OnboardingView: View {
 
     @State private var server = ""
     @State private var alternate = ""
-    @State private var name = "" // empty: DomainNaming picks "Seafile – <host>" (finding 89)
+    @State private var name = "" // empty: DomainNaming picks "<host>" (findings 89, 143)
     @State private var username = ""
     @State private var password = ""
     @State private var deviceName = Host.current().localizedName ?? "Mac"
@@ -67,7 +67,7 @@ struct OnboardingView: View {
                 // the label is a button, so VoiceOver, AXPress and the keyboard can open it, and only it
                 // carries the id: an id on the group is reported by every field inside (Mac re-test of ba30fae)
                 DisclosureGroup(isExpanded: $showOptions) {
-                    TextField("Name in Finder", text: $name, prompt: Text("Seafile – \(serverHost)"))
+                    TextField("Name in Finder", text: $name, prompt: Text(serverHost))
                         .accessibilityIdentifier(A11yID.Onboarding.name)
                     VStack(alignment: .leading, spacing: 2) {
                         TextField(OnboardingText.deviceName, text: $deviceName)

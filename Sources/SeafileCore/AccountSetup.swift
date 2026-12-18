@@ -6,13 +6,15 @@ import Foundation
 /// The name each account's domain shows in Finder (findings 89, 97, 98, 93b). Every account had "Seafile",
 /// so two accounts could not be told apart.
 /// - A new account gets a name no other account, registered domain or CloudStorage folder has: the name
-///   the person typed, or the automatic "Seafile – <host>" ("Seafile – <user> on <host>" when that host
-///   is already used; the port only when it is not the default).
+///   the person typed, or the automatic "<host>" ("<user> (<host>)" when that host is already used; the
+///   port only when it is not the default). Finder shows it as "Seafile - <name>" and its folder is
+///   "Seafile-<name>" with the spaces taken out (finding 143: "Seafile – u on h" became the folder
+///   "Seafile-Seafile–uonh"), so the automatic name has no "Seafile" of its own and reads the same
+///   without spaces.
 /// - A typed name that is taken is refused with a message, never silently replaced (93b).
 /// - An existing account's name is never changed by adding another (98): renaming a domain moves its
 ///   folder under ~/Library/CloudStorage, which breaks paths, aliases and scripts.
 public enum DomainNaming {
-    public static let prefix = "Seafile – "
     /// The name every account had before finding 89.
     public static let legacyDefault = "Seafile"
     /// Finder's folder for a domain is ~/Library/CloudStorage/<this prefix><displayName> (seen on the Mac:
@@ -27,16 +29,23 @@ public enum DomainNaming {
         return (scheme == "https" && p == 443) || (scheme == "http" && p == 80) ? h : "\(h):\(p)"
     }
 
-    /// The folder Finder should make for `displayName`.
-    public static func expectedFolder(_ displayName: String) -> String { folderPrefix + displayName }
+    /// The folder Finder should make for `displayName`: the system drops the spaces (seen on the Mac,
+    /// finding 143).
+    public static func expectedFolder(_ displayName: String) -> String {
+        folderPrefix + displayName.filter { !$0.isWhitespace }
+    }
 
     /// True when the system made `folder` for `displayName` under a different name because a folder of
     /// that name was already in ~/Library/CloudStorage (Mac re-test 93b: an empty "Seafile-Collide" was
     /// there, the app is sandboxed and can't list CloudStorage, so the check runs on the folder the system
     /// actually made). Unknown (nil) is not a collision.
     public static func folderCollided(_ folder: String?, displayName: String) -> Bool {
+        // a collision is the expected name with something added ("… 2"); any other difference is the
+        // system's own spelling of the name, which is not refused
         guard let folder else { return false }
-        return folder.precomposedStringWithCanonicalMapping != expectedFolder(displayName).precomposedStringWithCanonicalMapping
+        func norm(_ s: String) -> String { s.filter { !$0.isWhitespace }.precomposedStringWithCanonicalMapping }
+        let got = norm(folder), want = norm(expectedFolder(displayName))
+        return got != want && got.hasPrefix(want)
     }
 
     /// Display names taken by CloudStorage folders (their names, as listed in ~/Library/CloudStorage).
@@ -63,7 +72,7 @@ public enum DomainNaming {
         if !typed.isEmpty { return taken.contains(typed.lowercased()) ? .failure(.name(typed)) : .success(typed) }
         let h = host(a)
         let sameHost = accounts.contains { $0.id != a.id && host($0) == h }
-        let short = prefix + h, long = prefix + "\(a.username) on \(h)"
+        let short = h, long = "\(a.username) (\(h))"
         let base = sameHost || taken.contains(short.lowercased()) ? long : short
         var name = base, n = 2
         while taken.contains(name.lowercased()) { name = "\(base) (\(n))"; n += 1 }

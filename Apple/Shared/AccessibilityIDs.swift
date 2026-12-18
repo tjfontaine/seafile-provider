@@ -29,7 +29,6 @@ public enum A11yID {
         public static let lastErrorClose = "\(prefix).lastError.close"
         /// The menu bar item itself (its glyph, label and tooltip; findings 102, 103).
         public static let statusItem = "\(prefix).statusItem"
-        public static func accountRestore(_ accountID: String) -> String { "\(account(accountID)).restoreDeleted" }
 
         public static func account(_ accountID: String) -> String { "\(prefix).account.\(accountID)" }
         public static func accountName(_ accountID: String) -> String { "\(account(accountID)).name" }
@@ -74,6 +73,10 @@ public enum A11yID {
         /// Shown instead of Sign out while the account is signed out (finding 91); opens the pre-filled sign-in.
         public static func signIn(_ accountID: String) -> String { "\(account(accountID)).signIn" }
         public static func remove(_ accountID: String) -> String { "\(account(accountID)).remove" }
+        /// Restore Deleted Files is in Settings, so its id is too (finding 145: it had the menu's).
+        public static func restoreDeleted(_ accountID: String) -> String { "\(account(accountID)).restoreDeleted" }
+        /// A row of the Accounts list (finding 144).
+        public static func accountRow(_ accountID: String) -> String { "\(accounts).row.\(accountID)" }
         public static func removeConfirm(_ accountID: String) -> String { "\(account(accountID)).remove.confirm" }
         public static func removeCancel(_ accountID: String) -> String { "\(account(accountID)).remove.cancel" }
     }

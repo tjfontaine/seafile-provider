@@ -111,3 +111,6 @@ swiftui/view/modifier(_:)
 swiftui/menu
 swiftui/primitivebuttonstyle/bordered
 swiftui/view/onexitcommand(perform:)
+swiftui/view/linelimit(_:)-513mb
+swiftui/view/truncationmode(_:)
+swiftui/text/truncationmode

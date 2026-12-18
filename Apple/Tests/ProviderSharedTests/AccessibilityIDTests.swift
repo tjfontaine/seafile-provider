@@ -34,7 +34,7 @@ import Testing
             A11yID.Menu.addAccount, A11yID.Settings.addAccount, A11yID.Settings.signIn(a), A11yID.Onboarding.signInAgain(a),
             A11yID.Onboarding.signInAgainOffer,
             // HIG batch (findings 100-138)
-            A11yID.Menu.lastErrorAction, A11yID.Menu.lastErrorClose, A11yID.Menu.statusItem, A11yID.Menu.accountRestore(a),
+            A11yID.Menu.lastErrorAction, A11yID.Menu.lastErrorClose, A11yID.Menu.statusItem, A11yID.Settings.restoreDeleted(a), A11yID.Settings.accountRow(a),
             A11yID.Menu.importJobStop("j1"), A11yID.Menu.importJobRetry("j1"), A11yID.Menu.importJobShow("j1"),
             A11yID.Settings.general, A11yID.Settings.accounts, A11yID.Settings.accountList, A11yID.Settings.removeSelected,
             A11yID.Settings.diagnostics, A11yID.Settings.removedFolderShow, A11yID.Settings.alternateProblem(a),
@@ -125,5 +125,16 @@ import Testing
         #expect(src.contains(".onExitCommand"))
         #expect(src.contains("work?.cancel()"))
         #expect(!src.contains("Task { await check() }") && !src.contains("Task { await signIn("))
+    }
+
+    /// Finding 145: Settings controls use Settings ids (Restore Deleted Files had the menu's), and the
+    /// Accounts list rows have their own (144).
+    @Test func settingsUsesSettingsIdentifiers() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let src = try String(contentsOf: apple.appendingPathComponent("App/SettingsView.swift"), encoding: .utf8)
+        #expect(!src.contains("A11yID.Menu."))
+        #expect(src.contains("A11yID.Settings.accountRow(a.id)"))
+        #expect(A11yID.Settings.restoreDeleted("acct-1") == "seafile.settings.account.acct-1.restoreDeleted")
+        #expect(A11yID.Settings.accountRow("acct-1") == "seafile.settings.accounts.row.acct-1")
     }
 }

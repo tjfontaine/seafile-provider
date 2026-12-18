@@ -235,6 +235,40 @@ public enum RemoveAccountText {
     }
 
     public static func done(folder: String) -> String { "Changes that weren't uploaded were saved to “\(folder)”." }
+    public static func done(folder: String, in location: String) -> String {
+        "Changes that weren't uploaded were saved to “\(folder)” in \(location)."
+    }
+    public static let doneNothingKept = "Removed. Everything was already on the server."
+}
+
+/// What Remove Account tells the person afterwards (finding 142). The system returns a URL for the
+/// preserved changes even when there were none, and that folder may not exist (seen on the Mac: a
+/// "Seafile-Collide (<date>)" that was nowhere). Only a folder that exists and holds something is named.
+public enum RemovedAccount: Equatable, Sendable {
+    case nothingKept
+    case keptChanges(URL)
+
+    public static func outcome(_ returned: URL?, fileManager: FileManager = .default) -> RemovedAccount {
+        guard let u = returned else { return .nothingKept }
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: u.path, isDirectory: &isDir) else { return .nothingKept }
+        if !isDir.boolValue {
+            let size = (try? fileManager.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.intValue ?? 0
+            return size > 0 ? .keptChanges(u) : .nothingKept
+        }
+        let entries = ((try? fileManager.contentsOfDirectory(atPath: u.path)) ?? []).filter { $0 != ".DS_Store" }
+        return entries.isEmpty ? .nothingKept : .keptChanges(u)
+    }
+
+    public var message: String {
+        switch self {
+        case .nothingKept: RemoveAccountText.doneNothingKept
+        case .keptChanges(let u): RemoveAccountText.done(folder: u.lastPathComponent, in: u.deletingLastPathComponent().path)
+        }
+    }
+
+    /// The folder for Show in Finder; nil when nothing was kept.
+    public var folder: URL? { if case .keptChanges(let u) = self { u } else { nil } }
 }
 
 extension AccountConfig {

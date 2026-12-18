@@ -385,21 +385,21 @@ extension MacRetestTests {
                       username: user, deviceName: "Test Mac")
     }
 
-    /// Findings 89, 97: a new account gets a name no other location has: "Seafile – <host>", or
-    /// "Seafile – <user> on <host>" when the host is already used (one @ at most: the user's own); the port
+    /// Findings 89, 97, 143: a new account gets a name no other location has: "<host>", or
+    /// "<user> (<host>)" when the host is already used (one @ at most: the user's own); the port
     /// only when it is not the default.
     @Test func f89_f97_newAccountsGetDistinctNames() {
         let a = Self.account("https://files.example.org", "ann@example.org", name: "Seafile")
         let b = Self.account("https://files.example.org", "bob@example.org")
-        #expect(DomainNaming.nameForNew(b, among: []) == .success("Seafile – files.example.org"))
-        #expect(DomainNaming.nameForNew(b, among: [a]) == .success("Seafile – bob@example.org on files.example.org"))
+        #expect(DomainNaming.nameForNew(b, among: []) == .success("files.example.org"))
+        #expect(DomainNaming.nameForNew(b, among: [a]) == .success("bob@example.org (files.example.org)"))
         let local = Self.account("http://127.0.0.1:8090", "user2@example.invalid")
-        #expect(DomainNaming.nameForNew(local, among: []) == .success("Seafile – 127.0.0.1:8090"))
+        #expect(DomainNaming.nameForNew(local, among: []) == .success("127.0.0.1:8090"))
         let std = Self.account("https://files.example.org:443", "carl@example.org")
-        #expect(DomainNaming.nameForNew(std, among: []) == .success("Seafile – files.example.org"))
+        #expect(DomainNaming.nameForNew(std, among: []) == .success("files.example.org"))
         // the automatic name never collides: a number is added
-        let taken: Set<String> = ["Seafile – files.example.org", "Seafile – bob@example.org on files.example.org"]
-        #expect(DomainNaming.nameForNew(b, among: [], reserved: taken) == .success("Seafile – bob@example.org on files.example.org (2)"))
+        let taken: Set<String> = ["files.example.org", "bob@example.org (files.example.org)"]
+        #expect(DomainNaming.nameForNew(b, among: [], reserved: taken) == .success("bob@example.org (files.example.org) (2)"))
         #expect(DomainNaming.nameForNew(b, among: [a]).map { $0.filter { $0 == "@" }.count } == .success(1))
     }
 
@@ -575,7 +575,49 @@ extension MacRetestTests {
         #expect(try store.load().map(\.id) == [first.id, second.id])
         #expect(!DomainNaming.folderCollided(nil, displayName: "Collide"))
         #expect(DomainNaming.folderCollided("Seafile-Collide 2", displayName: "Collide"))
+        // 143: the system drops spaces; that is not a collision
+        #expect(!DomainNaming.folderCollided("Seafile-MyFiles", displayName: "My Files"))
+        #expect(!DomainNaming.folderCollided("Seafile-Odd_Spelling", displayName: "Other"))
         #expect(!DomainNaming.folderCollided("Seafile-Caf\u{65}\u{301}", displayName: "Caf\u{e9}"))
+    }
+}
+
+// MARK: 142, 143 (Mac re-test of 49606bd)
+
+extension MacRetestTests {
+    /// Finding 143: the folder is "Seafile-<name>" without spaces ("Seafile – u on h" became
+    /// "Seafile-Seafile–uonh"). The automatic name carries no "Seafile" of its own and still reads as user
+    /// and host once the spaces are gone.
+    @Test func f143_automaticNameSurvivesTheFolderName() throws {
+        let a = Self.account("http://127.0.0.1:8090", "scratch-user4@example.invalid")
+        var b = Self.account("http://127.0.0.1:8090", "scratch-user5@example.invalid"); b.displayName = ""
+        let first = try DomainNaming.nameForNew(a, among: []).get()
+        var named = a; named.displayName = first
+        let second = try DomainNaming.nameForNew(b, among: [named]).get()
+        #expect(DomainNaming.expectedFolder(first) == "Seafile-127.0.0.1:8090")
+        #expect(DomainNaming.expectedFolder(second) == "Seafile-scratch-user5@example.invalid(127.0.0.1:8090)")
+        for n in [first, second] { #expect(!n.lowercased().contains("seafile")) }
+    }
+
+    /// Finding 142: "Changes that weren't uploaded were saved to …" named a folder that didn't exist. Only
+    /// a returned folder that exists and holds something is named; otherwise everything was on the server.
+    @Test func f142_removedAccountNamesOnlyARealFolder() throws {
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(RemovedAccount.outcome(nil) == .nothingKept)
+        #expect(RemovedAccount.outcome(dir.appendingPathComponent("Seafile-Collide (12-18-26 12:43 PM)")) == .nothingKept)
+        let empty = dir.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        try Data().write(to: empty.appendingPathComponent(".DS_Store"))
+        #expect(RemovedAccount.outcome(empty) == .nothingKept)
+        let kept = dir.appendingPathComponent("Seafile-Collide (kept)")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: kept.appendingPathComponent("notes.txt"))
+        let o = RemovedAccount.outcome(kept)
+        #expect(o == .keptChanges(kept) && o.folder == kept)
+        #expect(o.message == "Changes that weren't uploaded were saved to “Seafile-Collide (kept)” in \(dir.path).")
+        #expect(RemovedAccount.nothingKept.message == "Removed. Everything was already on the server.")
+        #expect(RemovedAccount.nothingKept.folder == nil)
     }
 }
 

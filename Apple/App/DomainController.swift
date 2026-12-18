@@ -1,4 +1,4 @@
-/// File Provider domains: one per account. Adding the domain makes Finder show "Seafile – <name>" under
+/// File Provider domains: one per account. Adding the domain makes Finder show "Seafile - <name>" under
 /// Locations; removing it removes the local replica (files not yet uploaded are kept by the system).
 enum DomainController {
     static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "domain")

@@ -3937,3 +3937,49 @@ nonisolated struct Menu<Label, Content> where Label : View, Content : View
 nonisolated func onExitCommand(perform action: (() -> Void)?) -> some View
 
 ```
+
+## lineLimit(_:)
+
+`swiftui/view/linelimit(_:)-513mb` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func lineLimit(_ number: Int?) -> some View
+
+```
+
+## truncationMode(_:)
+
+`swiftui/view/truncationmode(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func truncationMode(_ mode: Text.TruncationMode) -> some View
+
+```
+
+## Text.TruncationMode
+
+`swiftui/text/truncationmode` · Mac Catalyst 13.0+, macOS 10.15+
+
+Conforms to / inherits from: Equatable, Hashable, Sendable, SendableMetatype
+
+```swift
+enum TruncationMode
+```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/text/truncationmode/head`
+
+  ```swift
+  case head
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/text/truncationmode/middle`
+
+  ```swift
+  case middle
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/text/truncationmode/tail`
+
+  ```swift
+  case tail
+  ```

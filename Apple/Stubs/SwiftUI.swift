@@ -28,6 +28,7 @@ public struct StubView: View {
 }
 
 public struct Text: View {
+    public enum TruncationMode: Sendable { case head, tail, middle }
     public init<S: StringProtocol>(_ content: S) {}
     public init(verbatim content: String) {}
     public var body: Never { return stub() }
@@ -250,6 +251,8 @@ extension View {
     public func buttonStyle<S: PrimitiveButtonStyle>(_ style: S) -> StubView { StubView() }
     public func controlSize(_ size: ControlSize) -> StubView { StubView() }
     public func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> StubView { StubView() }
+    public func lineLimit(_ number: Int?) -> StubView { StubView() }
+    public func truncationMode(_ mode: Text.TruncationMode) -> StubView { StubView() }
     public func onExitCommand(perform action: (() -> Void)?) -> StubView { StubView() }
     public func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> StubView { StubView() }
     public func focused(_ condition: FocusState<Bool>.Binding) -> StubView { StubView() }

@@ -18,15 +18,18 @@ struct SettingsView: View {
         }
         .frame(minWidth: 620, idealWidth: 680, minHeight: 420)
         // where an account's unsynced changes went (finding 119)
-        .alert("Account Removed", isPresented: Binding(get: { model.removedFolder != nil }, set: { if !$0 { model.removedFolder = nil } })) {
-            Button("Show in Finder") {
-                if let u = model.removedFolder { NSWorkspace.shared.activateFileViewerSelecting([u]) }
-                model.removedFolder = nil
+        // a folder is named only if it exists and holds something (finding 142)
+        .alert("Account Removed", isPresented: Binding(get: { model.removed != nil }, set: { if !$0 { model.removed = nil } })) {
+            if let u = model.removed?.folder {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([u])
+                    model.removed = nil
+                }
+                .accessibilityIdentifier(A11yID.Settings.removedFolderShow)
             }
-            .accessibilityIdentifier(A11yID.Settings.removedFolderShow)
-            Button("OK", role: .cancel) { model.removedFolder = nil }
+            Button("OK", role: .cancel) { model.removed = nil }
         } message: {
-            Text(RemoveAccountText.done(folder: model.removedFolder?.lastPathComponent ?? ""))
+            Text(model.removed?.message ?? "")
         }
     }
 }
@@ -65,10 +68,15 @@ struct AccountsSettings: View {
             VStack(alignment: .leading, spacing: 0) {
                 List(selection: $selected) {
                     ForEach(model.accounts) { a in
+                        // one line each, cut in the middle, full text as a tooltip (finding 144: long names
+                        // wrapped mid-token)
                         VStack(alignment: .leading) {
-                            Text(a.displayName)
-                            Text(model.line(a)).font(.caption).foregroundStyle(.secondary)
+                            Text(a.displayName).lineLimit(1).truncationMode(.middle)
+                            Text(model.line(a)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }
+                        .help(a.displayName)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier(A11yID.Settings.accountRow(a.id))
                         .tag(a.id)
                     }
                 }
@@ -203,7 +211,7 @@ struct AccountDetail: View {
                                 Button(l.name) { model.openTrash(l, account: account) }
                             }
                         }
-                        .accessibilityIdentifier(A11yID.Menu.accountRestore(account.id))
+                        .accessibilityIdentifier(A11yID.Settings.restoreDeleted(account.id))
                     }
                 }
             } header: {
