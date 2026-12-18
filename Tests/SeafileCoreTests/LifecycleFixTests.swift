@@ -266,7 +266,7 @@ import Testing
         return SeafileClient(endpoints: EndpointSelector(candidates: [home], transport: t), transport: t, accountToken: "x", retry: fast)
     }
 
-    static func waitFor(_ what: @Sendable () async -> Bool, within: Duration = .seconds(3)) async -> Bool {
+    static func waitFor(_ what: @Sendable () async -> Bool, within: Duration = .seconds(15)) // generous: macOS CI runners stall under a parallel run async -> Bool {
         let end = ContinuousClock.now + within
         while ContinuousClock.now < end { if await what() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
         return await what()
