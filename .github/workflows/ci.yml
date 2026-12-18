@@ -22,17 +22,19 @@ jobs:
       SWIFT_VERSION: "6.4"
       DOCKER: docker
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev curl
-      - name: Swift toolchain (swiftly)
+      - name: Swift toolchain (swift.org tarball, signature checked)
         run: |
-          curl -fsSLO "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
-          tar zxf "swiftly-$(uname -m).tar.gz"
-          ./swiftly init --quiet-shell-followup --assume-yes --skip-install
-          . "${SWIFTLY_HOME_DIR:-$HOME/.local/share/swiftly}/env.sh"
-          swiftly install --use "$SWIFT_VERSION"
-          echo "${SWIFTLY_BIN_DIR:-$HOME/.local/share/swiftly/bin}" >> "$GITHUB_PATH"
+          v=6.4.4; base="https://download.swift.org/swift-$v-release/ubuntu2404/swift-$v-RELEASE"
+          f="swift-$v-RELEASE-ubuntu24.04.tar.gz"
+          curl -fsSLO "$base/$f" && curl -fsSLO "$base/$f.sig"
+          curl -fsSL https://swift.org/keys/all-keys.asc | gpg --batch --import -
+          gpg --batch --verify "$f.sig" "$f"
+          sudo mkdir -p /opt/swift && sudo tar -xzf "$f" -C /opt/swift --strip-components=1
+          echo /opt/swift/usr/bin >> "$GITHUB_PATH"
+          /opt/swift/usr/bin/swift --version
       - name: Build (includes Apple/ against AppleStubs)
         run: swift build --build-tests
       - name: Unit tests
@@ -56,7 +58,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Tools
         run: brew install xcodegen
       - name: SeafileCore tests
@@ -65,9 +67,31 @@ jobs:
         run: cd Apple && xcodegen generate
       - name: Build (unsigned)
         run: |
+          set +e
           xcodebuild build -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider \
-            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" | tail -50
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" > xcodebuild-build.log 2>&1
+          rc=$?; set -e
+          tail -50 xcodebuild-build.log
+          # Publish compiler errors as annotations (readable without a token on a public repo).
+          grep -E ': (error|fatal error):|^error:|\*\* .* FAILED \*\*' xcodebuild-build.log | sed "s#$PWD/##" | sort -u > errs.txt || true
+          if [ -s errs.txt ]; then
+            n=$(wc -l < errs.txt)
+            head -60 errs.txt | split -l 15 - chunk.
+            for c in chunk.*; do echo "::error title=xcodebuild build ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' "$c")"; done
+          fi
+          exit $rc
       - name: Shared module tests (unsigned)
         run: |
+          set +e
           xcodebuild test -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider \
-            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" | tail -50
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" > xcodebuild-test.log 2>&1
+          rc=$?; set -e
+          tail -50 xcodebuild-test.log
+          # Publish compiler errors as annotations (readable without a token on a public repo).
+          grep -E ': (error|fatal error):|^error:|\*\* .* FAILED \*\*' xcodebuild-test.log | sed "s#$PWD/##" | sort -u > errs.txt || true
+          if [ -s errs.txt ]; then
+            n=$(wc -l < errs.txt)
+            head -60 errs.txt | split -l 15 - chunk.
+            for c in chunk.*; do echo "::error title=xcodebuild test ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' "$c")"; done
+          fi
+          exit $rc
