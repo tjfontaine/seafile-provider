@@ -19,6 +19,20 @@ public enum AppCommand: Codable, Sendable, Equatable {
     /// The notification server pushed a change for this library to the app: sync it now, ahead of the
     /// catch-up's rate limit (finding 72b).
     case syncLibrary(String)
+    /// The app saw the library list change: refresh it now. The extension's own inbox loop runs this too,
+    /// and signals through its own manager, so a new library shows even when the app's signal is lost
+    /// (finding 84).
+    case refreshLibraries
+}
+
+/// What the app posts to the extension's inbox for what its watcher saw (findings 72b, 84).
+public enum WatchCommands {
+    public static func commands(for reason: ServerWatch.Reason) -> [AppCommand] {
+        switch reason {
+        case .pushed(let repo): return [.syncLibrary(repo.value)]
+        case .libraries, .firstLook: return [.refreshLibraries]
+        }
+    }
 }
 
 public struct CommandInbox: Sendable {
@@ -117,6 +131,8 @@ extension SyncEngine {
                     await setHiddenLibraries(Set(ids.compactMap(RepoID.init))); signal = true
                 case .resetChangeLog:
                     try await store.resetChangeLog(); signal = true // a new epoch: every anchor expires (31)
+                case .refreshLibraries:
+                    if try await refreshLibraries() { signal = true }
                 case .syncLibrary(let id):
                     if let repo = RepoID(id), try await syncIfOpened(repo) > 0 { signal = true }
                 }

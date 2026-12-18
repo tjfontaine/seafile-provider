@@ -24,15 +24,52 @@ public enum DomainFormat {
         case removeAndAdd
     }
 
-    /// What to do for one account at launch. `stored`: the recorded format (nil: none, which for a domain
-    /// that exists means one made before this check, format 1). `escalated`: removeAndAdd was already done.
-    /// `registeredSyncsTrash`: what the registered domain reports (nil: unknown). After the steps the caller
-    /// records `current` (and `escalated` after removeAndAdd); a domain not registered gets the current
-    /// properties when it is added, so it only needs the record.
-    public static func plan(registered: Bool, stored: Int?, escalated: Bool, registeredSyncsTrash: Bool?) -> [Step] {
-        guard registered else { return [] }
-        if (stored ?? 1) < current { return [.reAdd, .reimport] }
-        if let t = registeredSyncsTrash, t != ProviderContainers.syncsTrash, !escalated { return [.removeAndAdd] }
-        return []
+    /// What to do for one account at launch, and whether the upgrade is complete once the steps ran.
+    public struct Plan: Sendable, Equatable {
+        public var steps: [Step]
+        /// The re-import is needed but waits: something is not on the server yet (finding 85). The format
+        /// is not recorded, so the next launch tries again.
+        public var deferred: Bool
+        public init(_ steps: [Step], deferred: Bool = false) { self.steps = steps; self.deferred = deferred }
+    }
+
+    /// `stored`: the recorded format (nil: none, which for a domain that exists means one made before this
+    /// check, format 1). `escalated`: removeAndAdd was already done. `registeredSyncsTrash`: what the
+    /// registered domain reports (nil: unknown). `pending`: items not on the server yet, the system's
+    /// pending set plus our journal's open and failed writes (nil: unknown).
+    ///
+    /// A whole-domain re-import, or a remove and add, runs only when nothing is pending (finding 85: the
+    /// re-import dropped a local item whose create had failed). After the steps the caller records
+    /// `current` unless `deferred` (and `escalated` after removeAndAdd); a domain not registered gets the
+    /// current properties when it is added, so it only needs the record.
+    public static func plan(registered: Bool, stored: Int?, escalated: Bool, registeredSyncsTrash: Bool?, pending: Int?) -> Plan {
+        guard registered else { return Plan([]) }
+        let safe = pending == 0
+        if (stored ?? 1) < current { return safe ? Plan([.reAdd, .reimport]) : Plan([.reAdd], deferred: true) }
+        if let t = registeredSyncsTrash, t != ProviderContainers.syncsTrash, !escalated {
+            return safe ? Plan([.removeAndAdd]) : Plan([], deferred: true)
+        }
+        return Plan([])
+    }
+}
+
+/// createItem with `mayAlreadyExist` and no contents (Apple: a re-import that "finds a local copy without
+/// any content"; nil as the created item makes the system delete its local copy).
+public enum ReimportMatch {
+    public enum Answer: Sendable, Equatable {
+        case existing(ItemID)
+        /// The item was ours (our identifier) and the server no longer has it: the system may drop it.
+        case drop
+        /// Never on the server (the system's own identifier, a create that failed): keep it and let the
+        /// system retry, never nil (finding 85).
+        case keep
+    }
+
+    /// Identifiers we hand out (`i:` items, `lib:` libraries); anything else was made by the system.
+    public static func isOurs(_ identifier: String) -> Bool { identifier.hasPrefix("i:") || identifier.hasPrefix("lib:") }
+
+    public static func noContent(match: ProviderItem?, template: String) -> Answer {
+        if let match { return .existing(match.id) }
+        return isOurs(template) ? .drop : .keep
     }
 }

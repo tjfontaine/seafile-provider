@@ -61,10 +61,17 @@ enum DomainController {
             let key = DomainFormat.key(a.id), resetKey = DomainFormat.escalatedKey(a.id)
             let registered = have.first { $0.identifier.rawValue == a.id }
             let stored = defaults.object(forKey: key) as? Int
-            let steps = DomainFormat.plan(registered: registered != nil, stored: stored, escalated: defaults.bool(forKey: resetKey),
-                                          registeredSyncsTrash: registered?.supportsSyncingTrash)
-            var ok = true
-            for step in steps {
+            // nothing may be waiting to upload while the domain is re-imported (finding 85): the system's
+            // pending set and our journal (the status file: open writes and failed ones)
+            let status = AppGroup.status(a.id).read()
+            let journal = status.map { $0.pendingUploads + $0.needsALook.count }
+            let system = registered == nil ? 0 : await systemPending(a)
+            let pending: Int? = journal.flatMap { j in system.map { j + $0 } }
+            let plan = DomainFormat.plan(registered: registered != nil, stored: stored, escalated: defaults.bool(forKey: resetKey),
+                                         registeredSyncsTrash: registered?.supportsSyncingTrash, pending: pending)
+            if plan.deferred { log.info("domain upgrade: re-import deferred, \(pending.map(String.init) ?? "unknown", privacy: .public) items not on the server yet") }
+            var ok = !plan.deferred
+            for step in plan.steps {
                 do {
                     switch step {
                     case .reAdd: try await add(a)
@@ -86,8 +93,46 @@ enum DomainController {
         }
     }
 
-    static func signal(_ account: AccountConfig) async {
-        try? await NSFileProviderManager(for: account.domain)?.signalEnumerator(for: .workingSet)
+    /// The manager for the domain as registered now (finding 84): after the upgrade's re-add, a manager
+    /// made from our own domain object stopped reaching the system until the app was relaunched.
+    static func manager(_ account: AccountConfig) async -> NSFileProviderManager? {
+        if let all = try? await NSFileProviderManager.domains(), let d = all.first(where: { $0.identifier.rawValue == account.id }) {
+            return NSFileProviderManager(for: d)
+        }
+        return NSFileProviderManager(for: account.domain)
+    }
+
+    /// Signals the working set; the result is logged publicly (finding 84: failures were swallowed).
+    @discardableResult
+    static func signal(_ account: AccountConfig) async -> Bool {
+        guard let m = await manager(account) else { log.error("signal: no manager for the domain"); return false }
+        do {
+            try await m.signalEnumerator(for: .workingSet)
+            log.info("signal: working set signalled")
+            return true
+        } catch {
+            log.error("signal failed: \(Redact.code(error), privacy: .public)")
+            return false
+        }
+    }
+
+    /// Items not on the server yet, as the system sees them (its pending set; Apple:
+    /// enumeratorForPendingItems, macOS 11.3). nil: could not be read.
+    static func systemPending(_ account: AccountConfig) async -> Int? {
+        guard let m = await manager(account) else { return nil }
+        let e = m.enumeratorForPendingItems()
+        let counter = PendingCounter()
+        e.enumerateItems(for: counter, startingAt: NSFileProviderPage(rawValue: Data()))
+        // an enumerator that never answers counts as unknown (the re-import then waits), not a hang
+        let n = await withTaskGroup(of: Int??.self) { g in
+            g.addTask { .some(await counter.result()) }
+            g.addTask { try? await Task.sleep(for: .seconds(10)); return nil }
+            let first = await g.next() ?? nil
+            g.cancelAll()
+            return first ?? nil
+        }
+        e.invalidate()
+        return n
     }
 
     /// The folder Finder shows for the account's root.
@@ -102,5 +147,35 @@ enum DomainController {
     /// Tells the system the extension's state was reset (for example after "Reset local state" in Diagnostics).
     static func reimport(_ account: AccountConfig) async throws {
         try await NSFileProviderManager(for: account.domain)?.reimportItems(below: .rootContainer)
+    }
+}
+
+/// Counts what the pending-set enumerator reports, page by page; nil on an error.
+final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var finished: Int?? = nil
+    private var waiter: CheckedContinuation<Int?, Never>?
+
+    func didEnumerate(_ updatedItems: [NSFileProviderItem]) { lock.lock(); count += updatedItems.count; lock.unlock() }
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?) { end(count) } // one page is enough to know "some"
+    func finishEnumeratingWithError(_ error: any Error) { end(nil) }
+
+    private func end(_ n: Int?) {
+        lock.lock()
+        if finished != nil { lock.unlock(); return }
+        finished = .some(n)
+        let w = waiter; waiter = nil
+        lock.unlock()
+        w?.resume(returning: n)
+    }
+
+    func result() async -> Int? {
+        await withCheckedContinuation { c in
+            lock.lock()
+            if let f = finished { lock.unlock(); c.resume(returning: f); return }
+            waiter = c
+            lock.unlock()
+        }
     }
 }

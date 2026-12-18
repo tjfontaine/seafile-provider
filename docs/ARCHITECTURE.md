@@ -128,7 +128,18 @@ nothing is lost if the extension isn't running.
   file contents or credentials.
 - Encrypted libraries are not synced (their keys would have to live on the Mac); they are listed with an
   "open in browser" action.
-- Nothing is ever deleted locally because of an ambiguous server state (ADR-001, rule 4).
+- Nothing is ever deleted locally because of an ambiguous server state (ADR-001, rule 4). A re-import
+  never answers nil for an item the server never had (the system would delete it), and the app's
+  whole-domain re-import waits while anything is not on the server yet (finding 85).
+- Downloaded files and Gatekeeper: macOS quarantine marks files from elsewhere, so Gatekeeper and Terminal
+  ask before opening an executable or a .command. The extension cannot set the attribute itself:
+  setxattr fails in the sandbox. The system's clone of a fetched temp file drops its attributes, so
+  `LSFileQuarantineEnabled` alone does not reach Finder. What remains is the item's
+  `extendedAttributes`, with `com.apple.quarantine` declared in
+  `NSExtensionFileProviderAdditionalSyncableExtendedAttributes` (Apple, NSFileProviderItem.h). Whether the
+  system applies that name is unconfirmed (handoff VERIFY 40). If it does not, files from a shared
+  library open without the "downloaded from the internet" prompt: a platform limit. The proposed
+  alternative is a notice in the app for executables in shared libraries (not built).
 
 ## Optional server-side improvements
 

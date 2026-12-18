@@ -24,6 +24,11 @@
 		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-nonui</string>
 		<key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).FileProviderExtension</string>
 		<key>NSExtensionFileProviderSupportsEnumeration</key><true/>
+		<!-- The quarantine is synced onto the files the system materializes (finding 79c; Apple,
+		     NSFileProviderItem.h extendedAttributes: names the heuristic would not sync go here).
+		     The system's clone of the temp file drops its attributes. VERIFY-ON-MAC (handoff VERIFY 40). -->
+		<key>NSExtensionFileProviderAdditionalSyncableExtendedAttributes</key>
+		<array><string>com.apple.quarantine</string></array>
 		<!-- The App Group the extension and app share (review finding 46). VERIFY-ON-MAC (handoff VERIFY 21). -->
 		<key>NSExtensionFileProviderDocumentGroup</key><string>$(APP_GROUP_ID)</string>
 		<!-- Non-UI custom actions (NSFileProviderCustomAction). VERIFY-ON-MAC: key placement and predicate syntax. -->

@@ -117,11 +117,21 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 // A re-import with no local content (Apple: mayAlreadyExist, url nil): matched by name, as
                 // there is nothing local to lose; no match means nil, and the system drops its empty copy.
                 // With content, the engine matches by content (finding 11) and by the replayed template.
+                // An item the server never had (the system's own identifier: a create that failed) is
+                // never answered nil, which would make the system delete it (finding 85): it is kept
+                // and retried.
                 if mayExist, url == nil, !isFolder {
                     let match = try await engine.existing(in: parent, name: name, isDirectory: false)
-                    done.value(match.map { FileProviderItem($0) }, [], false, nil)
+                    let answer = ReimportMatch.noContent(match: match, template: template)
+                    rt.log.info("re-import without content: \(String(describing: answer), privacy: .public)")
+                    switch answer {
+                    case .existing: done.value(match.map { FileProviderItem($0) }, [], false, nil)
+                    case .drop: done.value(nil, [], false, nil)
+                    case .keep: throw EngineError.keptLocal
+                    }
                     return
                 }
+                if mayExist { rt.log.info("re-import with content: matched by name and content, else created") }
                 // never fail a create for a missing staged body while the system's URL is there (finding 81)
                 if let s = body, let url { body = try rt.staging.ensure(s, from: url) }
                 handedOff = true

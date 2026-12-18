@@ -53,6 +53,7 @@ open class NSFileProviderManager: NSObject {
     open func getUserVisibleURL(for itemIdentifier: NSFileProviderItemIdentifier) async throws -> URL { stub() }
     open func temporaryDirectoryURL() throws -> URL { stub() }
     open func reimportItems(below itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
+    open func enumeratorForPendingItems() -> any NSFileProviderPendingSetEnumerator { stub() }
 }
 
 // not Sendable (Apple docs)
@@ -207,6 +208,13 @@ public protocol NSFileProviderEnumerator: NSObjectProtocol {
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor)
     func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void)
 }
+
+public protocol NSFileProviderPendingSetEnumerator: NSFileProviderEnumerator {
+    var domainVersion: NSFileProviderDomainVersion? { get }
+    var refreshInterval: TimeInterval { get }
+    var isMaximumSizeReached: Bool { get }
+}
+open class NSFileProviderDomainVersion: NSObject, @unchecked Sendable {}
 
 public protocol NSFileProviderEnumerating: NSObjectProtocol {
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator

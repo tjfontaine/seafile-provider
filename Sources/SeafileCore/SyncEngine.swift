@@ -54,6 +54,7 @@ public enum EngineError: Error, Equatable, Sendable {
     case encryptedLibrary
     case excludedFromSync           // junk files and symbolic links stay on this Mac (finding 42)
     case nameTaken                  // a move found the target name taken (finding 43)
+    case keptLocal                  // a re-import of an item the server never had: kept, retried (finding 85)
 }
 
 /// The core of the client: one per File Provider domain (account). Owns the identity map, the state

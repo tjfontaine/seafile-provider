@@ -35,6 +35,7 @@ public enum ProviderErrors {
             case .encryptedLibrary: return .encryptedLibrary
             case .excludedFromSync: return .excludedFromSync
             case .nameTaken: return .filenameCollision
+            case .keptLocal: return .cannotSynchronize("not on the server yet: kept on this Mac")
             }
         case let e as SeafileError:
             switch e {

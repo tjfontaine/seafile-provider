@@ -51,14 +51,18 @@ import Testing
     /// Finding 82: a domain from before the format check is re-added and re-imported once; one that is
     /// current is left alone; one still reporting trash syncing after that is reset once, never in a loop.
     @Test func f82_olderDomainsAreBroughtUpToDateOnce() {
+        typealias P = DomainFormat.Plan
+        func plan(_ registered: Bool, _ stored: Int?, _ escalated: Bool, _ trash: Bool?) -> P {
+            DomainFormat.plan(registered: registered, stored: stored, escalated: escalated, registeredSyncsTrash: trash, pending: 0)
+        }
         #expect(DomainFormat.current == 2)
-        #expect(DomainFormat.plan(registered: false, stored: nil, escalated: false, registeredSyncsTrash: nil).isEmpty)
-        #expect(DomainFormat.plan(registered: true, stored: nil, escalated: false, registeredSyncsTrash: nil) == [.reAdd, .reimport])
-        #expect(DomainFormat.plan(registered: true, stored: 1, escalated: false, registeredSyncsTrash: true) == [.reAdd, .reimport])
-        #expect(DomainFormat.plan(registered: true, stored: 2, escalated: false, registeredSyncsTrash: false).isEmpty)
-        #expect(DomainFormat.plan(registered: true, stored: 2, escalated: false, registeredSyncsTrash: nil).isEmpty)
-        #expect(DomainFormat.plan(registered: true, stored: 2, escalated: false, registeredSyncsTrash: true) == [.removeAndAdd])
-        #expect(DomainFormat.plan(registered: true, stored: 2, escalated: true, registeredSyncsTrash: true).isEmpty)
+        #expect(plan(false, nil, false, nil) == P([]))
+        #expect(plan(true, nil, false, nil) == P([.reAdd, .reimport]))
+        #expect(plan(true, 1, false, true) == P([.reAdd, .reimport]))
+        #expect(plan(true, 2, false, false) == P([]))
+        #expect(plan(true, 2, false, nil) == P([]))
+        #expect(plan(true, 2, false, true) == P([.removeAndAdd]))
+        #expect(plan(true, 2, true, true) == P([]))
         #expect(DomainFormat.key("a") != DomainFormat.escalatedKey("a"))
     }
 
@@ -112,6 +116,69 @@ import Testing
         reader.cancel()
     }
 
+    // MARK: 85, 84, 79c (Mac step 19 on ea94db1)
+
+    /// Finding 85: the whole-domain re-import (and a remove and add) waits while anything is not on the
+    /// server yet, or while that is unknown; the re-add alone still runs, and the format stays unrecorded.
+    @Test func f85_reimportWaitsForPendingItems() {
+        func plan(_ stored: Int?, _ trash: Bool?, _ pending: Int?) -> DomainFormat.Plan {
+            DomainFormat.plan(registered: true, stored: stored, escalated: false, registeredSyncsTrash: trash, pending: pending)
+        }
+        #expect(plan(1, nil, 0) == .init([.reAdd, .reimport]))
+        #expect(plan(1, nil, 1) == .init([.reAdd], deferred: true))
+        #expect(plan(nil, nil, nil) == .init([.reAdd], deferred: true))
+        #expect(plan(2, true, 3) == .init([], deferred: true))
+        #expect(plan(2, true, 0) == .init([.removeAndAdd]))
+        #expect(plan(2, false, 5) == .init([])) // up to date: nothing waits
+    }
+
+    /// Finding 85: a re-import with no content is never answered nil (the system then deletes the local
+    /// item) for an item the server never had: only for one that was ours and is gone.
+    @Test func f85_reimportNeverDropsWhatTheServerNeverHad() {
+        let mine = ProviderItem(id: .mint(), parent: .root, filename: "a", kind: .file, size: 1, mtime: Date(), contentVersion: Data(),
+                                metadataVersion: Data(), readOnly: false, pinned: false, hasLocalChanges: false, repo: repo, path: "/a", fileID: nil)
+        #expect(ReimportMatch.noContent(match: mine, template: "anything") == .existing(mine.id))
+        #expect(ReimportMatch.noContent(match: nil, template: ItemID.mint().raw) == .drop)
+        #expect(ReimportMatch.noContent(match: nil, template: ItemID.library(repo).raw) == .drop)
+        #expect(ReimportMatch.noContent(match: nil, template: "NSFileProviderItem-5C1F0B8E-0000-4000-8000-000000000000") == .keep)
+        #expect(ProviderErrors.classify(EngineError.keptLocal) != .noSuchItem)
+    }
+
+    /// Finding 84: a library change seen by the app is posted to the extension's inbox (which its own
+    /// loop drains and signals for), as well as signalled.
+    @Test func f84_libraryChangesArePostedToTheExtension() {
+        let change = HeadsChange(added: [repo], removed: [], moved: [])
+        #expect(String(describing: WatchCommands.commands(for: .libraries(change))).contains("refreshLibraries"))
+        #expect(String(describing: WatchCommands.commands(for: .firstLook)).contains("refreshLibraries"))
+        #expect(WatchCommands.commands(for: .pushed(repo)) == [.syncLibrary(repo.value)])
+    }
+
+    /// Finding 84: the extension's inbox command brings a new library in and asks for a signal.
+    @Test func f84_refreshCommandShowsANewLibrary() async throws {
+        let t = ProviderFixTests.Logging()
+        let store = try StateStore(path: nil)
+        let e = try await LifecycleFixTests.engine(t, store: store)
+        _ = try await e.refreshLibraries()
+        let other = RepoID("0f0e0d0c-0b0a-4908-8706-050403020100")!
+        let entry = #"{"id":"\#(other.value)","name":"PhaseC4","type":"repo","permission":"rw","encrypted":false,"version":1}"#
+        t.libraries.withLock { $0 = $0.replacingOccurrences(of: "[{", with: "[\(entry),{") }
+        #expect(await e.apply([.refreshLibraries]))
+        #expect(await e.item(.library(other))?.filename == "PhaseC4")
+    }
+
+    /// Finding 79c: the extension declares the quarantine as an attribute the system syncs onto its files
+    /// (Apple, NSFileProviderItem.h: NSExtensionFileProviderAdditionalSyncableExtendedAttributes), and every
+    /// file item carries it.
+    @Test func f79c_quarantineIsADeclaredSyncableAttribute() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Apple")
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: apple.appendingPathComponent("Extension/Info.plist")), format: nil) as? [String: Any]
+        let ext = plist?["NSExtension"] as? [String: Any]
+        #expect((ext?["NSExtensionFileProviderAdditionalSyncableExtendedAttributes"] as? [String])?.contains("com.apple.quarantine") == true)
+        let f = MacBringUpTests.item(.file)
+        #expect(f.extendedAttributes[QuarantineAttribute.name].map { QuarantineAttribute.isWellFormed(String(decoding: $0, as: UTF8.self)) } == true)
+    }
+
     /// Finding 72b: a pushed library is synced from the app's inbox command, ahead of the catch-up's limit.
     @Test func f72b_syncLibraryCommandRoundTrips() throws {
         let c = AppCommand.syncLibrary(repo.value)
@@ -161,6 +228,36 @@ extension MacBringUpScratchTests {
             let again = try await e2.create(in: .library(repo), name: "big1g.bin", isDirectory: false, stagedFile: try staging.stage(src), mtime: nil)
             #expect(again.id == item.id)
             #expect(try await c.listDirectory(repo, path: "/").map(\.name) == ["big1g.bin"])
+        } catch { try? await c.deleteLibrary(repo); throw error }
+        try await c.deleteLibrary(repo)
+    }
+
+    /// Finding 85: a local-only file whose create failed (here byte-identical to a file the server has
+    /// under another name, created moments before) comes back in the upgrade's re-import with its content
+    /// and ends up on the server under its own name: never absorbed into the other file, never dropped.
+    @Test func f85_localOnlyFileSurvivesTheReimport() async throws {
+        let c = try await Self.newClient()
+        let repo = try await c.createLibrary(name: "bringup-f85-\(UInt32.random(in: 0...UInt32.max))")
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        do {
+            let data = pseudoRandom(2_000_000, seed: 85)
+            let src = try MacRetestTests.file(dir, data)
+            let e = try await Self.freshEngine(c, dir)
+            _ = try await e.refreshLibraries()
+            let staging = StagingArea(directory: dir.appendingPathComponent("staging"))
+            let original = try await e.create(in: .library(repo), name: "big1g.bin", isDirectory: false, stagedFile: try staging.stage(src),
+                                              mtime: nil, template: "NSFileProviderItem-original")
+            // the re-import of the stuck duplicate: the system's own identifier, the same bytes, another name
+            let dup = try await e.create(in: .library(repo), name: "big1g 2.bin", isDirectory: false, stagedFile: try staging.stage(src),
+                                         mtime: nil, template: "NSFileProviderItem-duplicate")
+            #expect(dup.id != original.id && dup.filename == "big1g 2.bin")
+            #expect(try await c.listDirectory(repo, path: "/").map(\.name).sorted() == ["big1g 2.bin", "big1g.bin"])
+            // and the same template again (the system retrying it): still its own file, not a third one
+            let again = try await e.create(in: .library(repo), name: "big1g 2.bin", isDirectory: false, stagedFile: try staging.stage(src),
+                                           mtime: nil, template: "NSFileProviderItem-duplicate")
+            #expect(again.id == dup.id)
+            #expect(try await c.listDirectory(repo, path: "/").count == 2)
         } catch { try? await c.deleteLibrary(repo); throw error }
         try await c.deleteLibrary(repo)
     }

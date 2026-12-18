@@ -126,6 +126,56 @@ protocol NSFileProviderEnumerator : NSObjectProtocol
   func invalidate()
   ```
 
+## NSFileProviderPendingSetEnumerator
+
+`fileprovider/nsfileproviderpendingsetenumerator` · Mac Catalyst 16.0+, macOS 11.3+
+
+Conforms to / inherits from: NSFileProviderEnumerator, NSObjectProtocol
+
+```swift
+protocol NSFileProviderPendingSetEnumerator : NSFileProviderEnumerator
+```
+
+- Mac Catalyst 16.0+, macOS 11.3+ · `fileprovider/nsfileproviderpendingsetenumerator/domainversion`
+
+  ```swift
+  var domainVersion: NSFileProviderDomainVersion? { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 11.3+ · `fileprovider/nsfileproviderpendingsetenumerator/refreshinterval`
+
+  ```swift
+  var refreshInterval: TimeInterval { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `fileprovider/nsfileproviderpendingsetenumerator/ismaximumsizereached`
+
+  ```swift
+  var isMaximumSizeReached: Bool { get }
+  ```
+
+## NSFileProviderDomainVersion
+
+`fileprovider/nsfileproviderdomainversion` · Mac Catalyst 16.0+, macOS 11.3+
+
+Conforms to / inherits from: NSObject, CVarArg, Comparable, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSObjectProtocol, NSSecureCoding
+
+```swift
+class NSFileProviderDomainVersion
+```
+
+- Mac Catalyst 16.0+, macOS 11.3+ · `fileprovider/nsfileproviderdomainversion/next()`
+
+  ```swift
+  func next() -> NSFileProviderDomainVersion
+  ```
+
+- macOS 11.3+ · `fileprovider/nsfileproviderdomainversion/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
 ## NSFileProviderEnumerationObserver
 
 `fileprovider/nsfileproviderenumerationobserver` · Mac Catalyst 11.0+, macOS 11.0+

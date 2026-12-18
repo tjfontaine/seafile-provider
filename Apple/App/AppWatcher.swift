@@ -51,10 +51,10 @@ final class AppWatcher {
                 }
                 // a push names the library: the extension syncs it as soon as it drains its inbox, ahead
                 // of the catch-up's rate limit (finding 72b)
-                if case .pushed(let repo) = reason {
-                    log.info("server pushed a change")
-                    try? AppGroup.inbox(account.id).post(.syncLibrary(repo.value))
-                }
+                if case .pushed = reason { log.info("server pushed a change") }
+                // the extension also runs these from its own 15 s inbox loop and signals through its own
+                // manager, so the change shows even if this signal is lost (findings 72b, 84)
+                for c in WatchCommands.commands(for: reason) { try? AppGroup.inbox(account.id).post(c) }
                 await DomainController.signal(account)
             }
             watches[a.id] = w
