@@ -17,6 +17,8 @@ final class AppModel {
     @ObservationIgnored private var refresher: Task<Void, Never>?
     @ObservationIgnored private var clients: [String: SeafileClient] = [:]
     @ObservationIgnored let sso = SSOSession()
+    /// The account the onboarding window signs in again, pre-filled (finding 90); nil: a new account.
+    var signInAccount: AccountConfig?
 
     init() {
         if let problem = AppGroup.setupProblem {
@@ -81,7 +83,7 @@ final class AppModel {
         switch action {
         case .openFileProviderSettings: if let u = URL(string: Setup.fileProviderSettingsURL) { NSWorkspace.shared.open(u) }
         case .openLoginItemsSettings: SMAppService.openSystemSettingsLoginItems()
-        case .signIn: NotificationCenter.default.post(name: .showOnboarding, object: nil)
+        case .signIn: showSignIn(account)
         case .addDomainAgain:
             Task {
                 do { try await DomainController.add(account) } catch { lastError = OnboardingFailure(.addDomain, error).description }
@@ -111,9 +113,20 @@ final class AppModel {
     /// Menu bar summary across accounts.
     var menuLine: String {
         guard !accounts.isEmpty else { return "Not set up" }
-        if accounts.count == 1, let a = accounts.first { return status[a.id]?.line() ?? "Starting…" }
+        if accounts.count == 1, let a = accounts.first { return line(a) }
         let look = needsALookCount
-        return look > 0 ? "\(look) item\(look == 1 ? "" : "s") need a look" : "\(accounts.count) accounts"
+        return look > 0 ? Wording.needsALook(look) : Wording.count(accounts.count, "account") // finding 92
+    }
+
+    /// Signed out: no token in the keychain, or the extension's gate is closed (finding 91).
+    func isSignedOut(_ account: AccountConfig) -> Bool {
+        (try? credentials.read(account.credentialKey)) == nil || status[account.id]?.state == .signedOut
+    }
+
+    /// The account's status line; "Signed out" whenever it is, never "Up to date" (finding 91).
+    func line(_ account: AccountConfig) -> String {
+        if (try? credentials.read(account.credentialKey)) == nil { return "Signed out" }
+        return status[account.id]?.line() ?? "Starting…"
     }
 
     var needsALookCount: Int { status.values.reduce(0) { $0 + $1.needsALook.count } }
@@ -141,7 +154,27 @@ final class AppModel {
         try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).inspect(account)
     }
 
-    func finishSignIn(_ account: AccountConfig, password: String?) async throws {
+    /// Opens the onboarding window: for `account`, pre-filled to sign in again (finding 90); for nil, a
+    /// new account (finding 89).
+    func showSignIn(_ account: AccountConfig?) {
+        signInAccount = account
+        NotificationCenter.default.post(name: .showOnboarding, object: nil)
+    }
+
+    /// Signs in and saves the account. The same server and user is the account already stored
+    /// (AccountMatch, finding 90): its id, domain and token slot are re-used and the new token replaces
+    /// the old one. A new account gets a name no other account has (DomainNaming, finding 89). Returns the
+    /// account as saved.
+    @discardableResult
+    func finishSignIn(_ typed: AccountConfig, password: String?) async throws -> AccountConfig {
+        let (resolved, isNew) = AccountMatch.resolve(typed, among: accounts)
+        var account = resolved
+        var renames: [AccountConfig] = []
+        if isNew {
+            let all = accounts + [account]
+            account = DomainNaming.named(all).last ?? account
+            renames = DomainNaming.renamed(all).filter { $0.id != account.id }
+        }
         let flow = SignInFlow(transport: URLSessionTransport(), credentials: credentials)
         let client: SeafileClient
         do {
@@ -157,9 +190,22 @@ final class AppModel {
         // each step says what failed (finding 76): before, every failure read "Sign-in failed"
         do { try AppGroup.prepareSeal() } catch { throw OnboardingFailure(.keychain, error) } // before the account and its domain (finding 67)
         do { try AppGroup.accounts.upsert(account) } catch { throw OnboardingFailure(.saveAccount, error) }
+        // a second account on a host: the first one's automatic name becomes user@host too (finding 89)
+        for r in renames {
+            do { try AppGroup.accounts.upsert(r); await DomainController.rename(r) } catch { lastError = Redact.error(error) }
+        }
         reload()
-        do { try await DomainController.add(account) } catch { throw OnboardingFailure(.addDomain, error) }
+        let (registered, _) = await DomainController.state(account)
+        if isNew || registered == false {
+            do { try await DomainController.add(account) } catch { throw OnboardingFailure(.addDomain, error) }
+        } else {
+            // signing in again: the domain stays; the extension opens its gate and the system retries what
+            // failed with notAuthenticated (finding 91)
+            do { try AppGroup.inbox(account.id).post(.signedIn) } catch { lastError = Redact.error(error) }
+            await DomainController.signedIn(account)
+        }
         await checkSetup() // shows "Turn on Seafile in System Settings" while the new domain is off (finding 73)
+        return account
     }
 
     func signOut(_ account: AccountConfig) async {
@@ -207,7 +253,7 @@ final class AppModel {
         switch action {
         case .dismiss: post(.dismiss(needsALookID: item.id), to: account)
         case .retry: post(.retry(needsALookID: item.id), to: account)
-        case .signIn: NotificationCenter.default.post(name: .showOnboarding, object: nil)
+        case .signIn: showSignIn(account)
         case .openInBrowser:
             if let repo = item.itemID.flatMap({ ItemID(raw: $0).libraryRepo }) {
                 NSWorkspace.shared.open(WebLinks.url(server: account.primaryURL, repo: repo, libraryName: item.library, path: "/", kind: .library) ?? account.primaryURL)

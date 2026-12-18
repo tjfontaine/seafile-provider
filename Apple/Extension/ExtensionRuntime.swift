@@ -18,6 +18,8 @@ actor ExtensionRuntime {
     private var pushConnected = false
     private var active = 0
     private var account: AccountConfig?
+    /// Closed after a 401 the keychain could not fix; opened by a different token (finding 91).
+    private var gate = AuthGate()
 
     init(domainID: NSFileProviderDomainIdentifier, displayName: String) {
         self.domainID = domainID
@@ -48,6 +50,33 @@ actor ExtensionRuntime {
         let t = Task { try await self.bootstrap() }
         engineTask = t
         do { return try await t.value } catch { engineTask = nil; throw error }
+    }
+
+    /// The engine for a system request: answers notAuthenticated while the gate is closed, so the system
+    /// marks the domain as needing authentication (finding 91). Enumerations, fetches and writes go
+    /// through here; the item lookups and the anchor do not.
+    func ready() async throws -> SyncEngine {
+        let engine = try await engine()
+        try authCheck()
+        return engine
+    }
+
+    /// Throws `SeafileError.unauthorized` while the keychain still holds the token that failed.
+    func authCheck() throws {
+        guard gate.signedOut else { return }
+        do {
+            if try gate.check(token: currentToken()) {
+                log.info("signed in again: a new token is in the keychain")
+                Task { await self.signalWorkingSet() }
+            }
+        } catch {
+            writeSignedOut()
+            throw error
+        }
+    }
+
+    private func currentToken() -> String? {
+        try? KeychainCredentialStore().read(account?.credentialKey ?? AccountConfig.credentialKey(id: accountID))
     }
 
     private func bootstrap() async throws -> SyncEngine {
@@ -116,6 +145,7 @@ actor ExtensionRuntime {
     func drainInbox(_ engine: SyncEngine) async {
         let commands = AppGroup.extensionInbox(accountID).drain()
         guard !commands.isEmpty else { return }
+        if commands.contains(.signedIn) { gate.succeeded() } // signed in again in the app (finding 91)
         if await engine.apply(commands) { await signalWorkingSet() }
         await writeStatus(engine)
     }
@@ -147,12 +177,15 @@ actor ExtensionRuntime {
     }
 
     func setPush(_ on: Bool) { pushConnected = on }
-    func noteSynced() { lastSync = Date(); online = true }
+    func noteSynced() { lastSync = Date(); online = true; gate.succeeded() }
     func noteError(_ e: any Error) {
         let kind = ProviderErrors.classify(e)
         switch kind {
         case .serverUnreachable: online = false
-        case .notAuthenticated: writeSignedOut() // the keychain had no better token either (finding 28)
+        case .notAuthenticated:
+            // the keychain had no better token either (finding 28): signed out until it does (finding 91)
+            gate.failed(token: currentToken())
+            writeSignedOut()
         default: break
         }
         // the domain, code and case names are public; messages (URLs, names) stay private (finding 74)
@@ -163,7 +196,7 @@ actor ExtensionRuntime {
     func track<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
         active += 1
         defer { active -= 1 }
-        do { let v = try await body(); online = true; return v }
+        do { let v = try await body(); online = true; gate.succeeded(); return v }
         catch { noteError(error); throw error }
     }
 
@@ -175,13 +208,13 @@ actor ExtensionRuntime {
                               probeMillis: Dictionary(uniqueKeysWithValues: await engine.client.endpoints.lastProbe.compactMap { k, v in v.map { (k.host ?? "?", $0) } }),
                               checked: Date())
         }
-        let s = await engine.statusSnapshot(accountID: accountID, online: online, pushConnected: pushConnected, path: path, lastSync: lastSync, active: active)
+        let s = await engine.statusSnapshot(accountID: accountID, online: online, pushConnected: pushConnected, path: path, lastSync: lastSync, active: active,
+                                                signedOut: gate.signedOut)
         try? AppGroup.status(accountID).write(s)
     }
 
     func writeSignedOut() {
-        try? AppGroup.status(accountID).write(StatusSnapshot(accountID: accountID, state: .signedOut,
-                                                              needsALook: [NeedsALookItem(id: "signin", kind: .signInNeeded, library: "", path: "/", date: Date())]))
+        try? AppGroup.status(accountID).write(StatusSnapshot(accountID: accountID, state: .signedOut, needsALook: [NeedsALookItem.signIn()]))
     }
 
     /// Nothing outlives the extension instance (review finding 37): background loops, the watcher, the

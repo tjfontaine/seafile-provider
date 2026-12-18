@@ -2414,3 +2414,57 @@ struct NSFileProviderFileSystemFlags
 ```swift
 func loadView()
 ```
+
+## accessibilityIdentifier(_:)
+
+`swiftui/view/accessibilityidentifier(_:)` · Mac Catalyst 14.0+, macOS 11.0+
+
+```swift
+nonisolated func accessibilityIdentifier(_ identifier: String) -> ModifiedContent<Self, AccessibilityAttachmentModifier>
+```
+
+## accessibilityElement(children:)
+
+`swiftui/view/accessibilityelement(children:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func accessibilityElement(children: AccessibilityChildBehavior = .ignore) -> some View
+
+```
+
+## AccessibilityChildBehavior
+
+`swiftui/accessibilitychildbehavior` · Mac Catalyst 13.0+, macOS 10.15+
+
+Conforms to / inherits from: Equatable, Hashable
+
+```swift
+struct AccessibilityChildBehavior
+```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/accessibilitychildbehavior/combine`
+
+  ```swift
+  static let combine: AccessibilityChildBehavior
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/accessibilitychildbehavior/contain`
+
+  ```swift
+  static let contain: AccessibilityChildBehavior
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/accessibilitychildbehavior/ignore`
+
+  ```swift
+  static let ignore: AccessibilityChildBehavior
+  ```
+
+## onChange(of:initial:_:)
+
+`swiftui/view/onchange(of:initial:_:)-4psgg` · Mac Catalyst 17.0+, macOS 14.0+
+
+```swift
+nonisolated func onChange<V>(of value: V, initial: Bool = false, _ action: @escaping (V, V) -> Void) -> some View where V : Equatable
+
+```

@@ -63,7 +63,8 @@ public struct AccountConfig: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Keychain account name for this account's token.
-    public var credentialKey: String { "token:\(id)" }
+    public var credentialKey: String { Self.credentialKey(id: id) }
+    public static func credentialKey(id: String) -> String { "token:\(id)" }
 
     public enum Problem: Error, Equatable, Sendable {
         case notHTTP(String)

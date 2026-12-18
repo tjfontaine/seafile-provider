@@ -17,6 +17,7 @@ public enum A11yID {
         static let prefix = "\(root).menu"
         public static let window = "\(prefix).window"
         public static let setUp = "\(prefix).setUp"
+        public static let addAccount = "\(prefix).addAccount"
         public static let needsALook = "\(prefix).needsALook"
         public static let importFolder = "\(prefix).importFolder"
         public static let syncNow = "\(prefix).syncNow"
@@ -45,6 +46,7 @@ public enum A11yID {
         static let prefix = "\(root).settings"
         public static let startAtLogin = "\(prefix).startAtLogin"
         public static let noAccounts = "\(prefix).noAccounts"
+        public static let addAccount = "\(prefix).addAccount"
 
         public static func account(_ accountID: String) -> String { "\(prefix).account.\(accountID)" }
         public static func server(_ accountID: String) -> String { "\(account(accountID)).server" }
@@ -52,6 +54,8 @@ public enum A11yID {
         public static func alternateSave(_ accountID: String) -> String { "\(account(accountID)).alternate.save" }
         public static func library(_ accountID: String, repoID: String) -> String { "\(account(accountID)).library.\(repoID)" }
         public static func signOut(_ accountID: String) -> String { "\(account(accountID)).signOut" }
+        /// Shown instead of Sign out while the account is signed out (finding 91); opens the pre-filled sign-in.
+        public static func signIn(_ accountID: String) -> String { "\(account(accountID)).signIn" }
         public static func remove(_ accountID: String) -> String { "\(account(accountID)).remove" }
         public static func removeConfirm(_ accountID: String) -> String { "\(account(accountID)).remove.confirm" }
         public static func removeCancel(_ accountID: String) -> String { "\(account(accountID)).remove.cancel" }
@@ -78,6 +82,8 @@ public enum A11yID {
         public static let done = "\(prefix).done"
         public static let busy = "\(prefix).busy"
         public static let problem = "\(prefix).problem"
+        /// The "Sign in again to <name>" heading when signing in again to a stored account (finding 90).
+        public static func signInAgain(_ accountID: String) -> String { "\(prefix).signInAgain.\(accountID)" }
         public static func notice(step: String) -> String { "\(prefix).notice.\(step)" }
         public static func noticeButton(step: String) -> String { "\(notice(step: step)).button" }
     }

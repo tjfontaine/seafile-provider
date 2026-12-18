@@ -40,7 +40,7 @@ final class ContainerEnumerator: NSObject, NSFileProviderEnumerator, @unchecked 
         let obs = Unchecked(observer), rt = runtime, container = self.container, page = Unchecked(page)
         Task {
             do {
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 let items = try await rt.track { try await engine.children(of: container) }
                 Paging.deliver(items, page: page.value, to: obs.value)
             } catch {
@@ -71,7 +71,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
         let obs = Unchecked(observer), rt = runtime, page = Unchecked(page)
         Task {
             do {
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 // keyset pages over the store, no sync started (review finding 38): stable while items
                 // change between pages, and the first page does not wait for every library to sync
                 let (items, next) = try await engine.workingSetPage(after: Paging.cursor(page.value), limit: Paging.pageSize)
@@ -87,11 +87,12 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
         let obs = Unchecked(observer), rt = runtime, anchor = Unchecked(anchor)
         Task {
             do {
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 await rt.drainInbox(engine)
                 // the app's signal after a server change lands here, often in an extension that was just
                 // started: catch up first (bounded), then report (review finding 72)
                 await rt.catchUp(engine)
+                try await rt.authCheck() // a 401 during the catch-up is the system's answer too (finding 91)
                 switch try await engine.changes(after: anchor.value.rawValue) {
                 case .expired:
                     obs.value.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired) as NSError)

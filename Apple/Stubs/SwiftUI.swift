@@ -161,6 +161,7 @@ extension View {
                       idealHeight: CGFloat? = nil, maxHeight: CGFloat? = nil, alignment: Alignment = .center) -> StubView { StubView() }
     public func disabled(_ disabled: Bool) -> StubView { StubView() }
     public func onAppear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
+    public func onChange<V: Equatable>(of value: V, initial: Bool = false, _ action: @escaping (V, V) -> Void) -> StubView { StubView() }
     public func task(priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
     public func task<T: Equatable>(id value: T, priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
     public func onReceive<P: StubPublisher>(_ publisher: P, perform action: @escaping (P.Output) -> Void) -> StubView { StubView() }

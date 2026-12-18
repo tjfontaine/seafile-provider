@@ -116,6 +116,33 @@ enum DomainController {
         }
     }
 
+    /// After signing in again (finding 91): tells the system the notAuthenticated it was given is resolved
+    /// (Apple: signalErrorResolved, "As soon as you resolve the underlying error, call this method to tell
+    /// the system to retry the original action"), then signals the working set. Both are logged publicly.
+    /// VERIFY-ON-MAC (handoff VERIFY 47): the dump's needs-auth goes back to no.
+    static func signedIn(_ account: AccountConfig) async {
+        guard let m = await manager(account) else { log.error("signed in: no manager for the domain"); return }
+        do {
+            try await m.signalErrorResolved(NSFileProviderError(.notAuthenticated) as NSError)
+            log.info("signed in: notAuthenticated resolved")
+        } catch {
+            log.error("signed in: signalErrorResolved failed: \(Redact.code(error), privacy: .public)")
+        }
+        await signal(account)
+    }
+
+    /// Gives a registered domain a new name (finding 89): `add` again with the same identifier. Apple does
+    /// not say whether that renames a registered domain; it is never removed for a name (removing loses
+    /// the person's "on" switch in System Settings and re-downloads). VERIFY-ON-MAC (handoff VERIFY 45).
+    static func rename(_ account: AccountConfig) async {
+        do {
+            try await add(account)
+            log.info("rename: domain added again with its new name")
+        } catch {
+            log.error("rename: add failed: \(Redact.code(error), privacy: .public)")
+        }
+    }
+
     /// Items not on the server yet, as the system sees them (its pending set; Apple:
     /// enumeratorForPendingItems, macOS 11.3). nil: could not be read.
     static func systemPending(_ account: AccountConfig) async -> Int? {

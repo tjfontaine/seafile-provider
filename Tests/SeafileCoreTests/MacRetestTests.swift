@@ -375,3 +375,103 @@ extension MacBringUpScratchTests {
         try await c.deleteLibrary(repo)
     }
 }
+
+// MARK: 89-92 (Mac app UI checks on f664054)
+
+extension MacRetestTests {
+    static func account(_ server: String, _ user: String, id: String = UUID().uuidString.lowercased(), name: String = "",
+                        alternate: String? = nil) -> AccountConfig {
+        AccountConfig(id: id, displayName: name, primaryURL: URL(string: server)!, alternateURL: alternate.map { URL(string: $0)! },
+                      username: user, deviceName: "Test Mac")
+    }
+
+    /// Finding 89: every account's domain gets a name no other account has: "Seafile – <host>", and
+    /// "Seafile – <user>@<host>" for both once a host appears twice. A typed name is kept; the old
+    /// default "Seafile" counts as automatic.
+    @Test func f89_eachDomainGetsADistinctName() {
+        let a = Self.account("https://files.example.org", "ann@example.org", name: "Seafile")
+        #expect(DomainNaming.named([a]).map(\.displayName) == ["Seafile – files.example.org"])
+        let b = Self.account("https://files.example.org", "bob@example.org")
+        let c = Self.account("https://other.example.net:8443", "ann@example.org")
+        let named = DomainNaming.named([a, b, c]).map(\.displayName)
+        #expect(named == ["Seafile – ann@example.org@files.example.org", "Seafile – bob@example.org@files.example.org",
+                          "Seafile – other.example.net:8443"])
+        #expect(Set(named).count == 3)
+        // the second account on a host renames the first (automatic) one; a typed name is never renamed
+        #expect(DomainNaming.renamed([a, b]).map(\.id) == [a.id, b.id])
+        let typed = Self.account("https://files.example.org", "ann@example.org", name: "Work files")
+        #expect(DomainNaming.named([typed, b]).map(\.displayName) == ["Work files", "Seafile – bob@example.org@files.example.org"])
+        // a typed name another account already has falls back to the automatic one
+        let dup = Self.account("https://other.example.net", "carl@example.org", name: "work FILES")
+        #expect(DomainNaming.named([typed, dup]).last?.displayName == "Seafile – other.example.net")
+    }
+
+    /// Finding 90: signing in again to the same server and user re-uses the stored account (its id, so
+    /// its domain and token slot; its name and hidden libraries) and never adds a second one; another user
+    /// on the same server is a new account, even typed into a form pre-filled with the stored one's id.
+    @Test func f90_reauthMapsToTheExistingAccount() {
+        var stored = Self.account("https://files.example.org", "Ann@Example.org", name: "Seafile – files.example.org",
+                                  alternate: "https://vpn.example.org")
+        stored.hiddenLibraries = ["lib1"]
+        let typed = Self.account("https://FILES.example.org/", " ann@example.org ")
+        let (again, isNew) = AccountMatch.resolve(typed, among: [stored])
+        #expect(!isNew)
+        #expect(again.id == stored.id && again.credentialKey == stored.credentialKey)
+        #expect(again.displayName == stored.displayName && again.hiddenLibraries == ["lib1"])
+        // through the alternate address: the same account
+        #expect(AccountMatch.existing(for: Self.account("https://vpn.example.org", "ann@example.org"), among: [stored])?.id == stored.id)
+        // another user: new account; a pre-filled id of the stored account is replaced
+        let other = Self.account("https://files.example.org", "bob@example.org", id: stored.id)
+        let (made, otherIsNew) = AccountMatch.resolve(other, among: [stored])
+        #expect(otherIsNew && made.id != stored.id)
+        // another server: new account
+        #expect(AccountMatch.resolve(Self.account("https://elsewhere.example.org", "ann@example.org"), among: [stored]).isNew)
+    }
+
+    /// Finding 91: after a 401 the keychain could not fix, the state is "Signed out", never "Up to date",
+    /// every request answers notAuthenticated, and only a different token (or the app's signedIn
+    /// command) opens the gate again.
+    @Test func f91_signedOutIsCoherentAndMapsToNotAuthenticated() async throws {
+        #expect(StatusSnapshot.State.derive(signedOut: true, online: true, pending: 0, active: 0) == .signedOut)
+        #expect(StatusSnapshot.State.derive(signedOut: true, online: false, pending: 3, active: 1) == .signedOut)
+        #expect(StatusSnapshot.State.derive(signedOut: false, online: true, pending: 0, active: 0) == .upToDate)
+        #expect(StatusSnapshot.State.derive(signedOut: false, online: false, pending: 0, active: 0) == .offline)
+        #expect(StatusSnapshot.State.derive(signedOut: false, online: true, pending: 1, active: 0) == .syncing)
+
+        var gate = AuthGate()
+        #expect(try gate.check(token: "old") == false) // open: nothing to do
+        gate.failed(token: "old")
+        #expect(gate.signedOut)
+        do { try gate.check(token: "old"); Issue.record("the same token must stay refused") } catch {
+            #expect(ProviderErrors.classify(error) == .notAuthenticated)
+        }
+        do { try gate.check(token: nil); Issue.record("no token must stay refused") } catch {
+            #expect(ProviderErrors.classify(error) == .notAuthenticated)
+        }
+        #expect(try gate.check(token: "new") == true) // signed in again
+        #expect(!gate.signedOut)
+        gate.failed(token: "new"); gate.succeeded()
+        #expect(!gate.signedOut)
+        #expect(ProviderErrors.classify(SeafileError.unauthorized) == .notAuthenticated)
+        #expect(ProviderErrors.classify(SeafileError.server(status: 401, body: "")) == .notAuthenticated)
+
+        // the extension's status loop: online, nothing pending, gate closed -> "Signed out" with Sign in
+        let t = FakeTransport { r in try pong(r) ?? { throw Down() }() }
+        let e = try await LifecycleFixTests.engine(t)
+        let s = await e.statusSnapshot(accountID: "a", online: true, pushConnected: true, path: nil, lastSync: Date(), active: 0, signedOut: true)
+        #expect(s.state == .signedOut && s.line() == "Signed out")
+        #expect(s.needsALook.first?.kind == .signInNeeded)
+        let ok = await e.statusSnapshot(accountID: "a", online: true, pushConnected: true, path: nil, lastSync: Date(), active: 0)
+        #expect(ok.state == .upToDate)
+        // the app's command after signing in again is understood (and signals)
+        #expect(await e.apply([.signedIn]))
+    }
+
+    /// Finding 92: "1 item needs a look", "2 items need a look".
+    @Test func f92_countsInWords() {
+        #expect(Wording.needsALook(1) == "1 item needs a look")
+        #expect(Wording.needsALook(2) == "2 items need a look")
+        #expect(Wording.needsALook(0) == "0 items need a look")
+        #expect(Wording.count(1, "account") == "1 account" && Wording.count(3, "account") == "3 accounts")
+    }
+}

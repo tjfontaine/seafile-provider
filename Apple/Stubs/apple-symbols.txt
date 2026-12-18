@@ -54,3 +54,7 @@ appkit/nsworkspace/didwakenotification
 appkit/nsapplication/didbecomeactivenotification
 fileprovider/nsfileproviderfilesystemflags
 appkit/nsviewcontroller/loadview()
+swiftui/view/accessibilityidentifier(_:)
+swiftui/view/accessibilityelement(children:)
+swiftui/accessibilitychildbehavior
+swiftui/view/onchange(of:initial:_:)-4psgg

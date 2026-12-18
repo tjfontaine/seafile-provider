@@ -38,6 +38,11 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    /// The "Sign in again" entry (one per account).
+    public static func signIn(date: Date = Date()) -> NeedsALookItem {
+        NeedsALookItem(id: "signin", kind: .signInNeeded, library: "", path: "/", date: date)
+    }
+
     public var headline: String {
         let name = (path as NSString).lastPathComponent
         switch kind {
@@ -145,10 +150,14 @@ extension SyncEngine {
         return out.sorted { $0.date > $1.date }
     }
 
-    public func statusSnapshot(accountID: String, online: Bool, pushConnected: Bool, path: PathReport?, lastSync: Date?, active: Int) async -> StatusSnapshot {
+    /// `signedOut`: the extension's AuthGate is closed; the state is then always signedOut, never "Up to
+    /// date" (finding 91), and "Sign in again" leads the Needs-a-look list.
+    public func statusSnapshot(accountID: String, online: Bool, pushConnected: Bool, path: PathReport?, lastSync: Date?, active: Int,
+                               signedOut: Bool = false) async -> StatusSnapshot {
         let pending = (try? await store.journal(states: [.pending, .sent]).count) ?? 0
-        let look = (try? await needsALook()) ?? []
-        let state: StatusSnapshot.State = !online ? .offline : (pending > 0 || active > 0 ? .syncing : .upToDate)
+        var look = (try? await needsALook()) ?? []
+        if signedOut { look.insert(NeedsALookItem.signIn(), at: 0) }
+        let state = StatusSnapshot.State.derive(signedOut: signedOut, online: online, pending: pending, active: active)
         return StatusSnapshot(accountID: accountID, state: state, pendingUploads: pending, activeTransfers: active, lastSync: lastSync,
                               endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look)
     }

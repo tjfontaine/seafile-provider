@@ -13,6 +13,10 @@ struct SettingsView: View {
                 AccountSettings(model: model, account: account)
             }
             if model.accounts.isEmpty { Text("No accounts yet.").accessibilityIdentifier(A11yID.Settings.noAccounts) }
+            Section { // finding 89
+                Button("Add account…") { model.showSignIn(nil) }
+                    .accessibilityIdentifier(A11yID.Settings.addAccount)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 520)
@@ -52,8 +56,13 @@ struct AccountSettings: View {
                 .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
             }
             HStack {
-                Button("Sign out") { Task { await model.signOut(account) } }
-                    .accessibilityIdentifier(A11yID.Settings.signOut(account.id))
+                if model.isSignedOut(account) {
+                    Button("Sign in…") { model.showSignIn(account) } // pre-filled for this account (finding 90)
+                        .accessibilityIdentifier(A11yID.Settings.signIn(account.id))
+                } else {
+                    Button("Sign out") { Task { await model.signOut(account) } }
+                        .accessibilityIdentifier(A11yID.Settings.signOut(account.id))
+                }
                 Spacer()
                 Button("Remove account…") { confirmRemove = true }
                     .accessibilityIdentifier(A11yID.Settings.remove(account.id))

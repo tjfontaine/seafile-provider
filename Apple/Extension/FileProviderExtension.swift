@@ -61,7 +61,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let progress = Progress(totalUnitCount: 100)
         let t = Task {
             do {
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 guard let item = await engine.item(id), item.kind == .file else { throw EngineError.noSuchItem(id) }
                 progress.totalUnitCount = max(item.size, 1)
                 let dir = rt.temporaryDirectory()
@@ -113,7 +113,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             do {
                 // stays on this Mac without an error badge (review finding 42); junk names likewise (engine)
                 if isLink { throw EngineError.excludedFromSync }
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 // A re-import with no local content (Apple: mayAlreadyExist, url nil): matched by name, as
                 // there is nothing local to lose; no match means nil, and the system drops its empty copy.
                 // With content, the engine matches by content (finding 11) and by the replayed template.
@@ -175,7 +175,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             var handedOff = false
             defer { if !handedOff, let staged { try? FileManager.default.removeItem(atPath: staged) } }
             do {
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 guard var current = await engine.item(id) else { throw EngineError.noSuchItem(id) }
                 let plan = ModifyPlan.make(current: current, changed: changed, newName: name, newParent: parent, hasContents: staged != nil)
                 if failOnConflict, plan.uploadContents, !current.contentVersion.isEmpty, current.contentVersion != base {
@@ -224,7 +224,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let recursive = options.contains(.recursive)
         return run {
             do {
-                let engine = try await rt.engine()
+                let engine = try await rt.ready()
                 guard await engine.item(id) != nil else { done.value(nil); return } // already gone
                 let deleted = try await rt.track { try await engine.delete(id, baseContentVersion: base, recursive: recursive) }
                 // Refused (the server copy changed, or a library): the system brings the item back.

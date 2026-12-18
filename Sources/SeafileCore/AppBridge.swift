@@ -23,6 +23,9 @@ public enum AppCommand: Codable, Sendable, Equatable {
     /// and signals through its own manager, so a new library shows even when the app's signal is lost
     /// (finding 84).
     case refreshLibraries
+    /// The person signed in again (finding 91): the extension opens its AuthGate even if the server
+    /// handed back the same token, and signals.
+    case signedIn
 }
 
 /// What the app posts to the extension's inbox for what its watcher saw (findings 72b, 84).
@@ -135,6 +138,8 @@ extension SyncEngine {
                     if try await refreshLibraries() { signal = true }
                 case .syncLibrary(let id):
                     if let repo = RepoID(id), try await syncIfOpened(repo) > 0 { signal = true }
+                case .signedIn:
+                    signal = true // the runtime opened its gate before applying (finding 91)
                 }
             } catch {
                 await diagnostics.log(.error, "command", "\(c): \(error)")

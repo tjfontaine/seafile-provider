@@ -29,6 +29,8 @@ import Testing
             A11yID.Import.account, A11yID.Import.library, A11yID.Import.destination, A11yID.Import.cancel, A11yID.Import.start,
             A11yID.Diagnostics.report, A11yID.Diagnostics.copyReport, A11yID.Diagnostics.syncNow, A11yID.Diagnostics.rescan(a),
             A11yID.Action.title, A11yID.Action.message, A11yID.Action.close,
+            // findings 89-91: Add account, the pre-filled sign-in, the signed-out account's Sign in button
+            A11yID.Menu.addAccount, A11yID.Settings.addAccount, A11yID.Settings.signIn(a), A11yID.Onboarding.signInAgain(a),
         ]
     }
 
@@ -51,6 +53,8 @@ import Testing
         #expect(A11yID.NeedsALook.itemAction("i1", action: "signIn") == "seafile.needsALook.item.i1.signIn")
         // the same control for two accounts never collides
         #expect(A11yID.Settings.signOut(Self.account) != A11yID.Settings.signOut(Self.other))
+        #expect(A11yID.Settings.signIn(Self.account) == "seafile.settings.account.acct-1.signIn")
+        #expect(A11yID.Onboarding.signInAgain(Self.account) == "seafile.onboarding.signInAgain.acct-1")
         // a child is always under its parent's identifier
         #expect(A11yID.Menu.accountStatus(Self.account).hasPrefix(A11yID.Menu.account(Self.account) + "."))
         #expect(A11yID.Menu.accountNoticeButton(Self.account, step: "signIn").hasPrefix(A11yID.Menu.accountNotice(Self.account, step: "signIn")))

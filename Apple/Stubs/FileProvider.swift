@@ -50,6 +50,7 @@ open class NSFileProviderManager: NSObject {
     public enum DomainRemovalMode: Int, Sendable { case removeAll = 0, preserveDirtyUserData = 1, preserveDownloadedUserData = 2 }
     open class func domains() async throws -> [NSFileProviderDomain] { stub() }
     open func signalEnumerator(for containerItemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
+    open func signalErrorResolved(_ error: any Error) async throws { stub() }
     open func getUserVisibleURL(for itemIdentifier: NSFileProviderItemIdentifier) async throws -> URL { stub() }
     open func temporaryDirectoryURL() throws -> URL { stub() }
     open func reimportItems(below itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }

@@ -8,14 +8,14 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 10) {
             if model.accounts.isEmpty {
                 Text("Seafile isn't set up yet.").font(.headline)
-                Button("Set up…") { openWindow(id: WindowID.onboarding) }
+                Button("Set up…") { model.showSignIn(nil) }
                     .accessibilityIdentifier(A11yID.Menu.setUp)
             }
             ForEach(model.accounts) { account in
                 AccountBlock(model: model, account: account)
             }
             if model.needsALookCount > 0 {
-                Button("\(model.needsALookCount) item\(model.needsALookCount == 1 ? "" : "s") need a look…") {
+                Button("\(Wording.needsALook(model.needsALookCount))…") { // finding 92
                     openWindow(id: WindowID.needsALook)
                 }
                 .accessibilityIdentifier(A11yID.Menu.needsALook)
@@ -28,6 +28,10 @@ struct MenuView: View {
             HStack {
                 Button("Import folder…") { model.beginImport() }.disabled(model.accounts.isEmpty)
                     .accessibilityIdentifier(A11yID.Menu.importFolder)
+                if !model.accounts.isEmpty { // finding 89
+                    Button("Add account…") { model.showSignIn(nil) }
+                        .accessibilityIdentifier(A11yID.Menu.addAccount)
+                }
                 Button("Sync now") { model.syncNow() }.disabled(model.accounts.isEmpty)
                     .accessibilityIdentifier(A11yID.Menu.syncNow)
             }
@@ -69,7 +73,8 @@ struct AccountBlock: View {
                 Button("Browser") { model.openInBrowser(account) }
                     .accessibilityIdentifier(A11yID.Menu.accountBrowser(account.id))
             }
-            Text(model.status[account.id]?.line() ?? "Starting…").font(.caption).foregroundStyle(.secondary)
+            // "Signed out" whenever it is (finding 91)
+            Text(model.line(account)).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier(A11yID.Menu.accountStatus(account.id))
             // what the person still has to do (findings 73, 76)
             ForEach(model.notices[account.id] ?? [], id: \.message) { n in
