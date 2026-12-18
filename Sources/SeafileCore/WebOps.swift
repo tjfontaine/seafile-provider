@@ -40,24 +40,24 @@ extension SeafileClient {
     }
 
     public func makeDirectory(_ repo: RepoID, path: String) async throws {
-        _ = try await send("api2/repos/\(repo.value)/dir/", method: "POST", query: [.init(name: "p", value: nfc(path))],
+        _ = try await send("api2/repos/\(repo.value)/dir/", method: "POST", query: [.init(name: "p", value: path)],
                            headers: Self.formHeaders, body: form([("operation", "mkdir")]), idempotent: false)
     }
 
     public func rename(_ repo: RepoID, path: String, to newName: String, isDirectory: Bool) async throws {
         _ = try await send("api2/repos/\(repo.value)/\(isDirectory ? "dir" : "file")/", method: "POST",
-                           query: [.init(name: "p", value: nfc(path))], headers: Self.formHeaders,
-                           body: form([("operation", "rename"), ("newname", nfc(newName))]), idempotent: false)
+                           query: [.init(name: "p", value: path)], headers: Self.formHeaders,
+                           body: form([("operation", "rename"), ("newname", newName)]), idempotent: false)
     }
 
     /// Moves one file or folder to another folder (same or another library), keeping its name.
     public func move(_ repo: RepoID, path: String, toRepo: RepoID, toDir: String) async throws {
-        let p = nfc(path)
+        let p = path
         let parent = String(p[..<p.lastIndex(of: "/")!])
         let body = try JSONSerialization.data(withJSONObject: [
             "src_repo_id": repo.value, "src_parent_dir": parent.isEmpty ? "/" : parent,
             "src_dirents": [String(p[p.index(after: p.lastIndex(of: "/")!)...])],
-            "dst_repo_id": toRepo.value, "dst_parent_dir": nfc(toDir),
+            "dst_repo_id": toRepo.value, "dst_parent_dir": toDir,
         ])
         _ = try await send("api/v2.1/repos/sync-batch-move-item/", method: "POST", headers: ["Content-Type": "application/json"],
                            body: body, timeout: 600, idempotent: false)
@@ -66,7 +66,7 @@ extension SeafileClient {
     /// Deletes to the library trash (restorable from the web UI or `restoreFromTrash`).
     public func delete(_ repo: RepoID, path: String, isDirectory: Bool) async throws {
         _ = try await send("api2/repos/\(repo.value)/\(isDirectory ? "dir" : "file")/", method: "DELETE",
-                           query: [.init(name: "p", value: nfc(path))])
+                           query: [.init(name: "p", value: path)])
     }
 
     public func trash(_ repo: RepoID) async throws -> [TrashEntry] {
@@ -89,7 +89,7 @@ extension SeafileClient {
 
     /// Server-side thumbnail (images, HEIC on server 13; video only with the server's video option).
     public func thumbnail(_ repo: RepoID, path: String, size: Int) async throws -> Data {
-        try await send("api2/repos/\(repo.value)/thumbnail/", query: [.init(name: "p", value: nfc(path)), .init(name: "size", value: String(size))],
+        try await send("api2/repos/\(repo.value)/thumbnail/", query: [.init(name: "p", value: path), .init(name: "size", value: String(size))],
                        timeout: 30).body
     }
 
@@ -103,20 +103,50 @@ extension SeafileClient {
         }
     }
 
-    /// A fresh dirent for one path (after our own writes), or nil when nothing is there.
+    /// A fresh dirent for one path (after our own writes), or nil when nothing is there. The path is sent
+    /// as given (the server matches bytes); the name matches exactly, else by NFC (a name the server
+    /// spells differently). The returned dirent carries the server's own spelling of the name.
     public func dirent(_ repo: RepoID, path: String) async throws -> Dirent? {
-        let p = nfc(path)
-        let parent = String(p[..<p.lastIndex(of: "/")!])
-        let name = String(p[p.index(after: p.lastIndex(of: "/")!)...])
-        let o: [String: Any]?
-        do {
-            o = try json(try await send("api/v2.1/repos/\(repo.value)/dir/", query: [.init(name: "p", value: parent.isEmpty ? "/" : parent)])) as? [String: Any]
-        } catch SeafileError.notFound { return nil }
-        guard let d = (o?["dirent_list"] as? [[String: Any]])?.first(where: { ($0["name"] as? String).map(nfc) == name }),
-              let id = (d["id"] as? String).flatMap(ObjectID.init) else { return nil }
+        let parent = String(path[..<path.lastIndex(of: "/")!])
+        let name = String(path[path.index(after: path.lastIndex(of: "/")!)...])
+        let list: [Dirent]
+        do { list = try await listDirectory(repo, path: parent.isEmpty ? "/" : parent) } catch SeafileError.notFound { return nil }
+        return list.first { $0.name.unicodeScalars.elementsEqual(name.unicodeScalars) } ?? list.first { nfc($0.name) == nfc(name) }
+    }
+
+    /// One folder's entries as the server spells them.
+    public func listDirectory(_ repo: RepoID, path: String) async throws -> [Dirent] {
+        let o = try json(try await send("api/v2.1/repos/\(repo.value)/dir/", query: [.init(name: "p", value: path)])) as? [String: Any]
+        return (o?["dirent_list"] as? [[String: Any]] ?? []).compactMap(Self.webDirent)
+    }
+
+    /// Every entry below a folder, keyed by path relative to it ("a/b.txt"), from one recursive listing.
+    public func subtree(_ repo: RepoID, path: String) async throws -> [String: Dirent] {
+        let o = try json(try await send("api/v2.1/repos/\(repo.value)/dir/", query: [.init(name: "p", value: path), .init(name: "recursive", value: "1")])) as? [String: Any]
+        let base = path == "/" ? "" : path
+        var out: [String: Dirent] = [:]
+        for d in o?["dirent_list"] as? [[String: Any]] ?? [] {
+            guard let e = Self.webDirent(d) else { continue }
+            var pd = d["parent_dir"] as? String ?? path
+            if pd.hasSuffix("/") && pd != "/" { pd.removeLast() }
+            guard pd == path || pd.hasPrefix(base + "/") else { continue }
+            let rel = String(pd.dropFirst(base.count)).drop { $0 == "/" }
+            out[rel.isEmpty ? e.name : rel + "/" + e.name] = e
+        }
+        return out
+    }
+
+    static func webDirent(_ d: [String: Any]) -> Dirent? {
+        guard let name = d["name"] as? String, let id = (d["id"] as? String).flatMap(ObjectID.init) else { return nil }
         let isDir = (d["type"] as? String) == "dir"
         return Dirent(id: id, mode: isDir ? Dirent.directoryMode : Dirent.fileMode, mtime: (d["mtime"] as? NSNumber)?.int64Value ?? 0,
                       name: name, modifier: d["modifier_email"] as? String, size: isDir ? nil : (d["size"] as? NSNumber)?.int64Value ?? 0)
+    }
+
+    /// File ids of a file's recent versions, newest first (the library's commit history for that path).
+    public func fileHistory(_ repo: RepoID, path: String, limit: Int = 20) async throws -> [ObjectID] {
+        let o = try json(try await send("api/v2.1/repos/\(repo.value)/file/history/", query: [.init(name: "path", value: path), .init(name: "limit", value: String(limit))])) as? [String: Any]
+        return (o?["data"] as? [[String: Any]] ?? []).compactMap { ($0["rev_file_id"] as? String).flatMap(ObjectID.init) }
     }
 
     // MARK: block-level upload (dedup + resume without re-sending)
@@ -138,7 +168,9 @@ extension SeafileClient {
     }
 
     /// Commits a file from blocks already on the server (`upload-blks-api`, `commitonly`).
-    func commitBlocks(_ repo: RepoID, dir: String, name: String, hashed: ContentHasher.Result, replace: Bool, mtime: Date?) async throws -> ObjectID {
+    /// Returns the committed file id and the name the server stored (it differs from `name` when the
+    /// server kept both on a clash with `replace` off).
+    func commitBlocks(_ repo: RepoID, dir: String, name: String, hashed: ContentHasher.Result, replace: Bool, mtime: Date?) async throws -> (id: ObjectID, name: String?) {
         let url = try await link("upload-blks", repo, dir)
         var fields = [("parent_dir", dir), ("file_name", name), ("file_size", String(hashed.size)),
                       ("blockids", String(decoding: try JSONSerialization.data(withJSONObject: hashed.blockIDs.map(\.hex)), as: UTF8.self)),
@@ -153,19 +185,14 @@ extension SeafileClient {
             throw SeafileError.server(status: r.status, body: String(decoding: r.body.prefix(300), as: UTF8.self))
         }
         let o = try? JSONSerialization.jsonObject(with: r.body, options: [.fragmentsAllowed])
-        if let d = o as? [String: Any], let id = (d["id"] as? String).flatMap(ObjectID.init) { return id }
-        if let a = o as? [[String: Any]], let id = (a.first?["id"] as? String).flatMap(ObjectID.init) { return id }
+        if let d = o as? [String: Any], let id = (d["id"] as? String).flatMap(ObjectID.init) { return (id, d["name"] as? String) }
+        if let a = o as? [[String: Any]], let id = (a.first?["id"] as? String).flatMap(ObjectID.init) { return (id, a.first?["name"] as? String) }
         throw SeafileError.corrupt("upload-blks-api answered without an id")
     }
 
-    /// Uploads a file block by block: hash locally, send only the blocks the server lacks (several in
-    /// flight), then commit. A re-import or a resumed upload sends nothing it already has.
-    /// Creates only (`replace=0`): the server keeps both on a name clash. Updates use `upload(...)` with a
-    /// version precondition (or this path on a server with the expected_file_id extension).
-    public func uploadByBlocks(_ repo: RepoID, parentDir: String, name: String, source: any UploadSource,
-                               mtime: Date? = nil, maxInFlight: Int = 4,
-                               progress: (@Sendable (Int64) -> Void)? = nil) async throws -> UploadResult {
-        let hashed = try ContentHasher().hash(source)
+    /// Sends the blocks of `hashed` the server lacks (several in flight).
+    func pushBlocks(_ repo: RepoID, hashed: ContentHasher.Result, source: any UploadSource, maxInFlight: Int = 4,
+                    progress: (@Sendable (Int64) -> Void)? = nil) async throws {
         let missing = try await missingBlocks(repo, hashed.blockIDs)
         var offsets: [ObjectID: Int64] = [:]
         var off: Int64 = 0
@@ -188,14 +215,29 @@ extension SeafileClient {
                 if next < todo.count { launch() }
             }
         }
+    }
+
+    /// Uploads a file block by block: hash locally, send only the blocks the server lacks (several in
+    /// flight), then commit. A re-import or a resumed upload sends nothing it already has.
+    /// Creates only (`replace=0`): the server keeps both on a name clash. Updates use `upload(...)` with a
+    /// version precondition (or this path on a server with the expected_file_id extension).
+    public func uploadByBlocks(_ repo: RepoID, parentDir: String, name: String, source: any UploadSource,
+                               mtime: Date? = nil, maxInFlight: Int = 4, replace: Bool = false,
+                               progress: (@Sendable (Int64) -> Void)? = nil) async throws -> UploadResult {
+        let hashed = try ContentHasher().hash(source)
+        try await pushBlocks(repo, hashed: hashed, source: source, maxInFlight: maxInFlight, progress: progress)
         let dir = parentDir.hasSuffix("/") && parentDir != "/" ? String(parentDir.dropLast()) : parentDir
-        let fid = try await commitBlocks(repo, dir: dir, name: nfc(name), hashed: hashed, replace: false, mtime: mtime)
+        let (fid, stored) = try await commitBlocks(repo, dir: dir, name: name, hashed: hashed, replace: replace, mtime: mtime)
         guard fid == hashed.fileID else { throw SeafileError.corrupt("server file id \(fid) differs from local \(hashed.fileID)") }
-        let stored = try await dirent(repo, path: (dir == "/" ? "" : dir) + "/" + nfc(name))
-        let keptBoth = stored?.id != fid
-        var finalName = nfc(name)
-        if keptBoth, let s = try await findName(repo, dir: dir, fileID: fid, like: nfc(name)) { finalName = s }
-        return UploadResult(name: finalName, fileID: fid, size: hashed.size, keptBoth: keptBoth)
+        // The commit answer names what the server stored. An older server without the name: look for our
+        // content under our name, else under a keep-both name (never assume the requested name).
+        var finalName = stored
+        if finalName == nil {
+            let here = try await dirent(repo, path: (dir == "/" ? "" : dir) + "/" + name)
+            finalName = here?.id == fid ? here?.name : try await findName(repo, dir: dir, fileID: fid, like: name)
+        }
+        guard let finalName else { throw SeafileError.corrupt("committed \(name) but can't find it") }
+        return UploadResult(name: finalName, fileID: fid, size: hashed.size, keptBoth: !finalName.unicodeScalars.elementsEqual(name.unicodeScalars))
     }
 
     func findName(_ repo: RepoID, dir: String, fileID: ObjectID, like: String) async throws -> String? {

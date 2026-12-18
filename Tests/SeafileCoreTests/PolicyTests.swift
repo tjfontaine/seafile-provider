@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Synchronization
 @testable import SeafileCore
 
 @Suite struct PolicyTests {
@@ -194,7 +195,24 @@ final class Counter: @unchecked Sendable {
         _ = try await r.send(HTTPRequest(url: URL(string: "https://s.example.org/api2/repos/")!))
         _ = try await r.send(HTTPRequest(method: "POST", url: URL(string: "https://s.example.org/upload")!, body: Data(count: 11)))
         _ = try await r.send(HTTPRequest(url: URL(string: "https://s.example.org/seafhttp/repo/\(repo.value)/block/\(String(repeating: "a", count: 40))")!))
-        #expect(small.requests.count == 1 && big.requests.count == 2)
+        #expect(small.requests.count == 2 && big.requests.count == 1) // block reads stay in the foreground (finding 9)
+    }
+
+    /// Finding 9: while the server can't be reached, large bodies fail fast in the foreground instead of
+    /// queueing in the background session for hours; once it answers again they go back to bulk.
+    @Test func f09_routingFailsFastWhileOffline() async throws {
+        let up = Mutex(false)
+        let small = FakeTransport { _ in if up.withLock({ $0 }) { return HTTPResponse(status: 200) }; throw SeafileError.transport("offline") }
+        let big = FakeTransport { _ in HTTPResponse(status: 200) }
+        let r = RoutingTransport(primary: small, bulk: big, bulkBodyBytes: 10)
+        let upload = HTTPRequest(method: "POST", url: URL(string: "https://s.example.org/upload")!, body: Data(count: 11))
+        await #expect(throws: SeafileError.self) { _ = try await r.send(HTTPRequest(url: URL(string: "https://s.example.org/api2/ping/")!)) }
+        await #expect(throws: SeafileError.self) { _ = try await r.send(upload) }
+        #expect(big.requests.isEmpty)
+        up.withLock { $0 = true }
+        _ = try await r.send(HTTPRequest(url: URL(string: "https://s.example.org/api2/ping/")!))
+        _ = try await r.send(upload)
+        #expect(big.requests.count == 1)
     }
 
     @Test func stagingCopiesAndCleansOrphans() throws {

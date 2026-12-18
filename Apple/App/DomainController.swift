@@ -13,22 +13,21 @@ enum DomainController {
         d.supportsStringSearchRequest = true
     }
 
-    static func remove(_ account: AccountConfig) async throws {
-        try await NSFileProviderManager.remove(account.domain)
+    /// Signing out: edits not yet uploaded are kept by the system (it returns where it put them).
+    @discardableResult
+    static func remove(_ account: AccountConfig) async throws -> URL? {
+        try await NSFileProviderManager.remove(account.domain, mode: .preserveDirtyUserData)
     }
 
-    static func registeredIDs() async -> Set<String> {
-        let domains = (try? await NSFileProviderManager.domains()) ?? []
-        return Set(domains.map(\.identifier.rawValue))
-    }
-
-    /// Makes sure every account has its domain (after an update or a reset) and no stale domain is left.
-    static func reconcile(_ accounts: [AccountConfig]) async {
-        let have = await registeredIDs()
-        for a in accounts where !have.contains(a.id) { try? await add(a) }
-        let wanted = Set(accounts.map(\.id))
-        for id in have where !wanted.contains(id) {
-            try? await NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(rawValue: id), displayName: id))
+    /// Makes sure every account has its domain (after an update or a reset). A domain is removed only
+    /// when its account is positively gone (DomainReconcile), and then with its unsynced edits kept.
+    /// `accounts` is nil when the accounts file could not be read: then nothing is removed.
+    static func reconcile(_ accounts: [AccountConfig]?) async {
+        guard let have = try? await NSFileProviderManager.domains() else { return }
+        let plan = DomainReconcile.plan(registered: Set(have.map(\.identifier.rawValue)), accounts: accounts)
+        for a in accounts ?? [] where plan.add.contains(a.id) { try? await add(a) }
+        for d in have where plan.remove.contains(d.identifier.rawValue) {
+            _ = try? await NSFileProviderManager.remove(d, mode: .preserveDirtyUserData)
         }
     }
 

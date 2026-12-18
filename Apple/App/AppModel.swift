@@ -21,7 +21,7 @@ final class AppModel {
         }
         Task { [weak self] in
             guard let self else { return }
-            await DomainController.reconcile(self.accounts)
+            await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
             self.imports.resumeUnfinished { self.client(for: $0) }
         }
     }
@@ -93,7 +93,7 @@ final class AppModel {
     }
 
     func remove(_ account: AccountConfig) async {
-        try? await DomainController.remove(account)
+        _ = try? await DomainController.remove(account)
         try? credentials.delete(account.credentialKey)
         try? AppGroup.accounts.remove(account.id)
         clients[account.id] = nil

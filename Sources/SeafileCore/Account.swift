@@ -71,6 +71,12 @@ public struct AccountStore: Sendable {
         try e.encode(accounts).write(to: file, options: .atomic)
     }
 
+    /// nil when there is no accounts file (a fresh or unreachable container), as opposed to an empty list.
+    public func loadIfPresent() throws -> [AccountConfig]? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try load()
+    }
+
     public func account(_ id: String) throws -> AccountConfig? { try load().first { $0.id == id } }
 
     public func upsert(_ a: AccountConfig) throws {
@@ -162,4 +168,25 @@ public actor SignInFlow {
     }
 
     nonisolated public func signOut(_ account: AccountConfig) throws { try credentials.delete(account.credentialKey) }
+}
+
+/// What the app does with File Provider domains at launch. Removing a domain throws away its local
+/// replica, so it is only done for a domain whose account is positively gone: the accounts file was
+/// read, is not empty (an empty or missing list is what a reset or unreachable container looks like;
+/// signing out removes its domain itself) and does not name it. Callers remove with
+/// `.preserveDirtyUserData` so edits not yet uploaded are kept.
+public enum DomainReconcile {
+    public struct Plan: Equatable, Sendable {
+        public var add: [String]
+        public var remove: [String]
+    }
+
+    /// `accounts`: nil when the accounts file is missing or could not be read.
+    public static func plan(registered: Set<String>, accounts: [AccountConfig]?) -> Plan {
+        guard let accounts else { return Plan(add: [], remove: []) }
+        let wanted = Set(accounts.map(\.id))
+        let add = accounts.map(\.id).filter { !registered.contains($0) }
+        let remove = accounts.isEmpty ? [] : registered.subtracting(wanted).sorted()
+        return Plan(add: add, remove: remove)
+    }
 }

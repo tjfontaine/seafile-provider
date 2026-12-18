@@ -164,9 +164,7 @@ extension SyncEngine {
 
     /// Retries a failed write.
     public func retry(_ item: NeedsALookItem) async throws {
-        guard item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) else { return }
-        e.state = .pending; e.lastError = nil; e.updated = Date()
-        try await store.journalUpdate(e)
-        await recoverJournal()
+        guard item.id.hasPrefix("j") else { return }
+        try await retryEntry(String(item.id.dropFirst()))
     }
 }

@@ -54,6 +54,10 @@ public struct UploadOptions: Sendable {
     /// Set once the server runs the expected_file_id fileserver extension (see docs/ARCHITECTURE.md). Until then the
     /// precondition is checked by the client just before the write, which leaves a short race window.
     public var serverEnforcesPrecondition = false
+    /// Feature probe (review finding 7): send this as expected_file_id instead of the real one. The
+    /// client-side check still uses the real id. A server with the extension answers 409 naming the
+    /// current id (nothing written); a stock server ignores the field and performs the update.
+    public var probeExpectedFileID: ObjectID?
     public var mtime: Date?
     public init() {}
 }
@@ -62,13 +66,13 @@ extension SeafileClient {
     /// The fs object id of the file at `path` now, or nil when there is none.
     public func fileID(_ repo: RepoID, path: String) async throws -> ObjectID? {
         do {
-            let o = try json(try await send("api2/repos/\(repo.value)/file/detail/", query: [.init(name: "p", value: nfc(path))])) as? [String: Any]
+            let o = try json(try await send("api2/repos/\(repo.value)/file/detail/", query: [.init(name: "p", value: path)])) as? [String: Any]
             return (o?["id"] as? String).flatMap(ObjectID.init)
         } catch SeafileError.notFound { return nil }
     }
 
     func link(_ kind: String, _ repo: RepoID, _ dir: String) async throws -> URL {
-        let r = try await send("api2/repos/\(repo.value)/\(kind)-link/", query: [.init(name: "p", value: nfc(dir))])
+        let r = try await send("api2/repos/\(repo.value)/\(kind)-link/", query: [.init(name: "p", value: dir)])
         guard let s = try json(r) as? String, let u = URL(string: s) else { throw SeafileError.corrupt("no \(kind) link") }
         // The server builds the link from its configured name; keep the endpoint we chose (primary or alternate).
         let base = try await endpoints.select()
@@ -81,7 +85,7 @@ extension SeafileClient {
     /// Bytes of an interrupted chunked upload the server already holds (resume from here).
     public func uploadedBytes(_ repo: RepoID, parentDir: String, name: String) async throws -> Int64 {
         let r = try await send("api/v2.1/repos/\(repo.value)/file-uploaded-bytes/",
-                               query: [.init(name: "parent_dir", value: nfc(parentDir)), .init(name: "file_name", value: nfc(name))])
+                               query: [.init(name: "parent_dir", value: parentDir), .init(name: "file_name", value: name)])
         return ((try json(r) as? [String: Any])?["uploadedBytes"] as? NSNumber)?.int64Value ?? 0
     }
 
@@ -90,7 +94,6 @@ extension SeafileClient {
     public func upload(_ repo: RepoID, parentDir: String, name: String, source: any UploadSource,
                        precondition: WritePrecondition, options: UploadOptions = .init()) async throws -> UploadResult {
         let dir = parentDir.hasSuffix("/") && parentDir != "/" ? String(parentDir.dropLast()) : parentDir
-        let name = nfc(name)
         let path = (dir == "/" ? "" : dir) + "/" + name
         // Client-side precondition check; a server with the expected_file_id extension re-checks it atomically at commit time.
         let current = try await fileID(repo, path: path)
@@ -105,7 +108,7 @@ extension SeafileClient {
             isUpdate = true
             fields = [("target_file", path)]
             // Read by the expected_file_id extension (409 on mismatch); a stock server ignores unknown form fields.
-            fields.append(("expected_file_id", expected.hex))
+            fields.append(("expected_file_id", (options.probeExpectedFileID ?? expected).hex))
         }
         if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
         let url = try await link(isUpdate ? "update" : "upload", repo, dir)

@@ -42,6 +42,8 @@ open class NSFileProviderManager: NSObject {
     public init?(for domain: NSFileProviderDomain) { stub() }
     open class func add(_ domain: NSFileProviderDomain) async throws { stub() }
     open class func remove(_ domain: NSFileProviderDomain) async throws { stub() }
+    open class func remove(_ domain: NSFileProviderDomain, mode: DomainRemovalMode) async throws -> URL? { stub() }
+    public enum DomainRemovalMode: Int, Sendable { case removeAll = 0, preserveDirtyUserData = 1, preserveDownloadedUserData = 2 }
     open class func domains() async throws -> [NSFileProviderDomain] { stub() }
     open func signalEnumerator(for containerItemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
     open func getUserVisibleURL(for itemIdentifier: NSFileProviderItemIdentifier) async throws -> URL { stub() }
@@ -262,6 +264,8 @@ public struct NSFileProviderError: Error, Sendable {
         case notAuthenticated = -1000, filenameCollision = -1001, syncAnchorExpired = -1002 // pageExpired shares -1002 on the Mac
         case insufficientQuota = -1003, serverUnreachable = -1004, noSuchItem = -1005, deletionRejected = -1006
         case directoryNotEmpty = -1007, providerNotFound = -2001, cannotSynchronize = -2005
+        /// macOS 12.3. (Raw value not documented; nothing here depends on it.)
+        case versionNoLongerAvailable = -2006
         /// macOS 26. (Raw value not documented; nothing here depends on it.)
         case localVersionConflictingWithServer = -2010
         public static var pageExpired: Code { .syncAnchorExpired }

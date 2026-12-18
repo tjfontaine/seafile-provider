@@ -33,6 +33,19 @@ public struct FileLayout: Sendable, Equatable {
         return first..<(last + 1)
     }
 
+    /// The range a partial fetch serves for `range`: it covers `range` (clamped to the file), starts on a
+    /// multiple of `alignment` and ends on one too, or at end of file. Server blocks need not be aligned
+    /// (content-defined chunking), so this is computed from offsets, not from block boundaries.
+    public func alignedRange(covering range: Range<Int64>, alignment: Int) -> Range<Int64> {
+        let a = Int64(max(alignment, 1))
+        let lo = max(0, range.lowerBound), hi = min(size, range.upperBound)
+        guard lo < hi else { return 0..<0 }
+        let start = lo / a * a
+        let (up, over) = hi.addingReportingOverflow(a - 1)
+        let end = over ? size : min(size, up / a * a)
+        return start..<end
+    }
+
     private func firstIndex(_ pred: (Int64) -> Bool) -> Int {
         var lo = 0, hi = ends.count
         while lo < hi { let m = (lo + hi) / 2; if pred(ends[m]) { hi = m } else { lo = m + 1 } }

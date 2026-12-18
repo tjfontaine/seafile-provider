@@ -93,14 +93,17 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
         }
         return run {
+            // Until the engine takes the staged copy, it is ours to remove (finding 49).
+            var handedOff = false
+            defer { if !handedOff, let staged { try? FileManager.default.removeItem(atPath: staged) } }
             do {
                 if isLink { throw EngineError.notAllowed("symbolic links are not synced") }
                 let engine = try await rt.engine()
-                if mayExist, let existing = try await engine.children(of: parent).first(where: { $0.filename == nfc(name) && $0.isDirectory == isFolder }) {
-                    // Re-import after a domain reset: the item is already there; let the system fetch if it differs.
-                    if let staged { try? FileManager.default.removeItem(atPath: staged) }
-                    done.value(FileProviderItem(existing), [], !isFolder, nil); return
-                }
+                // mayAlreadyExist (re-import after a domain reset) needs nothing special (finding 11): the
+                // engine returns the existing item for the same content or a folder, and keeps both when
+                // the content differs. Never matched by name alone.
+                _ = mayExist
+                handedOff = true
                 let item = try await rt.track {
                     try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: staged, mtime: mtime)
                 }
@@ -129,6 +132,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
         }
         return run {
+            var handedOff = false
+            defer { if !handedOff, let staged { try? FileManager.default.removeItem(atPath: staged) } }
             do {
                 let engine = try await rt.engine()
                 guard var current = await engine.item(id) else { throw EngineError.noSuchItem(id) }
@@ -140,9 +145,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     current = try await rt.track { try await engine.move(id, toParent: m.parent, newName: m.name) }
                 }
                 if plan.uploadContents, let staged {
-                    current = try await rt.track { try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime) }
-                } else if let staged {
-                    try? FileManager.default.removeItem(atPath: staged)
+                    handedOff = true
+                    // failOnConflict is checked against the server too, not only our map (finding 47)
+                    current = try await rt.track {
+                        try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime, failOnConflict: failOnConflict)
+                    }
                 }
                 done.value(FileProviderItem(current), [], false, nil)
                 await rt.signalWorkingSet()
@@ -156,11 +163,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping ((any Error)?) -> Void) -> Progress {
         let done = Unchecked(completionHandler), rt = runtime, id = ItemID(identifier), base = version.contentVersion
+        let recursive = options.contains(.recursive)
         return run {
             do {
                 let engine = try await rt.engine()
                 guard await engine.item(id) != nil else { done.value(nil); return } // already gone
-                let deleted = try await rt.track { try await engine.delete(id, baseContentVersion: base) }
+                let deleted = try await rt.track { try await engine.delete(id, baseContentVersion: base, recursive: recursive) }
                 // Refused (the server copy changed, or a library): the system brings the item back.
                 done.value(deleted ? nil : NSFileProviderError(.deletionRejected) as NSError)
                 await rt.signalWorkingSet()

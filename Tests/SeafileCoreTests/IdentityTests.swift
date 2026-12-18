@@ -113,6 +113,7 @@ import Testing
             _ = try await step(&map, s, root, r)
             let tree = try await flatten(s, r)
             #expect(map.count == tree.count)
+            #expect(map.pathsAreUnique) // one id per (library, path): review finding 3
             for (p, e) in tree {
                 let id = try #require(map.id(repo: repo, path: p))
                 let rec = try #require(map.record(id))

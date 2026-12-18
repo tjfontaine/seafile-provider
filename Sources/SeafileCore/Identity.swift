@@ -22,7 +22,8 @@ public struct ItemRecord: Hashable, Sendable, Codable {
     public var id: ItemID
     public var repo: RepoID
     public var parent: ItemID
-    /// Library-relative path, NFC, starting with "/".
+    /// Library-relative path, starting with "/", exactly as the server spells it (its bytes are what API
+    /// calls must send: the server matches names byte for byte). Lookups compare NFC forms.
     public var path: String
     public var entry: DirentSnapshot
     /// The item has local changes not yet on the server: never report it deleted (ADR-001, rule 4).
@@ -62,6 +63,14 @@ public struct IdentityMap: Sendable, Codable {
     private(set) var byID: [ItemID: ItemRecord] = [:]
     private var byPath: [String: ItemID] = [:]       // "<repo>:<path>"
     private var childIndex: [ItemID: Set<ItemID>] = [:]
+    /// Paths of creates in flight ("<repo>:<nfc path>" -> the id the system gave the new item). A sync
+    /// running meanwhile must not mint a second id for the same path (review finding 3): server items
+    /// found there are held in `deferred` until the create finishes.
+    private var reserved: [String: ItemID] = [:]
+    private var deferred: [String: (repo: RepoID, path: String, entry: Dirent)] = [:]
+    /// File ids our own writes in flight will produce, per item: a sync that sees one of them is
+    /// seeing our own save, not an edit made elsewhere (review finding 16).
+    private var expecting: [ItemID: Set<String>] = [:]
     /// Ids written or removed since the last `drainChanges()` (what a persistent store must save).
     private var touched: Set<ItemID> = []
     private var removed: Set<ItemID> = []
@@ -95,6 +104,31 @@ public struct IdentityMap: Sendable, Codable {
         touched.removeAll()
     }
 
+    /// A create is in flight at `path` for `id` (see `reserved`).
+    public mutating func reserve(_ id: ItemID, repo: RepoID, path: String) { reserved[Self.key(repo, path)] = id }
+
+    /// The create at `path` finished (or gave up). A server item a sync found there meanwhile is added
+    /// now, unless the path is already taken (by our own item, when the create succeeded).
+    @discardableResult
+    public mutating func release(repo: RepoID, path: String) -> ItemRecord? {
+        let k = Self.key(repo, path)
+        reserved[k] = nil
+        guard let d = deferred.removeValue(forKey: k), byPath[k] == nil else { return nil }
+        let parent = id(repo: repo, path: Self.parentPath(d.path)) ?? .library(repo)
+        return add(repo: repo, path: d.path, entry: d.entry, parent: parent)
+    }
+
+    public mutating func expect(_ id: ItemID, fileID: ObjectID?) {
+        guard let f = fileID else { return }
+        expecting[id, default: []].insert(f.hex)
+    }
+
+    public mutating func unexpect(_ id: ItemID, fileID: ObjectID?) {
+        guard let f = fileID else { return }
+        expecting[id]?.remove(f.hex)
+        if expecting[id]?.isEmpty == true { expecting[id] = nil }
+    }
+
     public mutating func markDirty(_ id: ItemID, _ dirty: Bool = true) {
         guard byID[id] != nil else { return }
         byID[id]?.dirty = dirty
@@ -106,6 +140,12 @@ public struct IdentityMap: Sendable, Codable {
         guard var r = byID[id] else { return }
         r.entry = DirentSnapshot(entry)
         put(r)
+    }
+
+    /// Every record below a folder.
+    public func subtree(of id: ItemID) -> [ItemRecord] {
+        guard let r = byID[id] else { return [] }
+        return descendants(r.repo, r.path).compactMap { byID[$0] }
     }
 
     /// Removes an item (and its subtree) after our own successful delete.
@@ -128,63 +168,96 @@ public struct IdentityMap: Sendable, Codable {
         removed.insert(id)
     }
 
+    /// The one place records are written. Invariant: one id per (library, NFC path). Another id already
+    /// at the path is a stale record of something the server no longer has there: it is dropped (and
+    /// reported deleted), never left as a duplicate (review finding 3).
     private mutating func put(_ r: ItemRecord) {
-        if let old = byID[r.id], old.parent != r.parent { childIndex[old.parent]?.remove(r.id) }
+        let k = Self.key(r.repo, r.path)
+        if let other = byPath[k], other != r.id, let o = byID[other], Self.key(o.repo, o.path) == k {
+            for kid in descendants(o.repo, o.path) where kid != r.id { remove(kid) }
+            remove(other)
+        }
+        if let old = byID[r.id] {
+            if old.parent != r.parent { childIndex[old.parent]?.remove(r.id) }
+            let ok = Self.key(old.repo, old.path)
+            if ok != k, byPath[ok] == r.id { byPath[ok] = nil }
+        }
         byID[r.id] = r
-        byPath[Self.key(r.repo, r.path)] = r.id
+        byPath[k] = r.id
         childIndex[r.parent, default: []].insert(r.id)
         touched.insert(r.id)
         removed.remove(r.id)
     }
 
     /// Applies TreeDiff output for one library (in the order TreeDiff returns: renames, adds, modifies,
-    /// deletes) and returns what changed for the File Provider.
+    /// deletes) and returns what changed for the File Provider. A delete of a path that is also added
+    /// (a file replaced by a folder or the reverse) is applied first, so the new item gets a new id
+    /// instead of being deleted right after it was added (review finding 13).
     public mutating func apply(_ changes: [TreeChange], repo: RepoID) -> IdentityUpdate {
         var u = IdentityUpdate()
         func parentID(_ path: String) -> ItemID {
             let pp = Self.parentPath(path)
             return id(repo: repo, path: pp) ?? .library(repo)
         }
+        var addedKeys = Set<String>()
+        for c in changes { if case .added(let p, _) = c { addedKeys.insert(Self.key(repo, p)) } }
+        var ordered: [TreeChange] = []
+        for c in changes { if case .deleted(let p, _) = c, addedKeys.contains(Self.key(repo, p)) { ordered.append(c) } }
         for c in changes {
+            if case .deleted(let p, _) = c, addedKeys.contains(Self.key(repo, p)) { continue }
+            ordered.append(c)
+        }
+        /// A create of ours is in flight at this path and nothing is recorded there yet: hold the server's
+        /// item until the create finishes (release), so the path never gets two ids.
+        func held(_ path: String, _ entry: Dirent) -> Bool {
+            let k = Self.key(repo, path)
+            guard reserved[k] != nil, byPath[k] == nil else { return false }
+            deferred[k] = (repo, path, entry)
+            return true
+        }
+        for c in ordered {
             switch c {
             case .renamed(let from, let to, _, let new):
                 guard let iid = id(repo: repo, path: from), var r = byID[iid] else {
-                    if let existing = id(repo: repo, path: to), var r = byID[existing] {
+                    if let existing = id(repo: repo, path: to), var r = byID[existing], r.entry.isDirectory == new.isDirectory {
                         // we already moved it ourselves (moveLocal): just refresh the snapshot
-                        r.entry = DirentSnapshot(new); put(r); u.updated.append(r)
-                    } else {
+                        r.path = to; r.entry = DirentSnapshot(new); put(r); u.updated.append(r)
+                    } else if !held(to, new) {
                         u.updated.append(add(repo: repo, path: to, entry: new, parent: parentID(to)))
                     }
                     continue
                 }
                 let kids = descendants(repo, from)
+                let fromPath = r.path
                 remove(iid)
-                r.path = nfc(to); r.parent = parentID(to); r.entry = DirentSnapshot(new)
+                r.path = to; r.parent = parentID(to); r.entry = DirentSnapshot(new)
                 put(r)
                 u.updated.append(r)
                 for k in kids {
                     guard var kr = byID[k] else { continue }
                     remove(k)
-                    kr.path = nfc(to) + kr.path.dropFirst(nfc(from).count)
+                    kr.path = to + kr.path.dropFirst(fromPath.count)
                     put(kr) // parent ids are unchanged: they point at the moved items, which kept their ids
                 }
             case .added(let path, let entry):
-                if let existing = id(repo: repo, path: path), var r = byID[existing] {
+                if let existing = id(repo: repo, path: path), var r = byID[existing], r.entry.isDirectory == entry.isDirectory {
                     // already known (e.g. our own upload echoed back): update in place, keep the id
-                    r.entry = DirentSnapshot(entry); put(r); u.updated.append(r)
-                } else {
+                    r.path = path; r.entry = DirentSnapshot(entry); put(r); u.updated.append(r)
+                } else if !held(path, entry) {
                     u.updated.append(add(repo: repo, path: path, entry: entry, parent: parentID(path)))
                 }
             case .modified(let path, _, let new):
                 guard let iid = id(repo: repo, path: path), var r = byID[iid] else {
-                    u.updated.append(add(repo: repo, path: path, entry: new, parent: parentID(path)))
+                    if !held(path, new) { u.updated.append(add(repo: repo, path: path, entry: new, parent: parentID(path))) }
                     continue
                 }
-                if r.dirty && !r.entry.isDirectory { u.conflicts.append(r) } // server changed what we are editing
+                let ours = expecting[iid]?.contains(new.id.hex) == true || r.entry.id == new.id.hex
+                if r.dirty && !r.entry.isDirectory && !ours { u.conflicts.append(r) } // server changed what we are editing
                 r.entry = DirentSnapshot(new)
                 put(r)
                 u.updated.append(r)
             case .deleted(let path, _):
+                deferred[Self.key(repo, path)] = nil
                 guard let iid = id(repo: repo, path: path), let r = byID[iid] else { continue }
                 let kids = descendants(repo, path)
                 let dirtyKids = kids.compactMap { byID[$0] }.filter(\.dirty)
@@ -209,11 +282,15 @@ public struct IdentityMap: Sendable, Codable {
             put(r)
             u.updated[i] = r
         }
+        // an item displaced later in the list (one id per path) is reported deleted, not updated
+        let gone = u.updated.filter { byID[$0.id] == nil }.map(\.id)
+        u.updated.removeAll { byID[$0.id] == nil }
+        u.deleted += gone.filter { !u.deleted.contains($0) }
         return u
     }
 
     private mutating func add(repo: RepoID, path: String, entry: Dirent, parent: ItemID) -> ItemRecord {
-        let r = ItemRecord(id: .mint(), repo: repo, parent: parent, path: nfc(path), entry: DirentSnapshot(entry))
+        let r = ItemRecord(id: .mint(), repo: repo, parent: parent, path: path, entry: DirentSnapshot(entry))
         put(r)
         return r
     }
@@ -224,7 +301,7 @@ public struct IdentityMap: Sendable, Codable {
         let from = r.path
         let kids = descendants(r.repo, from)
         remove(id)
-        r.path = nfc(toPath)
+        r.path = toPath
         r.parent = self.id(repo: r.repo, path: Self.parentPath(toPath)) ?? .library(r.repo)
         put(r)
         for k in kids {
@@ -235,10 +312,19 @@ public struct IdentityMap: Sendable, Codable {
         }
     }
 
-    /// Registers an item we created ourselves under the identifier the system already gave it.
+    /// Registers an item we created ourselves under the identifier the system already gave it. Any other
+    /// id recorded at the path (a sync that ran while the create was in flight) is merged away: `put`
+    /// keeps one id per path.
     public mutating func adopt(_ id: ItemID, repo: RepoID, path: String, entry: Dirent) {
         let parent = self.id(repo: repo, path: Self.parentPath(path)) ?? .library(repo)
-        put(ItemRecord(id: id, repo: repo, parent: parent, path: nfc(path), entry: DirentSnapshot(entry)))
+        put(ItemRecord(id: id, repo: repo, parent: parent, path: path, entry: DirentSnapshot(entry)))
+    }
+
+    /// Every (library, NFC path) has at most one id (the invariant the property tests check).
+    public var pathsAreUnique: Bool {
+        var seen = Set<String>()
+        for r in byID.values { if !seen.insert(Self.key(r.repo, r.path)).inserted { return false } }
+        return seen.count == byPath.count && byPath.allSatisfy { byID[$0.value].map { Self.key($0.repo, $0.path) } == $0.key }
     }
 
     enum CodingKeys: String, CodingKey { case records }

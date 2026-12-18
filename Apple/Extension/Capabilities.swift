@@ -3,9 +3,10 @@
 
 // MARK: partial contents (large media opened by apps that read ranges)
 
-/// VERIFY-ON-MAC: whether the returned file must hold only the range's bytes (what we do) or the whole
-/// file sparse-filled at the range's offset. Our ranges are aligned to 8 MiB server blocks, which is a
-/// multiple of any power-of-two `alignment` up to 8 MiB; the last range may end at end of file.
+/// Apple's contract (fetchPartialContents discussion): the temp file holds the retrieved range at the
+/// same offset as in the original, the rest may be sparse; the range starts and ends on multiples of
+/// `alignment` (or ends at end of file); with `.strictVersioning` a version we cannot serve is
+/// `versionNoLongerAvailable`. The engine does all of that (EngineScratchTests.partialFetchIsSparseAlignedAndVersioned).
 extension FileProviderExtension: NSFileProviderPartialContentFetching {
     func fetchPartialContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion,
                               request: NSFileProviderRequest, minimalRange requestedRange: NSRange, aligningTo alignment: Int,
@@ -13,12 +14,13 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
                               completionHandler: @escaping (URL?, NSFileProviderItem?, NSRange, NSFileProviderMaterializationFlags, (any Error)?) -> Void) -> Progress {
         let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier)
         let want = Int64(requestedRange.location)..<Int64(requestedRange.location + requestedRange.length)
+        let version = requestedVersion.contentVersion, strict = options.contains(.strictVersioning)
         return run {
             do {
                 let engine = try await rt.engine()
                 let dir = rt.temporaryDirectory()
                 let url = dir.appendingPathComponent(UUID().uuidString)
-                let (item, got) = try await rt.track { try await engine.fetchPartial(id, range: want, to: url) }
+                let (item, got) = try await rt.track { try await engine.fetchPartial(id, range: want, alignment: alignment, version: version, strictVersion: strict, to: url) }
                 let range = NSRange(location: Int(got.lowerBound), length: Int(got.upperBound - got.lowerBound))
                 done.value(url, FileProviderItem(item), range, [], nil)
             } catch {

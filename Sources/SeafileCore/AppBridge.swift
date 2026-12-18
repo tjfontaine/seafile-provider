@@ -66,21 +66,43 @@ extension SyncEngine {
     }
 }
 
-/// Sends big transfers (large bodies, block downloads) through `bulk` (a background URLSession on the
-/// Mac, which keeps going when the extension is suspended) and everything else through `primary`.
+/// Sends large request bodies through `bulk` (a background URLSession on the Mac, which keeps going
+/// when the extension is suspended) and everything else through `primary` (review finding 9):
+/// block reads stay in the foreground (a reader is waiting, and cancelling must stop them at once),
+/// and while the last foreground request failed to reach the server, nothing goes to the background
+/// session (it would wait for the network for hours instead of failing).
 public struct RoutingTransport: HTTPTransport {
     public let primary: any HTTPTransport
     public let bulk: any HTTPTransport
     public let bulkBodyBytes: Int
+    private let reachable = LockedFlag(true)
     public init(primary: any HTTPTransport, bulk: any HTTPTransport, bulkBodyBytes: Int = 4 << 20) {
         self.primary = primary; self.bulk = bulk; self.bulkBodyBytes = bulkBodyBytes
     }
     public static func isBulk(_ r: HTTPRequest, bulkBodyBytes: Int) -> Bool {
         if let b = r.body, b.count >= bulkBodyBytes { return true }
-        return r.method == "GET" && r.url.path.contains("/seafhttp/repo/") && r.url.path.contains("/block/")
+        return false
     }
     public func send(_ r: HTTPRequest) async throws -> HTTPResponse {
-        try await (Self.isBulk(r, bulkBodyBytes: bulkBodyBytes) ? bulk : primary).send(r)
+        if Self.isBulk(r, bulkBodyBytes: bulkBodyBytes) && reachable.value { return try await bulk.send(r) }
+        do {
+            let resp = try await primary.send(r)
+            reachable.value = true
+            return resp
+        } catch {
+            if ProviderErrors.classify(error) == .serverUnreachable { reachable.value = false }
+            throw error
+        }
+    }
+}
+
+final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: Bool
+    init(_ v: Bool) { self.v = v }
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return v }
+        set { lock.lock(); v = newValue; lock.unlock() }
     }
 }
 

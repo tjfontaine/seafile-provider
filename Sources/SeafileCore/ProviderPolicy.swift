@@ -11,6 +11,9 @@ public enum ProviderErrorKind: Sendable, Equatable {
     case noSuchItem                // the item is gone on the server
     case filenameCollision         // only when we choose not to keep both
     case versionMismatch           // the system's base version is stale: it re-fetches and retries
+    case versionNoLongerAvailable  // a strict fetch asked for content the server no longer has
+    case serverVersionConflict     // failOnConflict: the server has another version (macOS 26 localVersionConflictingWithServer)
+    case directoryNotEmpty         // a non-recursive folder delete found the server folder not empty
     case readOnly                  // library shared read-only (NSCocoaErrorDomain write-no-permission)
     case notAllowed(String)        // e.g. deleting a library from Finder
     case insufficientQuota
@@ -26,6 +29,7 @@ public enum ProviderErrors {
             case .noSuchItem: return .noSuchItem
             case .notAllowed(let why): return why.contains("read-only") ? .readOnly : .notAllowed(why)
             case .versionMismatch: return .versionMismatch
+            case .versionNoLongerAvailable: return .versionNoLongerAvailable
             case .encryptedLibrary: return .encryptedLibrary
             }
         case let e as SeafileError:
@@ -43,6 +47,12 @@ public enum ProviderErrors {
                 if (500...599).contains(status) { return .serverUnreachable }
                 return .cannotSynchronize("HTTP \(status)")
             case .corrupt(let why): return .cannotSynchronize("server data failed verification: \(why)")
+            }
+        case let e as ExecutorError:
+            switch e {
+            case .serverVersionConflict: return .serverVersionConflict
+            case .directoryNotEmpty: return .directoryNotEmpty
+            case .resultMismatch(let why): return .cannotSynchronize("server stored something else: \(why)")
             }
         case is CancellationError: return .cannotSynchronize("cancelled")
         default:
@@ -156,7 +166,7 @@ public struct ModifyPlan: Sendable, Equatable {
     public static func make(current: ProviderItem, changed: ItemFields, newName: String, newParent: ItemID, hasContents: Bool) -> ModifyPlan {
         var p = ModifyPlan(move: nil, uploadContents: false, ignored: changed.subtracting(serverFields))
         if changed.contains(.filename) || changed.contains(.parent) {
-            let name = nfc(newName), parent = changed.contains(.parent) ? newParent : current.parent
+            let name = newName, parent = changed.contains(.parent) ? newParent : current.parent
             if name != current.filename || parent != current.parent { p.move = (parent, name) }
         }
         // mtime alone can't be set without new contents (Seafile stores mtime per commit): treat it as handled.

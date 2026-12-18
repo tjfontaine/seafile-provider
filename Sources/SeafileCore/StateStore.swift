@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 1
+    public static let schemaVersion: Int64 = 2
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -35,9 +35,21 @@ public actor StateStore {
             repo TEXT NOT NULL, path TEXT NOT NULL, copy_path TEXT, reason TEXT NOT NULL, created REAL NOT NULL,
             resolved INTEGER NOT NULL DEFAULT 0);
         """)
-        if try db.query("SELECT value FROM meta WHERE key='schema'").isEmpty {
-            try db.query("INSERT INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
+        // v2: items.path_key (NFC of path) with UNIQUE(repo, path_key): one id per path, whatever the
+        // normalization of the server's bytes (review finding 3; the identity map keeps the same invariant).
+        let cols = try db.query("PRAGMA table_info(items)").compactMap { $0[1].text }
+        if !cols.contains("path_key") {
+            try db.transaction {
+                try db.exec("ALTER TABLE items ADD COLUMN path_key TEXT")
+                for r in try db.query("SELECT id, path FROM items") {
+                    try db.query("UPDATE items SET path_key=? WHERE id=?", [.text(nfc(r[1].text ?? "")), .text(r[0].text ?? "")])
+                }
+                // keep one row per path if an older version left duplicates (the newest-looking wins)
+                try db.exec("DELETE FROM items WHERE rowid NOT IN (SELECT MAX(rowid) FROM items GROUP BY repo, path_key)")
+            }
         }
+        try db.exec("CREATE UNIQUE INDEX IF NOT EXISTS items_path ON items(repo, path_key)")
+        try db.query("INSERT OR REPLACE INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
     }
 
     // MARK: meta
@@ -96,16 +108,18 @@ public actor StateStore {
     /// Saves what the map changed and appends it to the change log. Returns the new generation (anchor).
     @discardableResult
     public func save(upserts ups: [ItemRecord], deletes dels: [ItemID], reportDeleted extra: [ItemID] = []) throws -> Int64 {
+        // Deletes first, so a path freed by a delete can be taken by an upsert in the same save. OR REPLACE
+        // also settles UNIQUE(repo, path_key) when items swap paths (every touched row is rewritten).
         try db.transaction {
-            for r in ups {
-                try db.query("INSERT OR REPLACE INTO items VALUES(?,?,?,?,?,?,?,?,?)", [.text(r.id.raw), .text(r.repo.value),
-                    .text(r.parent.raw), .text(r.path), .text(r.entry.id), .int(Int64(r.entry.mode)), .int(r.entry.mtime),
-                    .int(r.entry.size), .int(r.dirty ? 1 : 0)])
-                try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 0)", [.text(r.id.raw)])
-            }
             for d in Set(dels + extra) {
                 try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
                 try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 1)", [.text(d.raw)])
+            }
+            for r in ups {
+                try db.query("INSERT OR REPLACE INTO items(id,repo,parent,path,fs_id,mode,mtime,size,dirty,path_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    [.text(r.id.raw), .text(r.repo.value), .text(r.parent.raw), .text(r.path), .text(r.entry.id), .int(Int64(r.entry.mode)),
+                     .int(r.entry.mtime), .int(r.entry.size), .int(r.dirty ? 1 : 0), .text(nfc(r.path))])
+                try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 0)", [.text(r.id.raw)])
             }
             return try currentGeneration()
         }

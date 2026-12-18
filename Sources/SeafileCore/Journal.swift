@@ -26,8 +26,8 @@ public struct JournalEntry: Sendable, Equatable {
 
     public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, baseFileID: ObjectID? = nil,
                 stagedFile: String? = nil, expectedFileID: ObjectID? = nil, now: Date = Date()) {
-        opID = UUID().uuidString.lowercased(); self.kind = kind; self.itemID = itemID; self.repo = repo; self.path = nfc(path)
-        self.targetPath = targetPath.map(nfc); self.baseFileID = baseFileID; self.stagedFile = stagedFile
+        opID = UUID().uuidString.lowercased(); self.kind = kind; self.itemID = itemID; self.repo = repo; self.path = path
+        self.targetPath = targetPath; self.baseFileID = baseFileID; self.stagedFile = stagedFile
         self.expectedFileID = expectedFileID; state = .pending; attempts = 0; created = now; updated = now
     }
 
@@ -57,19 +57,61 @@ public enum WriteOutcome: Sendable, Equatable {
     case keptBoth(serverEntry: Dirent?, copyPath: String, copyEntry: Dirent?)
     /// A delete was refused because the server's copy changed since the person last saw it (nothing deleted).
     case deleteRefused(serverEntry: Dirent?)
+    /// Our edit holds the name, but a version saved elsewhere in the instant before our commit (a stock
+    /// server cannot refuse it atomically) was overwritten: it was put back as `theirsPath`.
+    case doneRescued(path: String, entry: Dirent?, theirsPath: String)
 }
 
-/// Executes journal entries against the server and decides recovery. Stateless; the SyncEngine owns the
-/// journal rows and the identity map.
+/// Whether the server enforces expected_file_id at commit time (fileserver patch 0008). Found out by the
+/// first small update (a probe that never writes on a server with the extension); nil until then.
+public final class PreconditionSupport: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool?
+    public init(_ v: Bool? = nil) { value = v }
+    public var known: Bool? { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ v: Bool) { lock.lock(); value = v; lock.unlock() }
+}
+
+public enum ExecutorError: Error, Equatable, Sendable {
+    /// failOnConflict: the server's version is not the one edited; nothing was written.
+    case serverVersionConflict
+    /// A folder delete without `.recursive` found the folder not empty on the server.
+    case directoryNotEmpty
+    /// Our write committed something other than what we sent (never recorded as ours).
+    case resultMismatch(String)
+}
+
+/// Executes journal entries against the server and decides recovery. Stateless apart from what it learns
+/// about the server; the SyncEngine owns the journal rows and the identity map.
 public struct OperationExecutor: Sendable {
     public let client: SeafileClient
     public var namer: ConflictNamer
     /// Files above this go block by block (dedup, resumable without re-sending); smaller ones in one POST.
     public var blockUploadThreshold: Int64 = 32 << 20
-    /// Set once the server runs the expected_file_id fileserver extension.
-    public var serverEnforcesPrecondition = false
+    /// Updates up to this size may carry the feature probe (a server with the extension refuses them once).
+    public var probeMaxBytes: Int64 = 4 << 20
+    public let precondition: PreconditionSupport
+    /// Set when the server is known to run the expected_file_id extension (tests, or a remembered probe).
+    public var serverEnforcesPrecondition: Bool {
+        get { precondition.known == true }
+        set { precondition.set(newValue) }
+    }
 
-    public init(client: SeafileClient, namer: ConflictNamer) { self.client = client; self.namer = namer }
+    public init(client: SeafileClient, namer: ConflictNamer, precondition: PreconditionSupport = PreconditionSupport()) {
+        self.client = client; self.namer = namer; self.precondition = precondition
+    }
+
+    /// What the engine knows at run time that the journal row does not carry.
+    public struct Context: Sendable {
+        public var mtime: Date?
+        /// failOnConflict (macOS 26): report a server-side change instead of keeping both.
+        public var failOnConflict = false
+        /// Folder deletes: whether the system asked for a recursive delete, and the subtree as we know it
+        /// (relative path -> entry id). Anything else on the server below the folder refuses the delete.
+        public var recursive = true
+        public var knownSubtree: [String: String]?
+        public init(mtime: Date? = nil) { self.mtime = mtime }
+    }
 
     static func split(_ path: String) -> (dir: String, name: String) {
         let i = path.lastIndex(of: "/")!
@@ -77,90 +119,235 @@ public struct OperationExecutor: Sendable {
         return (d.isEmpty ? "/" : d, String(path[path.index(after: i)...]))
     }
 
+    static func join(_ dir: String, _ name: String) -> String { (dir == "/" ? "" : dir) + "/" + name }
+
+    /// The name an in-progress move parks the item under (unique per operation, so a step never touches
+    /// someone else's file).
+    static func parkingName(_ e: JournalEntry) -> String { ".sfp-moving-" + String(e.opID.prefix(12)) }
+
     func source(_ e: JournalEntry) throws -> any UploadSource {
         guard let f = e.stagedFile else { throw SeafileError.corrupt("no staged content for \(e.opID)") }
         return try FileSource(url: URL(fileURLWithPath: f))
     }
 
+    /// A dirent for what we just committed, from the server's answer (never a later read-back, which may
+    /// already show someone else's version).
+    static func entry(_ r: UploadResult, mtime: Date?) -> Dirent {
+        Dirent(id: r.fileID, mode: Dirent.fileMode, mtime: Int64((mtime ?? Date()).timeIntervalSince1970), name: r.name, size: r.size)
+    }
+
     public func execute(_ e: JournalEntry, mtime: Date? = nil) async throws -> WriteOutcome {
+        try await execute(e, Context(mtime: mtime))
+    }
+
+    public func execute(_ e: JournalEntry, _ ctx: Context) async throws -> WriteOutcome {
         let (dir, name) = Self.split(e.path)
         switch e.kind {
         case .createFile:
             let src = try source(e)
-            var opts = UploadOptions(); opts.mtime = mtime
+            // Same content already at the name (a retried or re-imported create): that is our item.
+            if let d = try await client.dirent(e.repo, path: e.path) {
+                if !d.isDirectory, let exp = e.expectedFileID, d.id == exp { return .done(path: Self.join(dir, d.name), entry: d) }
+            }
+            var opts = UploadOptions(); opts.mtime = ctx.mtime
             let r = src.size > blockUploadThreshold
-                ? try await client.uploadByBlocks(e.repo, parentDir: dir, name: name, source: src, mtime: mtime)
+                ? try await client.uploadByBlocks(e.repo, parentDir: dir, name: name, source: src, mtime: ctx.mtime)
                 : try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist, options: opts)
-            let finalPath = (dir == "/" ? "" : dir) + "/" + r.name
-            let entry = try await client.dirent(e.repo, path: finalPath)
-            if r.keptBoth { return .keptBoth(serverEntry: try await client.dirent(e.repo, path: e.path), copyPath: finalPath, copyEntry: entry) }
-            return .done(path: finalPath, entry: entry)
+            if let exp = e.expectedFileID, r.fileID != exp { throw ExecutorError.resultMismatch("created \(r.fileID), sent \(exp)") }
+            let finalPath = Self.join(dir, r.name)
+            let mine = Self.entry(r, mtime: ctx.mtime)
+            if r.keptBoth { return .keptBoth(serverEntry: try await client.dirent(e.repo, path: e.path), copyPath: finalPath, copyEntry: mine) }
+            return .done(path: finalPath, entry: mine)
 
         case .createDirectory:
             if let d = try await client.dirent(e.repo, path: e.path) {
-                if d.isDirectory { return .done(path: e.path, entry: d) } // already there: merge into it
+                if d.isDirectory { return .done(path: Self.join(dir, d.name), entry: d) } // already there: merge into it
                 // a file holds the name: make ours alongside with a keep-both name
-                let copy = (dir == "/" ? "" : dir) + "/" + namer.copyName(for: name)
+                let copy = Self.join(dir, try await freeName(e.repo, dir: dir, for: name))
                 try await client.makeDirectory(e.repo, path: copy)
                 return .keptBoth(serverEntry: d, copyPath: copy, copyEntry: try await client.dirent(e.repo, path: copy))
             }
+            try await ensureFolders(e.repo, dir)
             try await client.makeDirectory(e.repo, path: e.path)
             return .done(path: e.path, entry: try await client.dirent(e.repo, path: e.path))
 
         case .modify:
-            guard let base = e.baseFileID else { throw SeafileError.corrupt("modify without a base version") }
-            let src = try source(e)
-            var opts = UploadOptions(); opts.mtime = mtime; opts.serverEnforcesPrecondition = serverEnforcesPrecondition
-            do {
-                _ = try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .expectFileID(base), options: opts)
-                return .done(path: e.path, entry: try await client.dirent(e.repo, path: e.path))
-            } catch SeafileError.conflict {
-                // Someone else saved first (web, another Mac). Keep both: theirs keeps the name, ours is a copy.
-                let server = try await client.dirent(e.repo, path: e.path)
-                let copyName = try await freeName(e.repo, dir: dir, for: name)
-                let r = try await client.upload(e.repo, parentDir: dir, name: copyName, source: src, precondition: .mustNotExist, options: opts)
-                let copyPath = (dir == "/" ? "" : dir) + "/" + r.name
-                return .keptBoth(serverEntry: server, copyPath: copyPath, copyEntry: try await client.dirent(e.repo, path: copyPath))
-            }
+            return try await modify(e, ctx)
 
         case .move:
-            guard let target = e.targetPath else { throw SeafileError.corrupt("move without a target") }
-            let (tdir, tname) = Self.split(target)
-            let current = try await client.dirent(e.repo, path: e.path)
-            guard let current else { throw SeafileError.notFound }
-            if try await client.dirent(e.repo, path: target) != nil { throw SeafileError.conflict(serverFileID: nil) } // never replace
-            var at = e.path
-            if tdir != dir {
-                if tname != name {
-                    // rename first under a temporary unique name if the target name is taken in the source folder
-                    try await client.move(e.repo, path: e.path, toRepo: e.repo, toDir: tdir)
-                    at = (tdir == "/" ? "" : tdir) + "/" + name
-                } else {
-                    try await client.move(e.repo, path: e.path, toRepo: e.repo, toDir: tdir)
-                    at = target
-                }
-            }
-            if tname != name { try await client.rename(e.repo, path: at, to: tname, isDirectory: current.isDirectory) }
-            return .done(path: target, entry: try await client.dirent(e.repo, path: target))
+            return try await move(e)
 
         case .delete:
             guard let current = try await client.dirent(e.repo, path: e.path) else { return .done(path: e.path, entry: nil) }
             if !current.isDirectory, let base = e.baseFileID, current.id != base {
                 return .deleteRefused(serverEntry: current) // changed elsewhere since the person last saw it
             }
-            try await client.delete(e.repo, path: e.path, isDirectory: current.isDirectory)
+            if current.isDirectory {
+                let below = try await client.subtree(e.repo, path: e.path)
+                if !ctx.recursive && !below.isEmpty { throw ExecutorError.directoryNotEmpty }
+                // Only what the person could see goes to the trash: anything on the server the map doesn't
+                // know (added or changed elsewhere) refuses the whole delete.
+                if let known = ctx.knownSubtree {
+                    let knownN = Dictionary(known.map { (nfc($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+                    for (rel, d) in below where d.isRegularFile && knownN[nfc(rel)] != d.id.hex {
+                        return .deleteRefused(serverEntry: current)
+                    }
+                    for (rel, d) in below where d.isDirectory && knownN[nfc(rel)] == nil { return .deleteRefused(serverEntry: current) }
+                }
+            }
+            try await client.delete(e.repo, path: Self.join(dir, current.name), isDirectory: current.isDirectory)
             return .done(path: e.path, entry: nil)
         }
     }
 
-    func freeName(_ repo: RepoID, dir: String, for name: String) async throws -> String {
-        var taken = Set<String>()
-        for _ in 0..<3 {
-            let n = namer.copyName(for: name, taken: { taken.contains($0) })
-            if try await client.dirent(repo, path: (dir == "/" ? "" : dir) + "/" + n) == nil { return n }
-            taken.insert(n)
+    /// Creates the missing folders of `dir` (a parent deleted on the server while we had edits in it).
+    func ensureFolders(_ repo: RepoID, _ dir: String) async throws {
+        guard dir != "/" else { return }
+        if let d = try await client.dirent(repo, path: dir), d.isDirectory { return }
+        try await ensureFolders(repo, Self.split(dir).dir)
+        try await client.makeDirectory(repo, path: dir)
+    }
+
+    // MARK: modify
+
+    func modify(_ e: JournalEntry, _ ctx: Context) async throws -> WriteOutcome {
+        guard let base = e.baseFileID else { throw SeafileError.corrupt("modify without a base version") }
+        let (dir, name) = Self.split(e.path)
+        let src = try source(e)
+        let expected = e.expectedFileID
+        func verified(_ r: UploadResult) throws -> Dirent {
+            if let x = expected, r.fileID != x { throw ExecutorError.resultMismatch("stored \(r.fileID), sent \(x)") }
+            return Self.entry(r, mtime: ctx.mtime)
         }
-        return namer.copyName(for: name, taken: { taken.contains($0) })
+        do {
+            guard let current = try await client.dirent(e.repo, path: e.path) else {
+                // Deleted on the server while edited here (finding 12): put it back where it was.
+                if ctx.failOnConflict { throw ExecutorError.serverVersionConflict }
+                try await ensureFolders(e.repo, dir)
+                var opts = UploadOptions(); opts.mtime = ctx.mtime
+                let r = try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist, options: opts)
+                return .done(path: Self.join(dir, r.name), entry: try verified(r))
+            }
+            if let x = expected, current.id == x { return .done(path: e.path, entry: current) } // already there
+            guard current.id == base else { throw SeafileError.conflict(serverFileID: current.id) }
+            let target = current.name
+            var opts = UploadOptions(); opts.mtime = ctx.mtime
+            switch precondition.known {
+            case true?:
+                opts.serverEnforcesPrecondition = true
+                let r = try await client.upload(e.repo, parentDir: dir, name: target, source: src, precondition: .expectFileID(base), options: opts)
+                return .done(path: e.path, entry: try verified(r))
+            case nil where src.size <= probeMaxBytes:
+                opts.probeExpectedFileID = ObjectID(String(repeating: "0", count: 39) + "1")
+                do {
+                    let r = try await client.upload(e.repo, parentDir: dir, name: target, source: src, precondition: .expectFileID(base), options: opts)
+                    precondition.set(false) // a stock server ignored the field and updated (after our check)
+                    return .done(path: e.path, entry: try verified(r))
+                } catch SeafileError.conflict(let cur?) where cur == base {
+                    precondition.set(true) // refused the probe, naming the version we expect: the extension is there
+                    opts.probeExpectedFileID = nil; opts.serverEnforcesPrecondition = true
+                    let r = try await client.upload(e.repo, parentDir: dir, name: target, source: src, precondition: .expectFileID(base), options: opts)
+                    return .done(path: e.path, entry: try verified(r))
+                }
+            default:
+                return try await modifyNarrowWindow(e, base: base, target: target, ctx)
+            }
+        } catch SeafileError.conflict {
+            if ctx.failOnConflict { throw ExecutorError.serverVersionConflict }
+            // Someone else saved first (web, another Mac). Keep both: theirs keeps the name, ours is a copy.
+            let server = try await client.dirent(e.repo, path: e.path)
+            let copyName = try await freeName(e.repo, dir: dir, for: name)
+            var opts = UploadOptions(); opts.mtime = ctx.mtime
+            let r = try await client.upload(e.repo, parentDir: dir, name: copyName, source: src, precondition: .mustNotExist, options: opts)
+            return .keptBoth(serverEntry: server, copyPath: Self.join(dir, r.name), copyEntry: try verified(r))
+        }
+    }
+
+    /// A stock server can't refuse a stale update atomically. Narrow the window to one round trip: send
+    /// the blocks first, check the version, then commit (replace). Afterwards read the file's history: if
+    /// the version just before ours is not the one edited, someone saved in that instant, and their
+    /// version is put back beside ours (nothing is lost, review finding 7).
+    func modifyNarrowWindow(_ e: JournalEntry, base: ObjectID, target: String, _ ctx: Context) async throws -> WriteOutcome {
+        let (dir, name) = Self.split(e.path)
+        let src = try source(e)
+        let hashed = try ContentHasher().hash(src)
+        if let x = e.expectedFileID, hashed.fileID != x { throw ExecutorError.resultMismatch("staged copy changed: \(hashed.fileID), journal \(x)") }
+        try await client.pushBlocks(e.repo, hashed: hashed, source: src)
+        guard let now = try await client.fileID(e.repo, path: e.path) else { throw SeafileError.conflict(serverFileID: nil) }
+        guard now == base else { throw SeafileError.conflict(serverFileID: now) }
+        let (fid, _) = try await client.commitBlocks(e.repo, dir: dir, name: target, hashed: hashed, replace: true, mtime: ctx.mtime)
+        guard fid == hashed.fileID else { throw ExecutorError.resultMismatch("stored \(fid), sent \(hashed.fileID)") }
+        let mine = Dirent(id: fid, mode: Dirent.fileMode, mtime: Int64((ctx.mtime ?? Date()).timeIntervalSince1970), name: target, size: hashed.size)
+        guard let history = try? await client.fileHistory(e.repo, path: e.path),
+              let i = history.firstIndex(of: fid), i + 1 < history.count, history[i + 1] != base else {
+            return .done(path: e.path, entry: mine)
+        }
+        let theirs = history[i + 1]
+        let copyName = try await freeName(e.repo, dir: dir, for: name)
+        try await restore(e.repo, file: theirs, dir: dir, name: copyName)
+        return .doneRescued(path: e.path, entry: mine, theirsPath: Self.join(dir, copyName))
+    }
+
+    /// Commits an existing file object (its blocks are on the server) under a new name.
+    func restore(_ repo: RepoID, file: ObjectID, dir: String, name: String) async throws {
+        guard case .file(let f)? = try await client.fsObjects(repo, [file])[file] else { throw SeafileError.corrupt("\(file) is not a file") }
+        let sizes = try await client.blockMap(repo, file: file)
+        let hashed = ContentHasher.Result(size: f.size, blockIDs: f.blockIDs, fileID: file, blockSizes: sizes.map { Int($0) })
+        _ = try await client.commitBlocks(repo, dir: dir, name: name, hashed: hashed, replace: false, mtime: nil)
+    }
+
+    // MARK: move
+
+    /// Rename and/or move, resumable from any step (review findings 8, 15): the item is found at its
+    /// source, its parking name in the source or target folder, or the target; every step names our
+    /// item, never a name someone else may hold.
+    func move(_ e: JournalEntry) async throws -> WriteOutcome {
+        guard let target = e.targetPath else { throw SeafileError.corrupt("move without a target") }
+        let (dir, name) = Self.split(e.path)
+        let (tdir, tname) = Self.split(target)
+        let park = Self.parkingName(e)
+        let srcPark = Self.join(dir, park), dstPark = Self.join(tdir, park)
+        func check(_ d: Dirent) throws { if !d.isDirectory, let b = e.baseFileID, d.id != b { throw SeafileError.conflict(serverFileID: d.id) } }
+
+        var at: String
+        var isDir: Bool
+        if let d = try await client.dirent(e.repo, path: dstPark), tdir != dir { at = dstPark; isDir = d.isDirectory }
+        else if let d = try await client.dirent(e.repo, path: srcPark) { at = srcPark; isDir = d.isDirectory }
+        else if let d = try await client.dirent(e.repo, path: e.path) {
+            try check(d)
+            if let t = try await client.dirent(e.repo, path: target), !(tdir == dir && nfc(t.name) == nfc(name)) {
+                throw SeafileError.conflict(serverFileID: nil) // never replace what holds the target name
+            }
+            isDir = d.isDirectory
+            if tdir == dir {
+                try await client.rename(e.repo, path: Self.join(dir, d.name), to: tname, isDirectory: isDir)
+                return .done(path: target, entry: try await client.dirent(e.repo, path: target))
+            }
+            try await client.rename(e.repo, path: Self.join(dir, d.name), to: park, isDirectory: isDir)
+            at = srcPark
+        } else if let t = try await client.dirent(e.repo, path: target) {
+            return .done(path: target, entry: t) // finished before
+        } else {
+            throw SeafileError.notFound
+        }
+        if at == srcPark && tdir != dir {
+            if tdir != "/", try await client.dirent(e.repo, path: tdir) == nil { throw SeafileError.notFound }
+            try await client.move(e.repo, path: srcPark, toRepo: e.repo, toDir: tdir)
+            at = dstPark
+            guard try await client.dirent(e.repo, path: dstPark) != nil else { throw SeafileError.corrupt("moved item not found at \(dstPark)") }
+        }
+        if try await client.dirent(e.repo, path: target) != nil { throw SeafileError.conflict(serverFileID: nil) }
+        try await client.rename(e.repo, path: at, to: tname, isDirectory: isDir)
+        let done = try await client.dirent(e.repo, path: target)
+        if let done, !done.isDirectory, let b = e.baseFileID, done.id != b {
+            throw ExecutorError.resultMismatch("moved item at \(target) is \(done.id), expected \(b)")
+        }
+        return .done(path: target, entry: done)
+    }
+
+    func freeName(_ repo: RepoID, dir: String, for name: String) async throws -> String {
+        let taken = Set(try await client.listDirectory(repo, path: dir).map { nfc($0.name) })
+        return namer.copyName(for: name, taken: { taken.contains(nfc($0)) })
     }
 
     public enum Recovery: Sendable, Equatable {
@@ -171,14 +358,14 @@ public struct OperationExecutor: Sendable {
 
     /// Decides, by asking the server, whether an interrupted write happened.
     public func recover(_ e: JournalEntry) async throws -> Recovery {
+        let (dir, name) = Self.split(e.path)
         switch e.kind {
         case .createFile:
-            let (dir, name) = Self.split(e.path)
             if let d = try await client.dirent(e.repo, path: e.path), let exp = e.expectedFileID, d.id == exp {
-                return .alreadyDone(.done(path: e.path, entry: d))
+                return .alreadyDone(.done(path: Self.join(dir, d.name), entry: d))
             }
             if let exp = e.expectedFileID, let n = try await client.findName(e.repo, dir: dir, fileID: exp, like: name) {
-                let p = (dir == "/" ? "" : dir) + "/" + n
+                let p = Self.join(dir, n)
                 return .alreadyDone(.keptBoth(serverEntry: try await client.dirent(e.repo, path: e.path), copyPath: p,
                                               copyEntry: try await client.dirent(e.repo, path: p)))
             }
@@ -189,10 +376,18 @@ public struct OperationExecutor: Sendable {
         case .modify:
             let d = try await client.dirent(e.repo, path: e.path)
             if let d, let exp = e.expectedFileID, d.id == exp { return .alreadyDone(.done(path: e.path, entry: d)) }
-            if d == nil { return .retry } // deleted on the server meanwhile: re-run creates nothing; execute() treats as conflict
-            return .retry                 // base or someone else's version: execute() checks and keeps both if needed
+            // a keep-both copy of ours that landed before the interruption (finding 15)
+            if let exp = e.expectedFileID, let n = try await client.findName(e.repo, dir: dir, fileID: exp, like: name), nfc(n) != nfc(name) {
+                let p = Self.join(dir, n)
+                return .alreadyDone(.keptBoth(serverEntry: d, copyPath: p, copyEntry: try await client.dirent(e.repo, path: p)))
+            }
+            return .retry // base or someone else's version (execute() keeps both), or deleted (execute() puts it back)
         case .move:
             guard let t = e.targetPath else { return .abandon("no target") }
+            let (tdir, _) = Self.split(t)
+            let park = Self.parkingName(e)
+            if try await client.dirent(e.repo, path: Self.join(dir, park)) != nil { return .retry }
+            if tdir != dir, try await client.dirent(e.repo, path: Self.join(tdir, park)) != nil { return .retry }
             let src = try await client.dirent(e.repo, path: e.path), dst = try await client.dirent(e.repo, path: t)
             if src == nil, let dst { return .alreadyDone(.done(path: t, entry: dst)) }
             if src != nil { return .retry }

@@ -142,14 +142,55 @@ struct EngineScratchTests {
             let edited = try await e.modifyContents(file.id, baseContentVersion: file.contentVersion, stagedFile: try Self.stage(env, big), mtime: nil)
             #expect(edited.fileID == (try ContentHasher().hash(DataSource(big)).fileID))
 
-            // partial fetch is block aligned and covers the request
+            // partial fetch: Apple's contract is checked in partialFetchIsSparseAlignedAndVersioned
             let want: Range<Int64> = 9_000_000..<9_000_100
             let u = env.dir.appendingPathComponent("partial")
-            let (_, got) = try await e.fetchPartial(file.id, range: want, to: u)
+            let (_, got) = try await e.fetchPartial(file.id, range: want, alignment: 4096, to: u)
             #expect(got.lowerBound <= want.lowerBound && got.upperBound >= want.upperBound)
-            #expect(got.lowerBound % Int64(8 << 20) == 0)
             let part = try Data(contentsOf: u)
-            #expect(part == big[Int(got.lowerBound)..<Int(got.upperBound)])
+            #expect(part.count == big.count)
+            #expect(part[Int(got.lowerBound)..<Int(got.upperBound)] == big[Int(got.lowerBound)..<Int(got.upperBound)])
+        }
+    }
+
+    /// Review finding 1: the partial file holds the bytes at their real offsets (sparse elsewhere), the
+    /// range is aligned to `alignment`, and the requested version is honoured (strict: refused if gone).
+    @Test func partialFetchIsSparseAlignedAndVersioned() async throws {
+        try await Self.withEngine("partial") { env in
+            let e = env.engine
+            let v1 = pseudoRandom(20 << 20 + 777, seed: 11)
+            let file = try await e.create(in: env.lib, name: "p.bin", isDirectory: false, stagedFile: try Self.stage(env, v1), mtime: nil)
+            let want: Range<Int64> = 9_000_000..<9_000_100
+            let u = env.dir.appendingPathComponent("p1")
+            let (item, got) = try await e.fetchPartial(file.id, range: want, alignment: 1 << 20, version: file.contentVersion, strictVersion: true, to: u)
+            #expect(item.contentVersion == file.contentVersion)
+            #expect(got.lowerBound <= want.lowerBound && got.upperBound >= want.upperBound)
+            #expect(got.lowerBound % (1 << 20) == 0 && got.upperBound % (1 << 20) == 0)
+            let part = try Data(contentsOf: u)
+            #expect(part.count == v1.count) // full size, sparse outside the range
+            #expect(part[Int(got.lowerBound)..<Int(got.upperBound)] == v1[Int(got.lowerBound)..<Int(got.upperBound)])
+
+            // tail range ends at end of file, not on the alignment
+            let (_, tail) = try await e.fetchPartial(file.id, range: Int64(v1.count - 10)..<Int64(v1.count), alignment: 1 << 20, to: u)
+            #expect(tail.upperBound == Int64(v1.count) && tail.lowerBound % (1 << 20) == 0)
+
+            // after an edit, asking for the old version serves the old bytes and says so
+            var v2 = v1; v2.replaceSubrange(9_000_000..<9_000_100, with: Data(repeating: 0xAB, count: 100))
+            let edited = try await e.modifyContents(file.id, baseContentVersion: file.contentVersion, stagedFile: try Self.stage(env, v2), mtime: nil)
+            let (old, _) = try await e.fetchPartial(file.id, range: want, alignment: 4096, version: file.contentVersion, strictVersion: true, to: u)
+            #expect(old.contentVersion == file.contentVersion)
+            #expect(try Data(contentsOf: u)[9_000_000..<9_000_100] == v1[9_000_000..<9_000_100])
+            let (cur, _) = try await e.fetchPartial(file.id, range: want, alignment: 4096, version: edited.contentVersion, strictVersion: true, to: u)
+            #expect(cur.contentVersion == edited.contentVersion)
+            #expect(try Data(contentsOf: u)[9_000_000..<9_000_100] == v2[9_000_000..<9_000_100])
+
+            // a version that never existed: strict refuses, lenient serves the current one
+            let bogus = Data(String(repeating: "0", count: 39).appending("1").utf8)
+            await #expect(throws: EngineError.versionNoLongerAvailable) {
+                _ = try await e.fetchPartial(file.id, range: want, alignment: 4096, version: bogus, strictVersion: true, to: u)
+            }
+            let (lenient, _) = try await e.fetchPartial(file.id, range: want, alignment: 4096, version: bogus, to: u)
+            #expect(lenient.contentVersion == edited.contentVersion)
         }
     }
 

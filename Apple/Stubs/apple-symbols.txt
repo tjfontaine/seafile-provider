@@ -27,6 +27,7 @@ fileprovider/nsfileproviderextensionactionidentifier
 fileprovider/nsfileproviderdomain
 fileprovider/nsfileproviderdomainidentifier
 fileprovider/nsfileprovidermanager
+fileprovider/nsfileprovidermanager/domainremovalmode
 fileprovider/nsfileprovidererror
 fileprovider/nsfileprovidererror/code
 fileprovider/nsfileprovidersearching

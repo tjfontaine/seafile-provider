@@ -41,6 +41,7 @@ public enum EngineError: Error, Equatable, Sendable {
     case noSuchItem(ItemID)
     case notAllowed(String)         // e.g. deleting a library from Finder
     case versionMismatch            // the system's base version is not what we have
+    case versionNoLongerAvailable   // a strict fetch asked for a version the server no longer has
     case encryptedLibrary
 }
 
@@ -56,6 +57,10 @@ public actor SyncEngine {
     public private(set) var libraries: [RepoID: Library] = [:]
     private var pins: Set<ItemID> = []
     private var syncing: [RepoID: Task<Int, any Error>] = [:]
+    /// Journal entries being executed right now (never run twice at once).
+    private var executing: Set<String> = []
+    /// Libraries missing from the last library list (removed only when missing twice in a row).
+    private var missingOnce: Set<RepoID> = []
     private var sources: [RepoID: RemoteDirectorySource] = [:]
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
     public var onChange: (@Sendable () -> Void)?
@@ -159,17 +164,37 @@ public actor SyncEngine {
     public func refreshLibraries() async throws -> Bool {
         let fresh = try await client.libraries()
         let old = libraries
-        libraries = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        try await store.saveLibraries(fresh)
+        var now = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // A library missing once may be a server hiccup (a share being re-synced, a partial answer): it is
+        // kept until it is missing twice in a row (review finding 12).
+        var gone: [RepoID] = []
+        for (id, l) in old where now[id] == nil {
+            if missingOnce.contains(id) { gone.append(id) } else { now[id] = l }
+        }
+        let freshIDs = Set(fresh.map(\.id))
+        missingOnce = Set(old.keys.filter { !freshIDs.contains($0) })
+        libraries = now
+        try await store.saveLibraries(Array(now.values))
         var changed = false
         for l in fresh where old[l.id]?.name != l.name || old[l.id]?.permission != l.permission {
             try await store.logChange(.library(l.id)); changed = true
         }
-        for (id, _) in old where libraries[id] == nil {
-            // library gone (deleted or unshared): its items go too
-            for r in map.allRecords where r.repo == id { map.removeLocal(r.id) }
-            try await store.setAnchor(id, nil)
-            try await persist(extra: [.library(id)])
+        for id in gone {
+            // library gone (deleted or unshared): its items go, except ones with edits not yet uploaded,
+            // which stay (and their writes fail into Needs a look) rather than vanish with the edits
+            let records = map.allRecords.filter { $0.repo == id }
+            let dirty = records.filter(\.dirty)
+            if dirty.isEmpty {
+                for r in records { map.removeLocal(r.id) }
+                try await store.setAnchor(id, nil)
+                try await persist(extra: [.library(id)])
+                libraries[id] = nil
+                missingOnce.remove(id)
+                try await store.saveLibraries(Array(libraries.values))
+            } else {
+                libraries[id] = old[id]
+                await diagnostics.log(.warning, "sync", "library \(old[id]?.name ?? id.value) is gone but has \(dirty.count) unsaved edit(s); kept")
+            }
             changed = true
         }
         if changed { onChange?() }
@@ -255,17 +280,42 @@ public actor SyncEngine {
         return item
     }
 
-    /// For partial content fetching: the block-aligned range covering `range`, written into `url` at
-    /// offset 0. Returns the item and the file range the written bytes correspond to.
-    public func fetchPartial(_ id: ItemID, range: Range<Int64>, to url: URL) async throws -> (ProviderItem, Range<Int64>) {
+    /// For partial content fetching (Apple's contract): `url` gets a sparse file of the item's full size
+    /// with real bytes at their real offsets over the returned range, which covers `range`, starts on a
+    /// multiple of `alignment` and ends on one or at end of file. `version` is the content version the
+    /// system asked for: it is served if the server still has it (content is addressed by file id), else
+    /// the current version, unless `strictVersion` (the system's strictVersioning option), which throws
+    /// `versionNoLongerAvailable` instead. The returned item describes the version actually served.
+    public func fetchPartial(_ id: ItemID, range: Range<Int64>, alignment: Int = 1, version: Data? = nil,
+                             strictVersion: Bool = false, to url: URL) async throws -> (ProviderItem, Range<Int64>) {
         let r = try record(id)
-        let layout = try await self.layout(id)
-        let idx = layout.blocks(covering: range)
-        guard !idx.isEmpty else { return (providerItem(r), 0..<0) }
-        let aligned = layout.start(ofBlock: idx.lowerBound)..<layout.ends[idx.upperBound - 1]
-        let data = try await BlockReader(client: client, repo: r.repo).read(layout, range: aligned)
-        try data.write(to: url)
-        return (providerItem(r), aligned)
+        guard !r.entry.isDirectory else { throw EngineError.notAllowed("not a file") }
+        var item = providerItem(r)
+        let reader = BlockReader(client: client, repo: r.repo)
+        let layout: FileLayout
+        if let v = version, !v.isEmpty, v != r.contentVersion {
+            do {
+                guard let old = ObjectID(String(decoding: v, as: UTF8.self)) else { throw EngineError.versionNoLongerAvailable }
+                layout = try await reader.layout(file: old)
+                item.contentVersion = v
+                item.size = layout.size
+            } catch {
+                if strictVersion { throw EngineError.versionNoLongerAvailable }
+                layout = try await reader.layout(file: try ObjectID(r.entry.id).orThrow(EngineError.notAllowed("not a file")))
+            }
+        } else {
+            layout = try await reader.layout(file: try ObjectID(r.entry.id).orThrow(EngineError.notAllowed("not a file")))
+        }
+        _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+        let h = try FileHandle(forWritingTo: url)
+        defer { try? h.close() }
+        try h.truncate(atOffset: UInt64(layout.size))
+        let served = layout.alignedRange(covering: range, alignment: alignment)
+        let idx = layout.blocks(covering: served)
+        guard !idx.isEmpty else { return (item, 0..<0) }
+        let writer = BlockFileWriter(handle: h)
+        try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)) }
+        return (item, served)
     }
 
     public func thumbnail(_ id: ItemID, size: Int) async throws -> Data {
@@ -311,10 +361,10 @@ public actor SyncEngine {
     // MARK: writes (journaled)
 
     func path(in parent: ItemID, name: String) throws -> (RepoID, String) {
-        if let repo = parent.libraryRepo { return (repo, "/" + nfc(name)) }
+        if let repo = parent.libraryRepo { return (repo, "/" + name) }
         let p = try record(parent)
         guard p.entry.isDirectory else { throw EngineError.notAllowed("parent is not a folder") }
-        return (p.repo, p.path + "/" + nfc(name))
+        return (p.repo, p.path + "/" + name)
     }
 
     func checkWritable(_ repo: RepoID) throws {
@@ -323,30 +373,87 @@ public actor SyncEngine {
         if l.encrypted { throw EngineError.encryptedLibrary }
     }
 
-    /// Runs one journal entry to the end and applies the result to the map.
-    func run(_ e0: JournalEntry, mtime: Date?) async throws -> WriteOutcome {
+    static let openStates: [JournalEntry.State] = [.pending, .sent, .failed]
+
+    static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    /// What the executor needs that the journal row doesn't carry.
+    func context(_ e: JournalEntry, mtime: Date?, failOnConflict: Bool, recursive: Bool) -> OperationExecutor.Context {
+        var c = OperationExecutor.Context(mtime: mtime)
+        c.failOnConflict = failOnConflict
+        c.recursive = recursive
+        if e.kind == .delete, map.record(e.itemID)?.entry.isDirectory == true, let r = map.record(e.itemID) {
+            var known: [String: String] = [:]
+            for d in map.subtree(of: e.itemID) { known[String(d.path.dropFirst(r.path.count + 1))] = d.entry.id }
+            c.knownSubtree = known
+        }
+        return c
+    }
+
+    /// Runs one journal entry to the end and applies the result to the map. One run per entry at a time.
+    /// After an error once the request may have left (anything but a cancellation before sending), the
+    /// server is asked what happened (review finding 4): a write that landed is finished, never reported
+    /// as failed. A cancellation is not an attempt.
+    func run(_ e0: JournalEntry, mtime: Date?, failOnConflict: Bool = false, recursive: Bool = true) async throws -> WriteOutcome {
+        guard !executing.contains(e0.opID) else { throw EngineError.notAllowed("already running") }
+        executing.insert(e0.opID)
+        defer { executing.remove(e0.opID) }
         var e = e0
         e.state = .sent; e.attempts += 1; e.updated = Date()
         try await store.journalUpdate(e)
         do {
-            let out = try await executor.execute(e, mtime: mtime)
+            let out = try await executor.execute(e, context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive))
             try await finish(&e, out)
             return out
         } catch {
+            if !Self.isCancellation(error), let rec = try? await executor.recover(e), case .alreadyDone(let out) = rec {
+                try await finish(&e, out)
+                await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) landed despite \(error)")
+                return out
+            }
             e.lastError = String(describing: error); e.updated = Date()
-            e.state = e.attempts >= 5 ? .failed : .pending
+            if Self.isCancellation(error) { e.attempts -= 1 }
+            let final = Self.isFinal(error)
+            e.state = (e.attempts >= 5 || final) ? .failed : .pending
+            if final, error is ExecutorError { e.state = error as? ExecutorError == .serverVersionConflict ? .cancelled : .failed }
             try await store.journalUpdate(e)
             if e.state == .failed {
                 try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: e.stagedFile, reason: .uploadRejected))
                 await diagnostics.log(.error, "write", "gave up on \(e.kind.rawValue) \(e.path): \(error); local copy kept")
             }
+            if e.state == .cancelled { try await closed(e, removeStaged: true) }
             throw error
         }
     }
 
+    /// Errors no retry can fix.
+    static func isFinal(_ error: any Error) -> Bool {
+        switch error {
+        case ExecutorError.serverVersionConflict, ExecutorError.directoryNotEmpty: return true
+        case SeafileError.forbidden: return true
+        default: return false
+        }
+    }
+
+    /// An entry left the open states: clear what it held (reservation, expected id, staged copy) and
+    /// derive the item's dirty mark from the entries still open (review finding 4).
+    func closed(_ e: JournalEntry, removeStaged: Bool) async throws {
+        if e.kind == .createFile || e.kind == .createDirectory { map.release(repo: e.repo, path: e.path) }
+        map.unexpect(e.itemID, fileID: e.expectedFileID)
+        let stillOpen = try await store.journal(states: Self.openStates).contains { $0.itemID == e.itemID && $0.opID != e.opID }
+        map.markDirty(e.itemID, stillOpen)
+        try await persist()
+        if removeStaged, let f = e.stagedFile { try? FileManager.default.removeItem(atPath: f) }
+    }
+
     func finish(_ e: inout JournalEntry, _ out: WriteOutcome) async throws {
+        let isCreate = e.kind == .createFile || e.kind == .createDirectory
         switch out {
-        case .done(let p, let entry):
+        case .done(let p, let entry), .doneRescued(let p, let entry, _):
             switch e.kind {
             case .delete:
                 map.removeLocal(e.itemID)
@@ -354,22 +461,36 @@ public actor SyncEngine {
                 map.moveLocal(e.itemID, toPath: p)
                 if let entry { map.setEntry(e.itemID, entry) }
             default:
-                if map.record(e.itemID) == nil, let entry { map.adopt(e.itemID, repo: e.repo, path: p, entry: entry) }
-                else if let entry { map.setEntry(e.itemID, entry) }
-                if map.record(e.itemID)?.path != p { map.moveLocal(e.itemID, toPath: p) }
+                if isCreate, let other = map.id(repo: e.repo, path: p), other != e.itemID, map.record(e.itemID) == nil {
+                    // merged into what was already there and known (a folder, or the same content): the
+                    // created item is that one; the system is told its id (createItem returns it)
+                    if let entry { map.setEntry(other, entry) }
+                    e.resultName = other.raw
+                } else if map.record(e.itemID) == nil, let entry {
+                    map.adopt(e.itemID, repo: e.repo, path: p, entry: entry)
+                } else {
+                    if let entry { map.setEntry(e.itemID, entry) }
+                    if map.record(e.itemID)?.path != p { map.moveLocal(e.itemID, toPath: p) }
+                }
             }
             e.state = .done
             e.resultFileID = entry?.id
+            if case .doneRescued(_, _, let theirs) = out {
+                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: theirs, reason: .editedOnBoth))
+                await diagnostics.log(.warning, "write", "\(e.path) was saved elsewhere at the same moment; that version is kept as \(theirs)")
+            }
         case .keptBoth(let serverEntry, let copyPath, let copyEntry):
             // our item is now the copy (it holds our content); the server's version keeps the name and
-            // reaches the system as a new item on the next sync
+            // reaches the system as a new item (or the item already known there)
             if map.record(e.itemID) == nil, let copyEntry { map.adopt(e.itemID, repo: e.repo, path: copyPath, entry: copyEntry) }
             else { map.moveLocal(e.itemID, toPath: copyPath); if let copyEntry { map.setEntry(e.itemID, copyEntry) } }
+            if isCreate { map.release(repo: e.repo, path: e.path) }
             if let serverEntry, map.id(repo: e.repo, path: e.path) == nil {
-                map.adopt(.mint(), repo: e.repo, path: e.path, entry: serverEntry)
+                let (dir, _) = OperationExecutor.split(e.path)
+                map.adopt(.mint(), repo: e.repo, path: OperationExecutor.join(dir, serverEntry.name), entry: serverEntry)
             }
             try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: copyPath,
-                                                       reason: e.kind == .createFile || e.kind == .createDirectory ? .nameTaken : .editedOnBoth))
+                                                       reason: isCreate ? .nameTaken : .editedOnBoth))
             await diagnostics.log(.warning, "write", "kept both: \(e.path) and \(copyPath)")
             e.state = .conflict
             e.resultName = copyPath
@@ -379,23 +500,48 @@ public actor SyncEngine {
             await diagnostics.log(.warning, "write", "did not delete \(e.path): it was changed elsewhere")
             e.state = .conflict
         }
-        map.markDirty(e.itemID, false)
         e.updated = Date()
         try await store.journalUpdate(e)
-        try await persist()
-        if let f = e.stagedFile { try? FileManager.default.removeItem(atPath: f) }
+        try await closed(e, removeStaged: true)
         onChange?()
     }
 
+    /// Records a new write. Older open entries for the same item (or, for creates, the same path) are
+    /// superseded first (review finding 4): one that may have landed is settled from the server, the
+    /// rest are cancelled and their staged copies removed, so nothing stale replays later.
     func begin(_ e: JournalEntry) async throws {
+        let isCreate = e.kind == .createFile || e.kind == .createDirectory
+        for var old in try await store.journal(states: Self.openStates) where !executing.contains(old.opID) {
+            let sameItem = old.itemID == e.itemID
+            let samePath = isCreate && (old.kind == .createFile || old.kind == .createDirectory) && old.repo == e.repo && nfc(old.path) == nfc(e.path)
+            guard sameItem || samePath else { continue }
+            if old.state == .sent, let rec = try? await executor.recover(old), case .alreadyDone(let out) = rec {
+                try await finish(&old, out)
+                continue
+            }
+            old.state = .cancelled; old.lastError = "superseded by \(e.opID)"; old.updated = Date()
+            try await store.journalUpdate(old)
+            if old.kind == .createFile || old.kind == .createDirectory { map.release(repo: old.repo, path: old.path) }
+            map.unexpect(old.itemID, fileID: old.expectedFileID)
+            if let f = old.stagedFile, f != e.stagedFile { try? FileManager.default.removeItem(atPath: f) }
+        }
         try await store.journalInsert(e)
+        if isCreate { map.reserve(e.itemID, repo: e.repo, path: e.path) }
+        map.expect(e.itemID, fileID: e.expectedFileID)
         map.markDirty(e.itemID)
         try await persist()
     }
 
+    /// The item a finished create stands for: ours, or the one already there we merged into.
+    func createdItem(_ id: ItemID, opID: String) async throws -> ProviderItem {
+        if let i = item(id) { return i }
+        if let other = try await store.journalEntry(opID)?.resultName, let i = item(ItemID(raw: other)) { return i }
+        throw EngineError.noSuchItem(id)
+    }
+
     /// Creates a file or folder. `stagedFile` is our own copy of the content (moved into the staging area by
     /// the caller); it is deleted once the server has it. Returns the item; its name may differ if the server
-    /// kept both.
+    /// kept both, and its id may be that of an item already there (same content, or a folder merged into).
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?) async throws -> ProviderItem {
         if parent == .root {
             guard isDirectory else { throw EngineError.notAllowed("only folders (libraries) at the top level") }
@@ -404,6 +550,9 @@ public actor SyncEngine {
             guard let i = item(.library(repo)) else { throw EngineError.noSuchItem(.library(repo)) }
             return i
         }
+        // The staged copy is ours from here: removed if we fail before the journal holds it (finding 49).
+        var journaled = false
+        defer { if !journaled, let f = stagedFile { try? FileManager.default.removeItem(atPath: f) } }
         let (repo, path) = try path(in: parent, name: name)
         try checkWritable(repo)
         let id = ItemID.mint()
@@ -412,32 +561,36 @@ public actor SyncEngine {
         let e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
                              stagedFile: stagedFile, expectedFileID: expected)
         try await begin(e)
+        journaled = true
         let out = try await run(e, mtime: mtime)
         switch out {
-        case .done, .keptBoth: return try item(id).orThrow(EngineError.noSuchItem(id))
+        case .done, .keptBoth, .doneRescued: return try await createdItem(id, opID: e.opID)
         case .deleteRefused: throw EngineError.notAllowed("unexpected")
         }
     }
 
     /// New content for a file. `baseContentVersion` is the version the system edited (from the item it
-    /// gave us); a mismatch with what we know is refused so the system re-reads first.
-    public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?) async throws -> ProviderItem {
+    /// gave us). With `failOnConflict` (macOS 26) a server version other than the base is reported
+    /// (`ExecutorError.serverVersionConflict`) instead of keeping both; nothing is written then.
+    public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?, failOnConflict: Bool = false) async throws -> ProviderItem {
+        var journaled = false
+        defer { if !journaled { try? FileManager.default.removeItem(atPath: stagedFile) } }
         let r = try record(id)
         try checkWritable(r.repo)
         guard !r.entry.isDirectory, let base = ObjectID(r.entry.id) else { throw EngineError.notAllowed("not a file") }
         if let b = baseContentVersion, b != r.contentVersion {
-            // the system edited an older version than the one we know: keep both rather than overwrite
+            // the system edited an older version than the one we know: the base check keeps both
             await diagnostics.log(.warning, "write", "\(r.path): edited an older version")
         }
         let baseID = baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? base
         let expected = try ContentHasher().hash(try FileSource(url: URL(fileURLWithPath: stagedFile))).fileID
-        if expected == base { // nothing changed in content (e.g. touched): no upload
-            try? FileManager.default.removeItem(atPath: stagedFile)
+        if expected == baseID, baseID == base { // nothing changed in content (e.g. touched): no upload
             return providerItem(r)
         }
         let e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
         try await begin(e)
-        _ = try await run(e, mtime: mtime)
+        journaled = true
+        _ = try await run(e, mtime: mtime, failOnConflict: failOnConflict)
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 
@@ -448,49 +601,63 @@ public actor SyncEngine {
         try checkWritable(r.repo)
         let (repo, target) = try path(in: toParent, name: newName)
         guard repo == r.repo else { throw EngineError.notAllowed("moving between libraries is a copy; not supported from Finder yet") }
-        if target == r.path { return providerItem(r) }
-        let e = JournalEntry(kind: .move, itemID: id, repo: r.repo, path: r.path, targetPath: target)
+        if target == r.path && target.unicodeScalars.elementsEqual(r.path.unicodeScalars) { return providerItem(r) }
+        let base = r.entry.isDirectory ? nil : ObjectID(r.entry.id)
+        let e = JournalEntry(kind: .move, itemID: id, repo: r.repo, path: r.path, targetPath: target, baseFileID: base)
         try await begin(e)
         _ = try await run(e, mtime: nil)
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 
     /// Deletes to the library trash. Refused (nothing deleted) when the server's copy changed since the
-    /// version the person saw; returns false then.
+    /// version the person saw, or (folders) when the server holds anything below it the person hasn't
+    /// seen; returns false then. A folder delete without `recursive` fails on a non-empty server folder.
     @discardableResult
-    public func delete(_ id: ItemID, baseContentVersion: Data?) async throws -> Bool {
+    public func delete(_ id: ItemID, baseContentVersion: Data?, recursive: Bool = true) async throws -> Bool {
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
         let r = try record(id)
         try checkWritable(r.repo)
         let base = r.entry.isDirectory ? nil : (baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))
         let e = JournalEntry(kind: .delete, itemID: id, repo: r.repo, path: r.path, baseFileID: base)
         try await begin(e)
-        if case .deleteRefused = try await run(e, mtime: nil) { return false }
+        if case .deleteRefused = try await run(e, mtime: nil, recursive: recursive) { return false }
         return true
     }
 
-    /// Finishes writes interrupted by a crash or a kill. Call at extension start.
+    /// Settles one open entry: finished if the server shows it happened, re-run if not, abandoned if the
+    /// world moved on.
+    func resume(_ e0: JournalEntry) async throws {
+        var e = e0
+        guard !executing.contains(e.opID) else { return }
+        switch try await executor.recover(e) {
+        case .alreadyDone(let out):
+            try await finish(&e, out)
+            await diagnostics.log(.info, "recover", "\(e.kind.rawValue) \(e.path) had already happened")
+        case .retry:
+            _ = try await run(e, mtime: nil)
+            await diagnostics.log(.info, "recover", "re-ran \(e.kind.rawValue) \(e.path)")
+        case .abandon(let why):
+            e.state = .cancelled; e.lastError = why; e.updated = Date()
+            try await store.journalUpdate(e)
+            try await closed(e, removeStaged: false)
+        }
+    }
+
+    /// Finishes writes interrupted by a crash or a kill. Call at extension start. Entries running now are
+    /// left alone (review finding 5).
     public func recoverJournal() async {
         guard let open = try? await store.journal(states: [.pending, .sent]) else { return }
-        for var e in open {
-            do {
-                switch try await executor.recover(e) {
-                case .alreadyDone(let out):
-                    try await finish(&e, out)
-                    await diagnostics.log(.info, "recover", "\(e.kind.rawValue) \(e.path) had already happened")
-                case .retry:
-                    _ = try await run(e, mtime: nil)
-                    await diagnostics.log(.info, "recover", "re-ran \(e.kind.rawValue) \(e.path)")
-                case .abandon(let why):
-                    e.state = .cancelled; e.lastError = why; e.updated = Date()
-                    map.markDirty(e.itemID, false)
-                    try await store.journalUpdate(e)
-                    try await persist()
-                }
-            } catch {
-                await diagnostics.log(.error, "recover", "\(e.kind.rawValue) \(e.path): \(error)")
-            }
+        for e in open where !executing.contains(e.opID) {
+            do { try await resume(e) } catch { await diagnostics.log(.error, "recover", "\(e.kind.rawValue) \(e.path): \(error)") }
         }
+    }
+
+    /// Retries one failed write (Needs a look: Try again); nothing else is touched (review finding 5).
+    public func retryEntry(_ opID: String) async throws {
+        guard var e = try await store.journalEntry(opID), e.state == .failed || e.state == .pending else { return }
+        e.state = .pending; e.lastError = nil; e.attempts = 0; e.updated = Date()
+        try await store.journalUpdate(e)
+        try await resume(e)
     }
 
     /// Items with writes not yet on the server (Apple: the pending set).

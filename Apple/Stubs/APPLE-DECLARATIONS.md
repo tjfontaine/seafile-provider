@@ -1444,6 +1444,40 @@ class NSFileProviderManager
   convenience init?(forDomain domain: NSFileProviderDomain)
   ```
 
+## NSFileProviderManager.DomainRemovalMode
+
+`fileprovider/nsfileprovidermanager/domainremovalmode` · Mac Catalyst 16.0+, macOS 12.0+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+enum DomainRemovalMode
+```
+
+- Mac Catalyst 16.0+, macOS 12.0+ · `fileprovider/nsfileprovidermanager/domainremovalmode/removeall`
+
+  ```swift
+  case removeAll
+  ```
+
+- macOS 12.0+ · `fileprovider/nsfileprovidermanager/domainremovalmode/preservedirtyuserdata`
+
+  ```swift
+  case preserveDirtyUserData
+  ```
+
+- macOS 12.0+ · `fileprovider/nsfileprovidermanager/domainremovalmode/preservedownloadeduserdata`
+
+  ```swift
+  case preserveDownloadedUserData
+  ```
+
+- macOS 12.0+ · `fileprovider/nsfileprovidermanager/domainremovalmode/init(rawvalue:)`
+
+  ```swift
+  init?(rawValue: Int)
+  ```
+
 ## NSFileProviderError
 
 `fileprovider/nsfileprovidererror` · macOS 11.0+

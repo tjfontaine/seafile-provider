@@ -1,5 +1,7 @@
-/// Large transfers through a background URLSession, so uploads and block downloads continue while the
-/// extension is suspended. Bodies are spooled to a file first (background sessions upload from files).
+/// Large uploads through a background URLSession, so they continue while the extension is suspended.
+/// Bodies are spooled to a file first (background sessions upload from files). A cancelled request
+/// cancels its task (review finding 9); tasks left by an earlier process are cancelled at start and the
+/// spool swept, so an old upload can never land after a newer one (the journal re-runs what is needed).
 /// VERIFY-ON-MAC: background sessions in a File Provider extension need `sharedContainerIdentifier` set
 /// to the App Group; confirm the system relaunches the extension for `handleEventsForBackgroundURLSession`
 /// equivalents (File Provider extensions have no app delegate; completion events arrive on the next launch).
@@ -30,6 +32,14 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         super.init()
         try? FileManager.default.createDirectory(at: spool, withIntermediateDirectories: true)
         session = URLSession(configuration: Self.configuration(identifier), delegate: self, delegateQueue: nil)
+        let spoolDir = spool
+        session.getAllTasks { stale in
+            // Nothing of this process has started yet: every task here belongs to an earlier one.
+            for t in stale { t.cancel() }
+            for f in (try? FileManager.default.contentsOfDirectory(at: spoolDir, includingPropertiesForKeys: nil)) ?? [] {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
     }
 
     static func configuration(_ identifier: String) -> URLSessionConfiguration {
@@ -56,10 +66,16 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
             try body.write(to: f)
             file = f
         }
-        return try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPResponse, any Error>) in
-            let task: URLSessionTask = file.map { session.uploadTask(with: r, fromFile: $0) } ?? session.downloadTask(with: r)
-            pending.with { $0[task.taskIdentifier] = Pending(continuation: c, spooled: file) }
-            task.resume()
+        try Task.checkCancellation()
+        let task: URLSessionTask = file.map { session.uploadTask(with: r, fromFile: $0) } ?? session.downloadTask(with: r)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPResponse, any Error>) in
+                pending.with { $0[task.taskIdentifier] = Pending(continuation: c, spooled: file) }
+                task.resume()
+                if Task.isCancelled { task.cancel() }
+            }
+        } onCancel: {
+            task.cancel()
         }
     }
 
@@ -75,7 +91,11 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         guard let p = pending.with({ $0.removeValue(forKey: task.taskIdentifier) }) else { return }
         if let f = p.spooled { try? FileManager.default.removeItem(at: f) }
-        if let error { p.continuation.resume(throwing: SeafileError.transport(error.localizedDescription)); return }
+        if let error {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { p.continuation.resume(throwing: CancellationError()); return }
+            p.continuation.resume(throwing: SeafileError.transport(error.localizedDescription)); return
+        }
         guard let h = task.response as? HTTPURLResponse else {
             p.continuation.resume(throwing: SeafileError.transport("not an HTTP response")); return
         }

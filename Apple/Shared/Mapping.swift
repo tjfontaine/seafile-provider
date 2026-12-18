@@ -104,6 +104,9 @@ public enum ProviderErrorMapping {
         case .noSuchItem: return NSFileProviderError(.noSuchItem, userInfo: info) as NSError
         case .filenameCollision: return NSFileProviderError(.filenameCollision, userInfo: info) as NSError
         case .insufficientQuota: return NSFileProviderError(.insufficientQuota, userInfo: info) as NSError
+        case .serverVersionConflict: return NSFileProviderError(.localVersionConflictingWithServer, userInfo: info) as NSError
+        case .directoryNotEmpty: return NSFileProviderError(.directoryNotEmpty, userInfo: info) as NSError
+        case .versionNoLongerAvailable: return NSFileProviderError(.versionNoLongerAvailable, userInfo: info) as NSError
         case .versionMismatch, .cannotSynchronize: return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
         case .readOnly, .notAllowed, .encryptedLibrary:
             info[NSLocalizedDescriptionKey] = description(kind)
