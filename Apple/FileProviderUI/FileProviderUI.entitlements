@@ -4,5 +4,7 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key><true/>
 	<key>com.apple.security.application-groups</key><array><string>$(APP_GROUP_ID)</string></array>
+	<!-- the actions read accounts through the seal, whose key is in the shared group (Mac bring-up A4) -->
+	<key>keychain-access-groups</key><array><string>$(KEYCHAIN_GROUP_ID)</string></array>
 </dict>
 </plist>
