@@ -50,9 +50,6 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
     /// The menu bar item's VoiceOver label (finding 159b): the overall state only, the one the glyph
     /// shows, "Seafile: up to date", "Seafile: 1 needs a look".
     public func title(needsALook: Int) -> String { "Seafile: " + phrase(needsALook: needsALook) }
-
-    /// Its tooltip, adding what the label lacks; nil with one account, so it repeats nothing.
-    public static func help(accounts: Int) -> String? { accounts > 1 ? Wording.count(accounts, "account") : nil }
 }
 
 /// Accounts whose server isn't answering (finding 148): one account's watcher seeing it means every
@@ -234,17 +231,31 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
             }
         }
         seen[accountID] = known.union(ids)
-        if let since = waitingSince[accountID], now.timeIntervalSince(since) >= Self.batchWindow,
-           let names = waitingCopies[accountID], !names.isEmpty {
-            let body = names.count == 1
-                ? "“\(names[0])” was changed on this Mac and on the server. Both versions were kept."
-                : "\(names.count) files were changed on this Mac and on the server. Both versions of each were kept."
-            out.append(UserNotice(kind: .keptBoth, accountID: accountID, id: "kept-\(accountID)-\(Int(since.timeIntervalSince1970))",
-                                  title: "Seafile kept both versions", body: body,
-                                  action: .showInFinder(itemID: names.count == 1 ? waitingItem[accountID] : nil), button: "Show in Finder"))
-            waitingCopies[accountID] = []; waitingSince[accountID] = nil; waitingItem[accountID] = nil
-        }
+        if let n = flush(accountID, now: now) { out.append(n) }
         return out
+    }
+
+    /// When the next batch of kept copies is due (finding 163: a batch was sent only with the next status
+    /// change after its window, so a conflict with nothing after it was never announced). The app sets a
+    /// timer for this and calls `due(now:)`.
+    public var nextDue: Date? { waitingSince.values.min().map { $0.addingTimeInterval(Self.batchWindow) } }
+
+    /// Every batch whose window has ended, for every account.
+    public mutating func due(now: Date = Date()) -> [UserNotice] {
+        waitingSince.keys.sorted().compactMap { flush($0, now: now) }
+    }
+
+    mutating func flush(_ accountID: String, now: Date) -> UserNotice? {
+        guard let since = waitingSince[accountID], now.timeIntervalSince(since) >= Self.batchWindow,
+              let names = waitingCopies[accountID], !names.isEmpty else { return nil }
+        let body = names.count == 1
+            ? "“\(names[0])” was changed on this Mac and on the server. Both versions were kept."
+            : "\(names.count) files were changed on this Mac and on the server. Both versions of each were kept."
+        let n = UserNotice(kind: .keptBoth, accountID: accountID, id: "kept-\(accountID)-\(Int(since.timeIntervalSince1970))",
+                           title: "Seafile kept both versions", body: body,
+                           action: .showInFinder(itemID: names.count == 1 ? waitingItem[accountID] : nil), button: "Show in Finder")
+        waitingCopies[accountID] = []; waitingSince[accountID] = nil; waitingItem[accountID] = nil
+        return n
     }
 
     /// An import finished (`failed` false) or stopped.
@@ -658,7 +669,10 @@ extension StatusSnapshot {
     /// file from the extension is out of date (finding 137).
     /// `tokenRefused`: the app's watcher got a 401 for the account (finding 154): signed out now, whatever
     /// the extension last wrote.
-    public func shown(serverUnreachable: Bool, tokenRefused: Bool = false) -> StatusSnapshot {
+    public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil) -> StatusSnapshot {
+        // signed in again since the extension last wrote "signed out": that state is over (finding 166:
+        // the finish screen said "Signed out… Sign In…" for 15 s after a good sign-in)
+        if let t = signedInAt, state == .signedOut, updated < t { var s = self; s.state = .syncing; return s }
         if tokenRefused { var s = self; s.state = .signedOut; return s }
         guard serverUnreachable, state == .upToDate || state == .syncing || state == .paused else { return self }
         var s = self
@@ -725,6 +739,21 @@ public enum MenuBarVisibility: String, Sendable, Equatable {
     public static func judge(statusWindows: [Bool]?) -> MenuBarVisibility {
         guard let w = statusWindows, !w.isEmpty else { return .unknown }
         return w.contains(true) ? .visible : .hidden
+    }
+
+    /// Reopen with the item reading hidden starts the app again (finding 164), but never within a minute
+    /// of starting: a person who keeps the item hidden gets Settings, not a loop of restarts.
+    public static func relaunchesOnReopen(_ v: MenuBarVisibility, runningFor: TimeInterval) -> Bool {
+        v == .hidden && runningFor >= 60
+    }
+    public static let settingsAtNextLaunchKey = "menuBar.settingsAtNextLaunch"
+
+    /// Whether a window is the one a request opened (finding 165: it stayed behind Finder): a scene id
+    /// starts its identifier ("import-AppWindow-1"); Settings' identifier names it.
+    public static func isWindow(for request: String, identifier: String?, settingsID: String = "settings") -> Bool {
+        guard let i = identifier else { return false }
+        if request == settingsID { return i.localizedCaseInsensitiveContains("settings") }
+        return i == request || i.hasPrefix(request + "-")
     }
 
     /// The app's own windows, by class name (private AppKit and SwiftUI classes, so matched loosely).

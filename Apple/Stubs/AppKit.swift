@@ -23,6 +23,7 @@ public typealias NSRect = CGRect
     open var isKeyWindow: Bool { stub() }
     open var occlusionState: NSWindow.OcclusionState { stub() }
     open func makeKey() { stub() }
+    open func makeKeyAndOrderFront(_ sender: Any?) { stub() }
     nonisolated public static let willCloseNotification = Notification.Name("NSWindowWillCloseNotification")
     public struct OcclusionState: OptionSet, Sendable {
         public let rawValue: UInt
@@ -130,7 +131,15 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
     public static let didWakeNotification = Notification.Name("NSWorkspaceDidWakeNotification")
     @discardableResult open func open(_ url: URL) -> Bool { stub() }
     open func activateFileViewerSelecting(_ fileURLs: [URL]) { stub() }
+    open class OpenConfiguration: NSObject, @unchecked Sendable {
+        public override init() { stub() }
+        open var createsNewApplicationInstance: Bool { get { stub() } set { stub() } }
+    }
+    open func openApplication(at applicationURL: URL, configuration: NSWorkspace.OpenConfiguration,
+                              completionHandler: (@Sendable (NSRunningApplication?, (any Error)?) -> Void)? = nil) { stub() }
 }
+
+open class NSRunningApplication: NSObject, @unchecked Sendable {}
 
 open class NSPasteboard: NSObject, @unchecked Sendable {
     public struct PasteboardType: RawRepresentable, Hashable, Sendable {

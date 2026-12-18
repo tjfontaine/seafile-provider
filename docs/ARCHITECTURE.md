@@ -121,9 +121,11 @@ nothing is lost if the extension isn't running.
   Settings › Menu Bar. No API reports that switch. The app infers it from its own status bar window
   (`NSStatusBarWindow` visible and not occluded) and logs what it saw. When that reads hidden at launch
   and there are accounts, Settings opens, as a reopen does. When the window can't be found, the app does
-  nothing (no Settings at every login on a guess). On reopen it removes and re-adds the item
-  (`MenuBarExtra(isInserted:)`). Whether a re-added item shows again after the person turned it back on
-  is to be measured (handoff VERIFY 87). If it doesn't, turning the item back on needs a relaunch.
+  nothing (no Settings at every login on a guess). Measured on the Mac (finding 164): a hidden item's
+  status window is visible but occluded, and an item turned back on stays occluded in the running
+  process; removing and re-adding it (`MenuBarExtra(isInserted:)`) didn't bring it back. So a reopen with
+  the item still reading hidden starts the app again (not within a minute of starting, so there is no
+  loop), and the new process opens Settings, which is what the reopen asked for (handoff VERIFY 94).
 - **Keyboard navigation** (finding 150). Tab reaches buttons, checkboxes and pop-up menus only when
   System Settings › Keyboard › Keyboard navigation is on; otherwise it moves between text fields and
   lists only. The app adds focus sections (each account, each footer row, the Settings list and detail)

@@ -7,7 +7,9 @@ import Foundation
 public enum DomainFormat {
     /// 1: before finding 75 (trash syncing on). 2: no trash syncing; re-imported once (findings 75, 78, 82).
     /// 3: trash syncing on again, backed by the library trash (finding 151); re-added and re-imported once.
-    public static let current = 3
+    /// 4: every item re-reported once with its current capabilities (finding 161: items the system had
+    /// from before format 3 lacked allowsTrashing, so Finder offered "deleted immediately").
+    public static let current = 4
 
     /// The app's per-account record (its own defaults).
     public static func key(_ accountID: String) -> String { "domainFormat.\(accountID)" }
@@ -24,6 +26,9 @@ public enum DomainFormat {
         /// Remove (keeping edits not yet uploaded) and add again: only when re-adding did not take, once,
         /// because a re-added domain starts turned off and the person has to turn it back on.
         case removeAndAdd
+        /// A new change-log epoch: every anchor expires and the system enumerates the working set again,
+        /// so every item's capabilities are read afresh. Nothing local is removed; safe with work pending.
+        case rescan
     }
 
     /// What to do for one account at launch, and whether the upgrade is complete once the steps ran.
@@ -47,11 +52,15 @@ public enum DomainFormat {
     public static func plan(registered: Bool, stored: Int?, escalated: Bool, registeredSyncsTrash: Bool?, pending: Int?) -> Plan {
         guard registered else { return Plan([]) }
         let safe = pending == 0
-        if (stored ?? 1) < current { return safe ? Plan([.reAdd, .reimport]) : Plan([.reAdd], deferred: true) }
+        let s = stored ?? 1
+        if s < 3 { return safe ? Plan([.reAdd, .reimport, .rescan]) : Plan([.reAdd], deferred: true) }
+        let rescan: [Step] = s < current ? [.rescan] : []
         if let t = registeredSyncsTrash, t != ProviderContainers.syncsTrash, !escalated {
+            // a removed and added domain enumerates everything afresh anyway; a deferred plan never
+            // rescans, so waiting launches don't repeat it
             return safe ? Plan([.removeAndAdd]) : Plan([], deferred: true)
         }
-        return Plan([])
+        return Plan(rescan)
     }
 }
 

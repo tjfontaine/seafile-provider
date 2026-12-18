@@ -54,7 +54,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if id == .root {
                     done.value(RootItem(), nil); return
                 }
-                if id == .trash { done.value(nil, ProviderErrorMapping.nsError(.noSuchItem)); return }
+                // the trash container is an item too (finding 160: noSuchItem here, and Finder's Trash
+                // window never showed what we had trashed)
+                if id == .trash { done.value(TrashContainerItem(), nil); return }
                 guard let item = await engine.item(id) else { done.value(nil, ProviderErrorMapping.nsError(.noSuchItem)); return }
                 done.value(FileProviderItem(item), nil)
             } catch {
@@ -176,6 +178,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         // macOS 26: an app asked for this upload now (e.g. Save). We never batch uploads, so every upload
         // already goes out immediately; noted for the log only.
         if options.contains(.isImmediateUploadRequestByPresentingApplication) { runtime.log.debug("immediate upload requested") }
+        // into or out of Finder's Trash, logged publicly with the time (findings 160, 161)
+        if changed.contains(.parent), parent == .trash { runtime.log.notice("move to trash requested: \(id.raw, privacy: .public)") }
         let staged: String?
         do { staged = changed.contains(.contents) ? try newContents.map { try rt.staging.stage($0) } : nil } catch {
             completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
@@ -237,6 +241,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             do {
                 let engine = try await rt.ready()
                 guard await engine.item(id) != nil else { done.value(nil); return } // already gone
+                // logged publicly with the time, so a delete can be set against what Finder showed (161)
+                let inTrash = await engine.isTrashed(id)
+                rt.log.notice("delete requested: \(id.raw, privacy: .public) trashed=\(inTrash) recursive=\(recursive)")
                 let deleted = try await rt.track { try await engine.delete(id, baseContentVersion: base, recursive: recursive) }
                 // Refused (the server copy changed, or a library): the system brings the item back.
                 done.value(deleted ? nil : NSFileProviderError(.deletionRejected) as NSError)
@@ -253,6 +260,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         switch containerItemIdentifier {
         case .workingSet: return WorkingSetEnumerator(runtime: runtime)
+        case .trashContainer: return TrashEnumerator(runtime: runtime) // reports its changes (finding 160)
         default:
             // the trash lists what is in Finder's Trash (finding 151); never noSuchItem (findings 74, 75)
             switch ProviderContainers.answer(for: ItemID(containerItemIdentifier)) {
@@ -279,6 +287,16 @@ final class RootItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     var contentType: UTType { .folder }
     var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] }
     var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8)) }
+}
+
+/// Finder's Trash for this domain, asked for by identifier like the root (finding 160).
+final class TrashContainerItem: NSObject, NSFileProviderItem, @unchecked Sendable {
+    var itemIdentifier: NSFileProviderItemIdentifier { .trashContainer }
+    var parentItemIdentifier: NSFileProviderItemIdentifier { .trashContainer }
+    var filename: String { "Trash" }
+    var contentType: UTType { .folder }
+    var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsContentEnumerating, .allowsDeleting] }
+    var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("trash".utf8), metadataVersion: Data("trash".utf8)) }
 }
 
 /// `T??` from an optional protocol property (Objective-C optional requirement) flattened to `T?`.

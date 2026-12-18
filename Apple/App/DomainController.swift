@@ -74,7 +74,9 @@ enum DomainController {
             let pending: Int? = journal.flatMap { j in system.map { j + $0 } }
             let plan = DomainFormat.plan(registered: registered != nil, stored: stored, escalated: defaults.bool(forKey: resetKey),
                                          registeredSyncsTrash: registered?.supportsSyncingTrash, pending: pending)
-            if plan.deferred { log.info("domain upgrade: re-import deferred, \(pending.map(String.init) ?? "unknown", privacy: .public) items not on the server yet") }
+            // notice, not info: info isn't kept, so the Mac saw no upgrade line at all (finding 160)
+            log.notice("domain upgrade: account \(a.id, privacy: .public) stored=\(stored.map(String.init) ?? "none", privacy: .public) current=\(DomainFormat.current) registered=\(registered != nil) syncsTrash=\(registered.map { String($0.supportsSyncingTrash) } ?? "unknown", privacy: .public) plan=\(plan.steps.map(\.rawValue).joined(separator: ","), privacy: .public) deferred=\(plan.deferred)")
+            if plan.deferred { log.notice("domain upgrade: re-import deferred, \(pending.map(String.init) ?? "unknown", privacy: .public) items not on the server yet") }
             var ok = !plan.deferred
             for step in plan.steps {
                 do {
@@ -85,8 +87,12 @@ enum DomainController {
                         _ = try await remove(a)
                         try await add(a)
                         defaults.set(true, forKey: resetKey)
+                    case .rescan:
+                        // every item re-reported with its current capabilities (finding 161)
+                        try AppGroup.inbox(a.id).post(.resetChangeLog)
+                        await signal(a)
                     }
-                    log.info("domain upgrade: \(step.rawValue, privacy: .public) done")
+                    log.notice("domain upgrade: \(step.rawValue, privacy: .public) done")
                 } catch {
                     ok = false
                     log.error("domain upgrade: \(step.rawValue, privacy: .public) failed: \(Redact.code(error), privacy: .public)")

@@ -4479,3 +4479,270 @@ class let willCloseNotification: NSNotification.Name
 nonisolated func accessibilityActions<Content>(@ContentBuilder _ content: () -> Content) -> some View where Content : View
 
 ```
+
+## NSWorkspace.OpenConfiguration
+
+`appkit/nsworkspace/openconfiguration` · macOS 10.15+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCopying, NSObjectProtocol
+
+```swift
+class OpenConfiguration
+```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/requiresuniversallinks`
+
+  ```swift
+  var requiresUniversalLinks: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/isforprinting`
+
+  ```swift
+  var isForPrinting: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/activates`
+
+  ```swift
+  var activates: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/addstorecentitems`
+
+  ```swift
+  var addsToRecentItems: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/allowsrunningapplicationsubstitution`
+
+  ```swift
+  var allowsRunningApplicationSubstitution: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/createsnewapplicationinstance`
+
+  ```swift
+  var createsNewApplicationInstance: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/hides`
+
+  ```swift
+  var hides: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/hidesothers`
+
+  ```swift
+  var hidesOthers: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/promptsuserifneeded`
+
+  ```swift
+  var promptsUserIfNeeded: Bool { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/appleevent`
+
+  ```swift
+  var appleEvent: NSAppleEventDescriptor? { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/arguments`
+
+  ```swift
+  var arguments: [String] { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/environment`
+
+  ```swift
+  var environment: [String : String] { get set }
+  ```
+
+- macOS 10.15+ · `appkit/nsworkspace/openconfiguration/architecture`
+
+  ```swift
+  var architecture: cpu_type_t { get set }
+  ```
+
+## createsNewApplicationInstance
+
+`appkit/nsworkspace/openconfiguration/createsnewapplicationinstance` · macOS 10.15+
+
+```swift
+var createsNewApplicationInstance: Bool { get set }
+```
+
+## openApplication(at:configuration:completionHandler:)
+
+`appkit/nsworkspace/openapplication(at:configuration:completionhandler:)` · macOS 10.15+
+
+```swift
+func openApplication(at applicationURL: URL, configuration: NSWorkspace.OpenConfiguration, completionHandler: (@Sendable (NSRunningApplication?, (any Error)?) -> Void)? = nil)
+func openApplication(at applicationURL: URL, configuration: NSWorkspace.OpenConfiguration) async throws -> NSRunningApplication
+```
+
+## NSRunningApplication
+
+`appkit/nsrunningapplication` · macOS 10.6+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSObjectProtocol, Sendable, SendableMetatype
+
+```swift
+class NSRunningApplication
+```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/init(processidentifier:)`
+
+  ```swift
+  convenience init?(processIdentifier pid: pid_t)
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/runningapplications(withbundleidentifier:)`
+
+  ```swift
+  class func runningApplications(withBundleIdentifier bundleIdentifier: String) -> [NSRunningApplication]
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/current`
+
+  ```swift
+  class var current: NSRunningApplication { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/activate(options:)`
+
+  ```swift
+  func activate(options: NSApplication.ActivationOptions = []) -> Bool
+  ```
+
+- macOS 14.0+ · `appkit/nsrunningapplication/activate(from:options:)`
+
+  ```swift
+  func activate(from application: NSRunningApplication, options: NSApplication.ActivationOptions = []) -> Bool
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/isactive`
+
+  ```swift
+  var isActive: Bool { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/activationpolicy`
+
+  ```swift
+  var activationPolicy: NSApplication.ActivationPolicy { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/hide()`
+
+  ```swift
+  func hide() -> Bool
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/unhide()`
+
+  ```swift
+  func unhide() -> Bool
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/ishidden`
+
+  ```swift
+  var isHidden: Bool { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/localizedname`
+
+  ```swift
+  var localizedName: String? { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/icon`
+
+  ```swift
+  var icon: NSImage? { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/bundleidentifier`
+
+  ```swift
+  var bundleIdentifier: String? { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/bundleurl`
+
+  ```swift
+  var bundleURL: URL? { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/executablearchitecture`
+
+  ```swift
+  var executableArchitecture: Int { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/executableurl`
+
+  ```swift
+  var executableURL: URL? { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/launchdate`
+
+  ```swift
+  var launchDate: Date? { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/isfinishedlaunching`
+
+  ```swift
+  var isFinishedLaunching: Bool { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/processidentifier`
+
+  ```swift
+  var processIdentifier: pid_t { get }
+  ```
+
+- macOS 10.7+ · `appkit/nsrunningapplication/ownsmenubar`
+
+  ```swift
+  var ownsMenuBar: Bool { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/forceterminate()`
+
+  ```swift
+  func forceTerminate() -> Bool
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/terminate()`
+
+  ```swift
+  func terminate() -> Bool
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/isterminated`
+
+  ```swift
+  var isTerminated: Bool { get }
+  ```
+
+- macOS 10.6+ · `appkit/nsrunningapplication/terminateautomaticallyterminableapplications()`
+
+  ```swift
+  class func terminateAutomaticallyTerminableApplications()
+  ```
+
+## makeKeyAndOrderFront(_:)
+
+`appkit/nswindow/makekeyandorderfront(_:)` · macOS ?+
+
+```swift
+func makeKeyAndOrderFront(_ sender: Any?)
+```

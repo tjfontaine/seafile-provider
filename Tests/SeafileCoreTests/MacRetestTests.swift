@@ -55,19 +55,22 @@ import Testing
         func plan(_ registered: Bool, _ stored: Int?, _ escalated: Bool, _ trash: Bool?) -> P {
             DomainFormat.plan(registered: registered, stored: stored, escalated: escalated, registeredSyncsTrash: trash, pending: 0)
         }
-        // format 3 (finding 151): trash syncing on again, so format 2 domains are brought up once too
-        #expect(DomainFormat.current == 3)
+        // format 3 (finding 151): trash syncing on again, so format 2 domains are brought up once too;
+        // format 4 (finding 161): every item re-reported once
+        #expect(DomainFormat.current == 4)
         #expect(plan(false, nil, false, nil) == P([]))
-        #expect(plan(true, nil, false, nil) == P([.reAdd, .reimport]))
-        #expect(plan(true, 1, false, true) == P([.reAdd, .reimport]))
-        #expect(plan(true, 2, false, false) == P([.reAdd, .reimport]))
-        #expect(plan(true, 3, false, true) == P([]))
-        #expect(plan(true, 3, false, nil) == P([]))
+        #expect(plan(true, nil, false, nil) == P([.reAdd, .reimport, .rescan]))
+        #expect(plan(true, 1, false, true) == P([.reAdd, .reimport, .rescan]))
+        #expect(plan(true, 2, false, false) == P([.reAdd, .reimport, .rescan]))
+        #expect(plan(true, 3, false, true) == P([.rescan]))
+        #expect(plan(true, 4, false, true) == P([]))
+        #expect(plan(true, 4, false, nil) == P([]))
+        #expect(plan(true, 4, false, false) == P([.removeAndAdd]))
         #expect(plan(true, 3, false, false) == P([.removeAndAdd]))
-        #expect(plan(true, 3, true, false) == P([]))
+        #expect(plan(true, 4, true, false) == P([]))
         #expect(DomainFormat.key("a") != DomainFormat.escalatedKey("a"))
-        // a reset done for format 2 doesn't stop the one for format 3
-        #expect(DomainFormat.escalatedKey("a") == "domainFormat.a.reset.3")
+        // a reset done for an earlier format doesn't stop the one for this one
+        #expect(DomainFormat.escalatedKey("a") == "domainFormat.a.reset.4")
     }
 
     // MARK: 83
@@ -128,13 +131,15 @@ import Testing
         func plan(_ stored: Int?, _ trash: Bool?, _ pending: Int?) -> DomainFormat.Plan {
             DomainFormat.plan(registered: true, stored: stored, escalated: false, registeredSyncsTrash: trash, pending: pending)
         }
-        #expect(plan(1, nil, 0) == .init([.reAdd, .reimport]))
+        #expect(plan(1, nil, 0) == .init([.reAdd, .reimport, .rescan]))
         #expect(plan(1, nil, 1) == .init([.reAdd], deferred: true))
         #expect(plan(nil, nil, nil) == .init([.reAdd], deferred: true))
         #expect(plan(2, false, 3) == .init([.reAdd], deferred: true))
+        #expect(plan(4, false, 3) == .init([], deferred: true))
         #expect(plan(3, false, 3) == .init([], deferred: true))
-        #expect(plan(3, false, 0) == .init([.removeAndAdd]))
-        #expect(plan(3, true, 5) == .init([])) // up to date: nothing waits
+        #expect(plan(4, false, 0) == .init([.removeAndAdd]))
+        #expect(plan(4, true, 5) == .init([])) // up to date: nothing waits
+        #expect(plan(3, true, 5) == .init([.rescan])) // a rescan removes nothing: it doesn't wait
     }
 
     /// Finding 85: a re-import with no content is never answered nil (the system then deletes the local

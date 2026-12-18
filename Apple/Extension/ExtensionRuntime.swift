@@ -28,10 +28,14 @@ actor ExtensionRuntime {
         self.domainID = domainID
         self.displayName = displayName
         accountID = domainID.rawValue
+        // the last sync survives a restart of the extension (finding 166: "Last synced" showed only for
+        // accounts synced since launch)
+        lastSync = AppGroup.status(domainID.rawValue).read()?.lastSync
         staging = StagingArea(directory: AppGroup.stateDirectory(domainID.rawValue).appendingPathComponent("staging", isDirectory: true))
         workingSetSignal = SignalDebouncer { [domainID, displayName] in
             let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
             try? await m?.signalEnumerator(for: .workingSet)
+            try? await m?.signalEnumerator(for: .trashContainer) // Finder's Trash window (finding 160)
         }
     }
 
@@ -39,6 +43,7 @@ actor ExtensionRuntime {
     nonisolated func signalManager() async throws {
         let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
         try await m?.signalEnumerator(for: .workingSet)
+        try? await m?.signalEnumerator(for: .trashContainer)
     }
 
     /// Where fetched contents are written before the system takes them (same volume as the domain).
@@ -150,8 +155,16 @@ actor ExtensionRuntime {
         let commands = AppGroup.extensionInbox(accountID).drain()
         guard !commands.isEmpty else { return }
         if commands.contains(.signedIn) { gate.succeeded() } // signed in again in the app (finding 91)
-        if await engine.apply(commands) { await signalWorkingSet() }
-        await writeStatus(engine)
+        // what needs no server goes first, and the app sees it at once (finding 162a)
+        let (local, network) = AppCommand.ordered(commands)
+        if !local.isEmpty {
+            if await engine.apply(local) { await signalWorkingSet() }
+            await writeStatus(engine)
+        }
+        if !network.isEmpty {
+            if await engine.apply(network) { await signalWorkingSet() }
+            await writeStatus(engine)
+        }
     }
 
     static let libraryRefresh: Duration = .seconds(300)

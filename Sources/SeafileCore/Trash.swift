@@ -168,3 +168,33 @@ extension SyncEngine {
         onChange?()
     }
 }
+
+/// Change enumeration for Finder's Trash (finding 160: the trash container reported no changes, and the
+/// Trash window stayed empty). The anchor carries the trashed ids last reported, so what left the trash
+/// since is reported deleted; everything in it now is reported updated.
+public enum TrashChanges {
+    public struct Result: Sendable, Equatable {
+        public var updated: [ProviderItem]
+        public var deleted: [ItemID]
+        public var anchor: Data
+    }
+
+    static let magic = Data("trash1\n".utf8)
+
+    public static func anchor(_ items: [ProviderItem]) -> Data {
+        magic + Data(items.map(\.id.raw).sorted().joined(separator: "\n").utf8)
+    }
+
+    /// The ids an anchor names; nil when it isn't one of ours (an older anchor: report everything).
+    public static func ids(_ anchor: Data) -> Set<String>? {
+        guard anchor.starts(with: magic) else { return nil }
+        let body = String(decoding: anchor.dropFirst(magic.count), as: UTF8.self)
+        return Set(body.split(separator: "\n").map(String.init))
+    }
+
+    public static func since(_ anchor: Data, current: [ProviderItem]) -> Result {
+        let now = Set(current.map(\.id.raw))
+        let gone = (ids(anchor) ?? []).subtracting(now).sorted().map { ItemID(raw: $0) }
+        return Result(updated: current, deleted: gone, anchor: Self.anchor(current))
+    }
+}

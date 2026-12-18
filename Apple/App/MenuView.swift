@@ -82,11 +82,18 @@ struct MenuView: View {
 @MainActor enum MenuPanelKey {
     static func makeKey() {
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(50)) // the panel is ordered front after onAppear
-            let all = NSApplication.shared.windows
-            let panel = all.first { $0.isVisible && MenuBarVisibility.isMenuPanel(typeName: String(describing: type(of: $0))) }
-            AppModel.log.notice("menu panel: \(panel.map { String(describing: type(of: $0)) } ?? "none", privacy: .public) of \(all.map { String(describing: type(of: $0)) }.joined(separator: ","), privacy: .public)")
-            if let panel, !panel.isKeyWindow { panel.makeKey() }
+            // the panel is ordered front after onAppear; try until it is key (finding 165: Tab moved
+            // nothing, the app wasn't active)
+            for wait in [50, 200, 500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                let all = NSApplication.shared.windows
+                guard let panel = all.first(where: { $0.isVisible && MenuBarVisibility.isMenuPanel(typeName: String(describing: type(of: $0))) })
+                else { continue }
+                NSApplication.shared.activate()
+                if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+                AppModel.log.notice("menu panel: \(String(describing: type(of: panel)), privacy: .public) key=\(panel.isKeyWindow) after \(wait) ms")
+                if panel.isKeyWindow { return }
+            }
         }
     }
 }
@@ -169,7 +176,8 @@ struct AccountBlock: View {
         }
         .focusSection()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(account.displayName)
+        // heard without entering the group (finding 166)
+        .accessibilityLabel(AccountSpeech.summary(account.displayName, status: model.line(account)))
         .accessibilityIdentifier(A11yID.Menu.account(account.id))
     }
 }

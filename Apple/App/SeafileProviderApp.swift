@@ -6,14 +6,14 @@ struct SeafileProviderApp: App {
     var body: some Scene {
         // Decision on finding 104 (owner, 2026-12-18): the menu bar extra stays a window, not a menu (it
         // shows progress, notices with buttons and per-account rows), with full keyboard support.
-        MenuBarExtra(isInserted: Bindable(model).menuInserted) {
+        MenuBarExtra {
             MenuView(model: model)
         } label: {
             // our own glyph with a badge per state, never iCloud's (findings 102, 103); the label is
             // built at launch, so it is also where window requests are handled (finding 100)
             Image(nsImage: MenuBarGlyph.image(model.menuBarState))
+                // the state only, no help: VoiceOver read the account count first (findings 159b, 166)
                 .accessibilityLabel(model.menuLabel)
-                .help(model.menuHelp ?? "") // never the label again (finding 159b: VoiceOver read it twice)
                 .accessibilityIdentifier(A11yID.Menu.statusItem)
                 .modifier(WindowRouter(model: model))
         }
@@ -61,6 +61,15 @@ struct WindowRouter: ViewModifier {
                 guard let request = n.object as? String else { return }
                 NSApplication.shared.activate()
                 if request == WindowID.settings { openSettings() } else { openWindow(id: request) }
+                // the menu panel closing gave the previous app (Finder) the front again (finding 165):
+                // activate once the window is up and make it key
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    NSApplication.shared.activate()
+                    let w = NSApplication.shared.windows.first { $0.isVisible && MenuBarVisibility.isWindow(for: request, identifier: $0.identifier?.rawValue) }
+                    w?.makeKeyAndOrderFront(nil)
+                    AppModel.log.notice("window \(request, privacy: .public): \(w == nil ? "not found" : "made key", privacy: .public)")
+                }
             }
             .task { model.launched() }
     }

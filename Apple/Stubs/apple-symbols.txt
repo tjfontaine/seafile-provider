@@ -142,3 +142,8 @@ swiftui/spacer/init(minlength:)
 appkit/nsapplication/hide(_:)
 appkit/nswindow/willclosenotification
 swiftui/view/accessibilityactions(_:)
+appkit/nsworkspace/openconfiguration
+appkit/nsworkspace/openconfiguration/createsnewapplicationinstance
+appkit/nsworkspace/openapplication(at:configuration:completionhandler:)
+appkit/nsrunningapplication
+appkit/nswindow/makekeyandorderfront(_:)

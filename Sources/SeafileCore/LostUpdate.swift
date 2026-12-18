@@ -86,3 +86,17 @@ extension OperationExecutor {
         return paths
     }
 }
+
+/// The server's own conflict copies: "<name> (SFConflict <user> <date>)<.ext>" (seafile-server's
+/// gen_conflict_path). The original's name, or nil when this isn't one.
+public enum SFConflictName {
+    public static func originals(of name: String) -> [String] {
+        guard let r = name.range(of: " (SFConflict ") , let close = name.range(of: ")", range: r.upperBound..<name.endIndex) else { return [] }
+        let before = String(name[..<r.lowerBound]), after = String(name[close.upperBound...])
+        // "a (SFConflict …).txt" was "a.txt"; a name that already ends in the extension
+        // ("a.txt (SFConflict …).txt") was "a.txt"
+        var out = [before + after]
+        if !after.isEmpty, before.hasSuffix(after) { out.append(before) }
+        return out
+    }
+}

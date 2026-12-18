@@ -231,7 +231,9 @@ public actor SyncEngine {
             let libs = visibleLibraries.map { ItemID.library($0.id) }.filter { $0.raw > cur }
             let ids = try await store.itemIDs(after: cur, limit: limit - out.count)
             let merged = (libs + ids).sorted { $0.raw < $1.raw }.prefix(limit - out.count)
-            if merged.isEmpty { return (out, nil) }
+            // the last page also carries what is in Finder's Trash: a re-enumeration (rescan, re-import)
+            // that left them out made the system forget them (finding 160)
+            if merged.isEmpty { return (out + trashedItems(), nil) }
             for id in merged {
                 if let i = item(id) { out.append(i) }
                 cur = id.raw
@@ -374,6 +376,16 @@ public actor SyncEngine {
                 try await store.addConflict(ConflictRecord(itemID: c.id, repo: repo, path: c.path, copyPath: nil,
                                                            reason: u.deleted.contains(c.id) ? .deletedOnServerWhileEdited : .editedOnBoth)); await conflictsChanged()
                 await diagnostics.log(.warning, "sync", "server changed \(c.path) while it has local changes; both will be kept")
+            }
+            // a conflict copy the server made ("x (SFConflict user date).txt") is where our edit went:
+            // the open record for the original gets it as its copy (finding 162b)
+            for case .added(let p, let entry) in s.changes where !entry.isDirectory {
+                let (dir, name) = OperationExecutor.split(p)
+                let originals = Set(SFConflictName.originals(of: name).map { nfc(OperationExecutor.join(dir, $0)) })
+                guard !originals.isEmpty else { continue }
+                for o in try await store.openConflicts() where o.repo == repo && o.copyPath == nil && originals.contains(nfc(o.path)) {
+                    if let r = o.rowID { try await store.setConflictCopy(rowID: r, copyPath: p); await conflictsChanged() }
+                }
             }
         }
         guard libraries[repo] != nil else { map.removeLibrary(repo); return 0 }

@@ -123,6 +123,7 @@ import Testing
         #expect(AccountRowText.caption(a) == "alex@example.org · files.example.org")
         let s = try Self.app("SettingsView.swift")
         let row = Self.slice(s, from: "ForEach(model.accounts) { a in", to: ".tag(a.id)")
+        #expect(row.components(separatedBy: ".help(").count - 1 == 2) // one tooltip, ".help(AccountRowText.help(a))" (finding 166)
         #expect(row.contains(".help(AccountRowText.help(a))"))
         #expect(!row.contains(".help(a.displayName)"))
         #expect(!row.contains(".truncationMode(.middle)"))
@@ -177,7 +178,8 @@ import Testing
         let m = try Self.app("AppModel.swift")
         let launch = Self.slice(m, from: "func checkMenuBarAtLaunch()", to: "/// Bound to")
         #expect(launch.contains("opensSettingsAtLaunch") && launch.contains("show(WindowID.settings)"))
-        #expect(try Self.app("SeafileProviderApp.swift").contains("MenuBarExtra(isInserted:"))
+        // finding 164: reopen relaunches instead of re-inserting
+        #expect(m.contains("relaunchesOnReopen"))
     }
 
     // MARK: 158
@@ -205,7 +207,7 @@ import Testing
         #expect(block.contains(".accessibilityLabel(AccountSpeech.openWebsite(account.displayName))"))
         #expect(block.contains(".accessibilityElement(children: .combine)"))
         #expect(block.contains(".accessibilityLabel(AccountSpeech.summary("))
-        #expect(block.contains(".accessibilityElement(children: .contain)\n        .accessibilityLabel(account.displayName)"))
+        #expect(block.contains(".accessibilityElement(children: .contain)"))
         let settings = try Self.app("SettingsView.swift")
         for label in ["AccountSpeech.signOut(", "AccountSpeech.signIn(", "AccountSpeech.remove(", "AccountSpeech.restoreDeleted(", "AccountSpeech.summary("] {
             #expect(settings.contains(label), "\(label)")
@@ -228,14 +230,13 @@ import Testing
 
         #expect(MenuBarState.needsALook.title(needsALook: 1) == "Seafile: 1 item needs a look")
         #expect(MenuBarState.upToDate.title(needsALook: 0) == "Seafile: up to date")
-        #expect(MenuBarState.help(accounts: 7) == "7 accounts")
-        #expect(MenuBarState.help(accounts: 1) == nil)
         for state in MenuBarState.allCases {
             #expect(!state.title(needsALook: 2).contains("account"))
         }
         let app = try Self.app("SeafileProviderApp.swift")
         #expect(!app.contains(".help(model.menuLabel)"))
-        #expect(app.contains(".help(model.menuHelp"))
+        // finding 166: no help on the status item at all (the count was read first)
+        #expect(!Self.slice(app, from: "Image(nsImage: MenuBarGlyph", to: ".modifier(WindowRouter").contains(".help("))
 
         let settings = try Self.app("SettingsView.swift")
         let minus = Self.slice(settings, from: "Image(systemName: \"minus\")", to: ".accessibilityIdentifier")

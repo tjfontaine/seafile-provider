@@ -325,7 +325,19 @@ public actor StateStore {
 
     // MARK: conflicts ("Needs a look")
 
+    /// One record per conflict (finding 162a: the sync's record, with no copy yet, and the write's, with
+    /// the copy, showed as two items). A record without a copy is skipped when one for the same item or
+    /// path is open; a record with a copy replaces an open one without, and is skipped when its copy is
+    /// already recorded.
     public func addConflict(_ c: ConflictRecord) throws {
+        let open = try openConflicts().filter { $0.repo == c.repo }
+        func same(_ o: ConflictRecord) -> Bool { o.itemID == c.itemID || nfc(o.path) == nfc(c.path) }
+        if let cp = c.copyPath {
+            if open.contains(where: { $0.copyPath.map(nfc) == nfc(cp) }) { return }
+            for o in open where o.copyPath == nil && same(o) { if let r = o.rowID { try resolveConflict(rowID: r) } }
+        } else if open.contains(where: same) {
+            return
+        }
         try db.query("INSERT INTO conflicts(item_id, repo, path, copy_path, reason, created, resolved) VALUES(?,?,?,?,?,?,0)",
                      [.text(c.itemID.raw), .text(c.repo.value), .text(c.path), c.copyPath.map { .text($0) } ?? .null,
                       .text(c.reason.rawValue), .double(c.created.timeIntervalSince1970)])
@@ -336,6 +348,10 @@ public actor StateStore {
             return ConflictRecord(rowID: r[0].int, itemID: ItemID(raw: r[1].text!), repo: repo, path: r[3].text!, copyPath: r[4].text,
                                   reason: reason, created: Date(timeIntervalSince1970: r[6].doubleValue))
         }
+    }
+    /// The copy a record without one now has (finding 162b: the server made it).
+    public func setConflictCopy(rowID: Int64, copyPath: String) throws {
+        try db.query("UPDATE conflicts SET copy_path=? WHERE id=? AND copy_path IS NULL", [.text(copyPath), .int(rowID)])
     }
     public func resolveConflict(rowID: Int64) throws { try db.query("UPDATE conflicts SET resolved=1 WHERE id=?", [.int(rowID)]) }
 }

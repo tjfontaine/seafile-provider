@@ -92,3 +92,45 @@ struct TrashScratchTests {
         }
     }
 }
+
+/// Findings 160 and 162b against the scratch server.
+@Suite(.enabled(if: Scratch.enabled), .serialized, .timeLimit(.minutes(5)))
+struct MacBatch2ScratchTests {
+    /// Finding 160: a full re-enumeration of the working set (after a rescan or re-import) still carries
+    /// what is in Finder's Trash; before, it left them out and the system forgot them.
+    @Test func f160_workingSetCarriesTheTrash() async throws {
+        try await EngineScratchTests.withEngine("trash-ws") { env in
+            let e = env.engine
+            let file = try await e.create(in: env.lib, name: "t81a.txt", isDirectory: false,
+                                          stagedFile: try EngineScratchTests.stage(env, Data("a\n".utf8)), mtime: nil)
+            _ = try await e.move(file.id, toParent: .trash, newName: file.filename)
+            var all: [ProviderItem] = [], cursor = ""
+            while true {
+                let (items, next) = try await e.workingSetPage(after: cursor, limit: 2)
+                all += items
+                guard let next else { break }
+                cursor = next
+            }
+            #expect(all.contains { $0.id == file.id && $0.parent == .trash })
+            #expect(all.filter { $0.id == file.id }.count == 1)
+        }
+    }
+
+    /// Finding 162b: when the server itself made the conflict copy, the open record for the original
+    /// gets it as its copy, so Needs a Look says where our edit went.
+    @Test func f162b_serverMadeCopyBecomesYourVersion() async throws {
+        try await EngineScratchTests.withEngine("sfconflict") { env in
+            let e = env.engine
+            let file = try await e.create(in: env.lib, name: "nconf4.txt", isDirectory: false,
+                                          stagedFile: try EngineScratchTests.stage(env, Data("v1\n".utf8)), mtime: nil)
+            try await e.store.addConflict(ConflictRecord(itemID: file.id, repo: env.repo, path: "/nconf4.txt", copyPath: nil, reason: .editedOnBoth))
+            let copy = "nconf4 (SFConflict scratch-admin 2026-Dec-18-13-52-39).txt"
+            _ = try await env.client.upload(env.repo, parentDir: "/", name: copy, source: DataSource(Data("mine\n".utf8)), precondition: .mustNotExist)
+            _ = try await e.sync(env.repo)
+            let look = try #require(try await e.needsALook().first { $0.path == "/nconf4.txt" })
+            #expect(look.copyPath == "/" + copy)
+            #expect(look.detailLine == "Your version: “\(copy)”")
+            #expect(try await e.needsALook().filter { $0.path == "/nconf4.txt" }.count == 1)
+        }
+    }
+}

@@ -26,6 +26,20 @@ public enum AppCommand: Codable, Sendable, Equatable {
     /// The person signed in again (finding 91): the extension opens its AuthGate even if the server
     /// handed back the same token, and signals.
     case signedIn
+
+    /// Done on this Mac alone, without the server (finding 162a: Mark as Resolved waited behind a Sync
+    /// Now while the server didn't answer).
+    public var isLocal: Bool {
+        switch self {
+        case .dismiss, .setHiddenLibraries, .resetChangeLog, .signedIn: true
+        case .syncNow, .setPinned, .retry, .syncLibrary, .refreshLibraries: false
+        }
+    }
+
+    /// Local commands first, each group in the order it came.
+    public static func ordered(_ c: [AppCommand]) -> (local: [AppCommand], network: [AppCommand]) {
+        (c.filter(\.isLocal), c.filter { !$0.isLocal })
+    }
 }
 
 /// What the app posts to the extension's inbox for what its watcher saw (findings 72b, 84).

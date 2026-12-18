@@ -72,11 +72,11 @@ struct AccountsSettings: View {
                         // part), then user and server, then the status; the tooltip adds the full address
                         // instead of repeating the name (finding 144: names wrapped mid-token)
                         VStack(alignment: .leading) {
-                            Text(a.displayName).lineLimit(1).truncationMode(.tail)
+                            // the tooltip on one view only: on the stack each child repeated it (finding 166)
+                            Text(a.displayName).lineLimit(1).truncationMode(.tail).help(AccountRowText.help(a))
                             Text(AccountRowText.caption(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
                             Text(model.line(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
                         }
-                        .help(AccountRowText.help(a))
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(AccountSpeech.summary(a.displayName, status: model.line(a)))
                         .accessibilityIdentifier(A11yID.Settings.accountRow(a.id))

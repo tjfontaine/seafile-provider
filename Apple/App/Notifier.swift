@@ -13,6 +13,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     override init() {
         policy = UserDefaults.standard.data(forKey: Self.policyKey).flatMap { try? JSONDecoder().decode(NotificationPolicy.self, from: $0) } ?? NotificationPolicy()
         super.init()
+        scheduleDue() // a batch saved by the last run is still sent
     }
 
     func install(model: AppModel) {
@@ -37,9 +38,30 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Called with every new status snapshot.
     func statusChanged(account: AccountConfig, snapshot: StatusSnapshot) {
+        let before = policy.nextDue
         let notices = policy.update(accountID: account.id, accountName: account.displayName, snapshot: snapshot)
         save()
         for n in notices { deliver(n) }
+        if policy.nextDue != before, let due = policy.nextDue {
+            AppModel.log.notice("notifications: kept copies waiting, due in \(Int(due.timeIntervalSinceNow)) s")
+        }
+        scheduleDue()
+    }
+
+    /// A batch of kept copies goes out when its window ends, whether or not anything else changes then
+    /// (finding 163).
+    private var dueTask: Task<Void, Never>?
+    private func scheduleDue() {
+        dueTask?.cancel()
+        guard let due = policy.nextDue else { dueTask = nil; return }
+        dueTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow) + 1))
+            guard !Task.isCancelled, let self else { return }
+            let notices = self.policy.due()
+            self.save()
+            for n in notices { self.deliver(n) }
+            self.scheduleDue()
+        }
     }
 
     func importEnded(_ job: ImportJob) {
@@ -53,6 +75,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func deliver(_ n: UserNotice) {
+        AppModel.log.notice("notifications: sending \(n.kind.rawValue, privacy: .public) \(n.id, privacy: .public)")
         let c = UNMutableNotificationContent()
         c.title = n.title
         c.body = n.body

@@ -142,29 +142,45 @@ final class AppModel {
     func checkMenuBarAtLaunch() {
         guard !checkedMenuBar else { return }
         checkedMenuBar = true
+        // started again by a reopen (finding 164): Settings, as the reopen asked
+        let asked = UserDefaults.standard.bool(forKey: MenuBarVisibility.settingsAtNextLaunchKey)
+        UserDefaults.standard.removeObject(forKey: MenuBarVisibility.settingsAtNextLaunchKey)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2)) // the status item's window exists by then
             guard let self, !self.accounts.isEmpty else { return }
-            if self.menuBarVisibility().opensSettingsAtLaunch { self.show(WindowID.settings) }
+            if asked || self.menuBarVisibility().opensSettingsAtLaunch { self.show(WindowID.settings) }
         }
     }
 
-    /// Bound to the menu bar extra's isInserted; toggled to put the item back (finding 157).
-    var menuInserted = true
+    @ObservationIgnored private let launchedAt = Date()
 
-    /// The app was opened again: Settings, or setup with no account. A hidden item is inserted again.
+    /// The app was opened again: Settings, or setup with no account. With the item still reading hidden,
+    /// the app starts itself again (finding 164: macOS shows an item turned back on in System Settings only
+    /// to a new process; removing and re-adding it, 157, didn't bring it back). The new process opens
+    /// Settings, so the person sees the same thing either way.
     func reopen() {
+        if !accounts.isEmpty, MenuBarVisibility.relaunchesOnReopen(menuBarVisibility(), runningFor: Date().timeIntervalSince(launchedAt)) {
+            relaunch(); return
+        }
         accounts.isEmpty ? showSignIn(nil) : show(WindowID.settings)
-        if menuBarVisibility() == .hidden { reinsertMenuItem() }
     }
 
-    /// Removes and re-adds the status item. VERIFY-ON-MAC (handoff VERIFY 87): whether a re-added item
-    /// shows again after the person hid it in System Settings; macOS documents no API for that switch.
-    func reinsertMenuItem() {
-        menuInserted = false
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            self?.menuInserted = true
+    /// VERIFY-ON-MAC (handoff VERIFY 94).
+    func relaunch() {
+        Self.log.notice("menu bar item: hidden on reopen, starting again")
+        UserDefaults.standard.set(true, forKey: MenuBarVisibility.settingsAtNextLaunchKey)
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { [weak self] _, error in
+            Task { @MainActor in
+                if let error {
+                    AppModel.log.error("relaunch failed: \(Redact.code(error), privacy: .public)")
+                    UserDefaults.standard.removeObject(forKey: MenuBarVisibility.settingsAtNextLaunchKey)
+                    self?.show(WindowID.settings)
+                } else {
+                    NSApplication.shared.terminate(nil)
+                }
+            }
         }
     }
 
@@ -195,13 +211,17 @@ final class AppModel {
     @ObservationIgnored var unreachable: Set<String> = []
     /// Accounts whose token the watcher saw refused (finding 154): shown signed out within one poll.
     @ObservationIgnored var tokenRefused: Set<String> = []
+    /// When each account was last signed in again here (finding 166).
+    @ObservationIgnored var signedInAt: [String: Date] = [:]
 
     func readStatus() {
         var s: [String: StatusSnapshot] = [:]
         for a in accounts {
-            let refused = tokenRefused.contains(a.id)
+            let since = signedInAt[a.id]
+            // the watcher's refusal from before a new sign-in no longer counts (its next poll clears it)
+            let refused = tokenRefused.contains(a.id) && (since.map { Date().timeIntervalSince($0) > 60 } ?? true)
             let snap = AppGroup.status(a.id).read() ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
-            s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused)
+            s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since)
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -212,8 +232,6 @@ final class AppModel {
     /// The menu bar item's label and help, with the overall state (findings 103, 148).
     /// The status item's VoiceOver label: the state the glyph shows (finding 159b).
     var menuLabel: String { menuBarState.title(needsALook: needsALookCount) }
-    /// Its tooltip adds what the label doesn't: how many accounts (nil with one; finding 159b).
-    var menuHelp: String? { MenuBarState.help(accounts: accounts.count) }
 
     /// Signed out: no token in the keychain, or the extension's gate is closed (finding 91).
     func isSignedOut(_ account: AccountConfig) -> Bool {
@@ -330,6 +348,11 @@ final class AppModel {
             // notAuthenticated (finding 91)
             do { try AppGroup.inbox(account.id).post(.signedIn) } catch { Self.log.error("inbox: \(Redact.code(error), privacy: .public)"); problem = .inbox }
             await DomainController.signedIn(account)
+            // shown signed in at once, not at the extension's next status write (finding 166)
+            signedInAt[account.id] = Date()
+            tokenRefused.remove(account.id)
+            watcher.pollNow()
+            readStatus()
         }
         if problem == .inbox || problem == .accounts { problem = nil }
         await checkSetup() // shows "Turn on Seafile in System Settings" while the new domain is off (finding 73)

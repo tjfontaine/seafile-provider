@@ -28,8 +28,7 @@ struct DiagnosticsView: View {
                     Picker("Account", selection: $accountID) {
                         ForEach(model.accounts) { a in Text(a.displayName).tag(Optional(a.id)) }
                     }
-                    .labelsHidden()
-                    .accessibilityLabel("Account")
+                    .labelsHidden() // the picker's own title is its label (finding 166: it was read twice)
                     .frame(maxWidth: 260)
                     .accessibilityIdentifier(A11yID.Diagnostics.account)
                     Button("Rescan") {

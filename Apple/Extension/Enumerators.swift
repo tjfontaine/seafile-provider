@@ -113,3 +113,47 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
         Task { done.value((try? await rt.engine().currentAnchor()).map(Paging.anchor)) }
     }
 }
+
+/// Finder's Trash: what we trashed, and what changed in it since the anchor (finding 160). The anchor
+/// names the ids last reported (TrashChanges), so Put Back and Empty Trash are reported as deletions.
+final class TrashEnumerator: NSObject, NSFileProviderEnumerator, @unchecked Sendable {
+    let runtime: ExtensionRuntime
+    init(runtime: ExtensionRuntime) { self.runtime = runtime }
+
+    func invalidate() {}
+
+    func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
+        let obs = Unchecked(observer), rt = runtime, page = Unchecked(page)
+        Task {
+            do {
+                let engine = try await rt.ready()
+                let items = await engine.trashedItems()
+                rt.log.notice("trash enumerated: \(items.count) items")
+                Paging.deliver(items, page: page.value, to: obs.value)
+            } catch {
+                obs.value.finishEnumeratingWithError(ProviderErrorMapping.nsError(error))
+            }
+        }
+    }
+
+    func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
+        let obs = Unchecked(observer), rt = runtime, anchor = Unchecked(anchor)
+        Task {
+            do {
+                let engine = try await rt.ready()
+                let r = TrashChanges.since(anchor.value.rawValue, current: await engine.trashedItems())
+                rt.log.notice("trash changes: \(r.updated.count) in, \(r.deleted.count) out")
+                if !r.updated.isEmpty { obs.value.didUpdate(r.updated.map(FileProviderItem.init)) }
+                if !r.deleted.isEmpty { obs.value.didDeleteItems(withIdentifiers: r.deleted.map(\.fileProviderIdentifier)) }
+                obs.value.finishEnumeratingChanges(upTo: Paging.anchor(r.anchor), moreComing: false)
+            } catch {
+                obs.value.finishEnumeratingWithError(ProviderErrorMapping.nsError(error))
+            }
+        }
+    }
+
+    func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
+        let done = Unchecked(completionHandler), rt = runtime
+        Task { done.value((try? await rt.ready().trashedItems()).map { Paging.anchor(TrashChanges.anchor($0)) }) }
+    }
+}
