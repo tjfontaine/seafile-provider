@@ -16,7 +16,9 @@ concurrency:
 jobs:
   linux:
     name: Linux (SeafileCore, integration, Apple sources type-check)
-    runs-on: ubuntu-24.04
+    # 26.04: its libcurl has WebSockets, which Foundation's URLSessionWebSocketTask needs on Linux (24.04's
+    # libcurl does not: "WebSockets not supported by libcurl"), so the push test can run.
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       SWIFT_VERSION: "6.4"
@@ -29,8 +31,8 @@ jobs:
           curl -V   # Foundation's URLSessionWebSocketTask on Linux needs a libcurl with ws/wss among its protocols
       - name: Swift toolchain (swift.org tarball, signature checked)
         run: |
-          v=6.4.4; base="https://download.swift.org/swift-$v-release/ubuntu2404/swift-$v-RELEASE"
-          f="swift-$v-RELEASE-ubuntu24.04.tar.gz"
+          v=6.4.4; base="https://download.swift.org/swift-$v-release/ubuntu2604/swift-$v-RELEASE"
+          f="swift-$v-RELEASE-ubuntu26.04.tar.gz"
           curl -fsSLO "$base/$f" && curl -fsSLO "$base/$f.sig"
           curl -fsSL https://swift.org/keys/all-keys.asc | gpg --batch --import -
           gpg --batch --verify "$f.sig" "$f"

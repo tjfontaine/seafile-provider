@@ -26,6 +26,15 @@ public struct ProviderItem: Sendable, Equatable {
     public var path: String             // library-relative ("/" for a library)
     public var fileID: ObjectID?        // server content id (files)
     public var isDirectory: Bool { kind != .file }
+
+    public init(id: ItemID, parent: ItemID, filename: String, kind: Kind, size: Int64, mtime: Date,
+                contentVersion: Data, metadataVersion: Data, readOnly: Bool, pinned: Bool, hasLocalChanges: Bool,
+                repo: RepoID?, path: String, fileID: ObjectID?) {
+        self.id = id; self.parent = parent; self.filename = filename; self.kind = kind; self.size = size
+        self.mtime = mtime; self.contentVersion = contentVersion; self.metadataVersion = metadataVersion
+        self.readOnly = readOnly; self.pinned = pinned; self.hasLocalChanges = hasLocalChanges
+        self.repo = repo; self.path = path; self.fileID = fileID
+    }
 }
 
 public enum EngineError: Error, Equatable, Sendable {
