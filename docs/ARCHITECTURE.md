@@ -1,0 +1,143 @@
+# Architecture
+
+seafile-provider is a native macOS client for [Seafile](https://www.seafile.com/) built on Apple's File
+Provider framework (`NSFileProviderReplicatedExtension`). Libraries appear in Finder under Locations; files
+download on demand, can be kept downloaded, and sync both ways.
+
+## Layout
+
+| Part | What it does | Runs on |
+| --- | --- | --- |
+| `Sources/SeafileCore` | Everything that decides anything: Seafile protocols, object parsing, tree diff, identity, state store, write journal, conflict handling, change watching, import, policies the extension applies | Linux and macOS (Foundation, zlib, SQLite) |
+| `Apple/Shared` (ProviderShared) | App Group and keychain plumbing; translation between SeafileCore and FileProvider types | macOS |
+| `Apple/Extension` | The File Provider extension: thin glue from system callbacks to `SyncEngine` | macOS |
+| `Apple/FileProviderUI` | Finder actions that need UI: open in browser, explain kept copies, error UI | macOS |
+| `Apple/App` | Menu-bar app: onboarding and sign-in, status, Needs a look, imports, settings, diagnostics | macOS |
+| `Apple/Stubs` (AppleStubs) | Linux only: signature stand-ins so CI can type-check the Apple sources | Linux |
+
+The rule: if it can be decided without an Apple API, it lives in SeafileCore and has a Linux test.
+
+## Protocol choice
+
+Reads use Seafile's sync protocol (`/seafhttp`), writes use the server-built upload and update web APIs.
+
+| Need | Sync protocol | Web API |
+| --- | --- | --- |
+| What changed since anchor X | Commit id as anchor; diff fs trees, descending only into changed directories | Recursive listing or activity feed |
+| Download, partial reads | `block-map` + `block/<id>`: 8 MiB immutable blocks, parallel, ranges map to blocks | Whole-file links |
+| Upload | Client must build commits (merge on concurrent change): the data-loss surface | Server builds the commit; simpler, safer |
+| Auth | Per-library sync token | Account token |
+
+So: enumerate and download over the sync protocol; upload through `upload-api`/`update-api` (chunked and
+resumable), and for large files through `upload-blks-api` with `check-blocks` so only new blocks are sent.
+The client never builds commits itself.
+
+Notes from testing against Seafile 13:
+- The block GET ignores `Range`; partial reads fetch whole blocks and slice them.
+- `update-api` with `ret-json=1` returns the bare new file id; `upload-api` returns a JSON list.
+- `pack-fs` stops after a size cap; ask again for what it left out.
+- Paths are NFC-normalized by the server; macOS may hand the extension NFD.
+- The empty file and the empty directory both have object id `000…0`: never use it as identity.
+- The fileserver uses fixed 8 MiB blocks, so the client can compute the file id the server will assign
+  (`ContentHasher`), which makes crash recovery a lookup rather than a guess.
+
+## Decisions
+
+- **D1: a full read-write client**, not a read-only browser.
+- **D2: conflicts are always "keep both".** The server's version keeps the name; ours becomes
+  `Name (Device, 17 Dec 3.04 pm).ext` in the same folder and is listed under Needs a look. Never a silent
+  overwrite: creates never replace, updates carry the version they were based on.
+- **D3: writes are journaled.** Every write is recorded (SQLite) before it is sent and read back after. After a
+  crash or a dropped connection, `OperationExecutor.recover` asks the server what happened instead of retrying
+  blind. Non-idempotent requests are never retried automatically.
+- **D4: deletes go to the library trash** (web API delete, which keeps history). Never a hard delete. A delete
+  of a file that changed on the server since the person last saw it is refused and the file comes back.
+- **D5: macOS 27 minimum**, using 26 and 27 File Provider APIs without fallbacks.
+- **D6: Swift 6 strict concurrency**, async/await, Swift Testing, SwiftUI + Observation.
+- **D7: reads over the sync protocol, writes over server-built APIs** (above).
+
+## ADR-001: stable item identifiers
+
+File Provider needs an identifier that survives renames, moves and edits. If a rename arrives as delete +
+create, Finder drops the item's state, and a wrong "deleted" makes the system delete the local copy (the
+main data-loss risk of any File Provider). Seafile has no file ids: an fs object id names content (shared by
+equal files, changed by every edit), and a path names a location.
+
+Decision: mint our own ids and keep a persistent map.
+- The domain root lists libraries; a library is `lib:<repo-id>` (repo ids never change).
+- Every other item is `i:<uuid>`, minted the first time its path is seen.
+- Map row: id, repo, parent, NFC path, dirent snapshot (fs id, mode, mtime, size), dirty flag.
+- `contentVersion` = fs object id; `metadataVersion` = hash of name, parent, mode, mtime.
+
+Rules:
+1. Remote renames keep the id: `TreeDiff` pairs a deleted and an added entry with the same non-empty object id
+   (folders first, carrying their subtree; ties broken by same name, then same parent, then unique anywhere).
+   Empty files are never paired; ambiguous duplicates stay add + delete.
+2. Diff commit by commit (`ChangeFeed`): Seafile makes one commit per operation, so a folder renamed and changed
+   between two polls still pairs. Long gaps, merges or unknown ancestry fall back to one direct diff.
+3. Our own renames keep the id; items we create adopt the id the system gave them.
+4. An item with local changes is never reported deleted; a server delete or edit of it becomes a keep-both.
+5. Names are compared in NFC.
+
+If the map is lost, the domain is re-imported (a re-enumeration, no data loss). Two Macs mint different ids
+for the same file; identifiers are local to a domain.
+
+Tests: unit tests per rule, a 60-seed property test (applying the diff to the old tree gives the new tree), a
+40-seed history test, and end-to-end renames against a real server.
+
+## Sync flow
+
+1. **Change detection.** `ChangeWatcher` listens to Seafile's notification server over a websocket when the
+   server has it, and otherwise polls `head-commits-multi` (one request for all libraries). Push falls back
+   to polling on any failure and retries later.
+2. **Apply.** For a changed library, `SyncEngine.sync` walks commits from the stored anchor to the head,
+   diffs trees, updates the identity map and appends to a change log (SQLite).
+3. **Report.** The extension signals the working set; the system asks for changes since its anchor (a change
+   log generation) and gets updated and deleted identifiers.
+4. **Fetch.** On open, the extension fetches blocks in parallel straight into a file; partial reads fetch only
+   the blocks covering the range.
+5. **Write.** The system hands over a file; the extension copies it to its staging area, journals the write,
+   and runs it: create (never replacing), update (checked against the base version; keep-both on mismatch),
+   move/rename (batch move API), delete (to trash, refused if changed).
+
+## App and extension
+
+They share an App Group container (accounts, status files, the per-account state directory) and a keychain
+access group (account tokens). The app never syncs files. It signs in, writes the account list, adds the File
+Provider domain, shows the status the extension writes, and runs folder imports. It asks the extension to act
+(sync now, pin, retry, dismiss, hide libraries) through a command inbox file plus a working-set signal, so
+nothing is lost if the extension isn't running.
+
+## Security model
+
+- Account tokens live only in the keychain (data-protection keychain, shared access group). Never in files,
+  logs, or the status file. Sign-out deletes the token.
+- Passwords are sent once to obtain a token and not stored. SSO uses Seafile's client SSO flow in an
+  `ASWebAuthenticationSession`; the app polls for the token.
+- HTTPS is required unless the person explicitly allows plain HTTP; loopback is exempt for testing.
+- App and extensions are sandboxed with the minimum entitlements: network client, App Group, keychain group;
+  the app also has read-only access to folders the person picks for import (security-scoped bookmarks).
+- Diagnostics redact tokens and query strings; the diagnostics report contains host names and counts, never
+  file contents or credentials.
+- Encrypted libraries are not synced (their keys would have to live on the Mac); they are listed with an
+  "open in browser" action.
+- Nothing is ever deleted locally because of an ambiguous server state (ADR-001, rule 4).
+
+## Optional server-side improvements
+
+The client works with a stock Seafile server. These make it better; none is required.
+
+- **Notification server** (`ENABLE_NOTIFICATION_SERVER=true`, its container, a websocket route in the reverse
+  proxy). Changes appear in seconds instead of at the next poll; less polling load.
+- **HTTP/2** on the reverse proxy: fewer TLS handshakes for parallel block downloads.
+- **A version-checked update** (the "expected_file_id extension"): an `update-api` that takes the expected current
+  file id and answers 409 when it differs. Without it the client checks the version just before uploading, which
+  leaves a small race window; with it the server enforces the check atomically. The client speaks this protocol:
+  - form field `expected_file_id` (40 hex) on the update upload; a stock server ignores it;
+  - match: the normal answer (the bare new file id);
+  - mismatch, checked both before indexing and again at commit time: `409`, header
+    `X-Seafile-Current-File-Id: <id>`, message `file changed on the server; current_file_id=<id>`;
+  - malformed id: `400`.
+  The client turns the 409 into a conflict and keeps both copies (the server's stays; the local one is uploaded
+  under a conflict name).
+- **Video thumbnails** (server option + ffmpeg) for Finder previews of videos.

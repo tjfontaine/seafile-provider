@@ -1,0 +1,31 @@
+# Optional overlay: the Seafile notification server, so clients get pushes instead of polling.
+# Use: scratch.sh up --notify   (or add -f compose.notification.yaml to any compose command).
+# What it changes: one more container; the seafile container gets ENABLE_NOTIFICATION_SERVER and the
+# internal URL (both seaf-server and the Go fileserver read them from the environment); nginx's port-80
+# config is replaced by nginx/seafile.nginx.conf, which is the image's file plus /notification routes.
+services:
+  seafile:
+    environment:
+      - ENABLE_NOTIFICATION_SERVER=true
+      - INNER_NOTIFICATION_SERVER_URL=http://notification-server:8083
+      - NOTIFICATION_SERVER_URL=http://127.0.0.1:${SCRATCH_PORT:-8090}/notification
+    volumes:
+      - ./nginx/seafile.nginx.conf:/etc/nginx/sites-enabled/seafile.nginx.conf:ro
+  notification-server:
+    # seafileltd/notification-server:13.0-latest (manifest list, amd64 + arm64; 2026-12-17)
+    image: seafileltd/notification-server@sha256:e2015eef7fc1c3338b6c671ba600a66b426f25570b9b0136ea205dcd9f8e61b7
+    mem_limit: 128m
+    environment:
+      - SEAFILE_MYSQL_DB_HOST=db
+      - SEAFILE_MYSQL_DB_PORT=3306
+      - SEAFILE_MYSQL_DB_USER=seafile
+      - SEAFILE_MYSQL_DB_PASSWORD=${SEAFILE_MYSQL_DB_PASSWORD:?}
+      - SEAFILE_MYSQL_DB_CCNET_DB_NAME=ccnet_db
+      - SEAFILE_MYSQL_DB_SEAFILE_DB_NAME=seafile_db
+      - JWT_PRIVATE_KEY=${SEAFILE_JWT_PRIVATE_KEY:?}
+      - SEAFILE_LOG_TO_STDOUT=true
+      - NOTIFICATION_SERVER_LOG_LEVEL=info
+    volumes:
+      - data:/shared
+    depends_on:
+      db: { condition: service_healthy }

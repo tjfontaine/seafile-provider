@@ -1,0 +1,74 @@
+# seafile-provider
+
+A native macOS client for [Seafile](https://www.seafile.com/), built on Apple's File Provider framework.
+Your Seafile libraries show up in Finder under Locations, like iCloud Drive: files download when you open
+them, can be kept on the Mac, and changes sync both ways.
+
+This is a personal project, not affiliated with Seafile Ltd. It is young: the core is tested against a real
+Seafile server on every change, and the macOS side is being brought up now. Expect rough edges.
+
+## Features
+
+- **Finder integration** through `NSFileProviderReplicatedExtension`: one Finder location per account, files
+  on demand, Spotlight, Quick Look, Recents, thumbnails from the server.
+- **Read and write**: create, edit, rename, move and delete files and folders; new top-level folders become
+  libraries.
+- **Never loses work**: every write is journaled and checked against the server after a crash or a dropped
+  connection; conflicting edits keep both copies (`Report (MacBook, 17 Dec 3.04 pm).pdf`); deletes go to the
+  library trash and are refused if the file changed on the server.
+- **Fast transfers**: parallel block downloads, partial reads (video scrubbing without downloading the whole
+  file), block-level deduplicated uploads for large files, resumable uploads.
+- **Keep downloaded / allow removing download** from Finder's context menu; libraries list lazily, pinned
+  folders eagerly (macOS 27 namespace policy).
+- **Near-instant updates** when the server runs Seafile's notification server, polling otherwise.
+- **Two addresses per account**: a primary URL and an optional alternate (for example a LAN name and a VPN
+  name); the client picks whichever answers and says which route it is using.
+- **Menu-bar app**: status line, a "Needs a look" list (kept copies, refused deletes, failing uploads,
+  encrypted libraries), sync now, diagnostics report.
+- **Sign-in** with password or single sign-on (Seafile's client SSO in a system browser sheet); tokens in the
+  keychain.
+- **Import into Seafile**: copy a local folder into a library (also from Finder's Services menu); resumable,
+  skips what's already there, never overwrites.
+- **Server search** from Finder and Spotlight (macOS 26+).
+
+Not supported: encrypted libraries (open them in the browser), Seafile's file locking, sharing links from Finder
+(planned).
+
+## Requirements
+
+- macOS 27 or later (Apple silicon). Xcode 27 to build.
+- A Seafile server (developed against Seafile 13 Community Edition). No server changes are required; see
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#optional-server-side-improvements) for optional improvements.
+
+## Build
+
+See [BUILDING.md](BUILDING.md). In short: `swift test` for the core (macOS or Linux), then
+`cd Apple && xcodegen generate` and build the `SeafileProvider` scheme in Xcode with your team id set in
+`Apple/Config/Signing.xcconfig`.
+
+## Test
+
+```sh
+swift test                                    # unit tests (Linux or macOS)
+scratch/scratch.sh up                         # throwaway Seafile in Docker on 127.0.0.1
+eval "$(scratch/scratch.sh env)"; swift test  # adds the integration tests
+scratch/scratch.sh down                       # remove it and its data
+```
+
+The integration tests refuse any server that is not on 127.0.0.1. Never point them at a server with real data.
+
+## Architecture
+
+SeafileCore (platform-neutral Swift, tested on Linux) makes every decision: protocols, tree diffs, stable item
+identity, the write journal, conflict handling, change watching. The extension and app are thin glue. Details,
+design decisions and the security model: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Security
+
+Tokens are kept only in the keychain; passwords are never stored; HTTPS is required unless you opt in to plain
+HTTP; the app and extensions are sandboxed with minimal entitlements. To report a security problem, please open
+a GitHub security advisory on this repository rather than a public issue.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

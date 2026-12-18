@@ -1,0 +1,162 @@
+// Translation between SeafileCore's platform-neutral answers and FileProvider types. No decisions here:
+// those are in SeafileCore/ProviderPolicy.swift (tested on Linux).
+
+extension ItemID {
+    public init(_ id: NSFileProviderItemIdentifier) {
+        switch id {
+        case .rootContainer: self = .root
+        case .trashContainer: self = .trash
+        default: self = ItemID(raw: id.rawValue)
+        }
+    }
+
+    public var fileProviderIdentifier: NSFileProviderItemIdentifier {
+        switch self {
+        case .root: return .rootContainer
+        case .trash: return .trashContainer
+        default: return NSFileProviderItemIdentifier(rawValue: raw)
+        }
+    }
+}
+
+extension ItemCapabilities {
+    public var fileProvider: NSFileProviderItemCapabilities {
+        var c: NSFileProviderItemCapabilities = []
+        if contains(.read) { c.insert(.allowsReading) }
+        if contains(.write) { c.insert(.allowsWriting) }
+        if contains(.reparent) { c.insert(.allowsReparenting) }
+        if contains(.rename) { c.insert(.allowsRenaming) }
+        if contains(.trash) { c.insert(.allowsTrashing) }
+        if contains(.delete) { c.insert(.allowsDeleting) }
+        if contains(.addSubItems) { c.insert(.allowsAddingSubItems) }
+        if contains(.enumerate) { c.insert(.allowsContentEnumerating) }
+        if contains(.evict) { c.insert(.allowsEvicting) }
+        return c
+    }
+}
+
+extension ContentPolicy {
+    public var fileProvider: NSFileProviderContentPolicy {
+        switch self {
+        case .inherited: .inherited
+        case .downloadLazily: .downloadLazily
+        case .downloadEagerlyAndKeepDownloaded: .downloadEagerlyAndKeepDownloaded
+        }
+    }
+}
+
+extension NamespacePolicy {
+    /// VERIFY-ON-MAC: `NSFileProviderNamespacePolicy` case names (macOS 27).
+    public var fileProvider: NSFileProviderNamespacePolicy {
+        switch self {
+        case .inherited: .inherited
+        case .materializeEagerly: .materializeEagerly
+        case .materializeLazily: .materializeLazily
+        }
+    }
+}
+
+extension ItemFields {
+    public init(_ f: NSFileProviderItemFields) {
+        var s: ItemFields = []
+        if f.contains(.contents) { s.insert(.contents) }
+        if f.contains(.filename) { s.insert(.filename) }
+        if f.contains(.parentItemIdentifier) { s.insert(.parent) }
+        if f.contains(.contentModificationDate) { s.insert(.contentModificationDate) }
+        if f.contains(.creationDate) { s.insert(.creationDate) }
+        if f.contains(.lastUsedDate) { s.insert(.lastUsedDate) }
+        if f.contains(.tagData) { s.insert(.tagData) }
+        if f.contains(.favoriteRank) { s.insert(.favoriteRank) }
+        if f.contains(.extendedAttributes) { s.insert(.extendedAttributes) }
+        if f.contains(.fileSystemFlags) { s.insert(.fileSystemFlags) }
+        if f.contains(.typeAndCreator) { s.insert(.typeAndCreator) }
+        self = s
+    }
+
+    public var fileProvider: NSFileProviderItemFields {
+        var f: NSFileProviderItemFields = []
+        if contains(.contents) { f.insert(.contents) }
+        if contains(.filename) { f.insert(.filename) }
+        if contains(.parent) { f.insert(.parentItemIdentifier) }
+        if contains(.contentModificationDate) { f.insert(.contentModificationDate) }
+        if contains(.creationDate) { f.insert(.creationDate) }
+        if contains(.lastUsedDate) { f.insert(.lastUsedDate) }
+        if contains(.tagData) { f.insert(.tagData) }
+        if contains(.favoriteRank) { f.insert(.favoriteRank) }
+        if contains(.extendedAttributes) { f.insert(.extendedAttributes) }
+        if contains(.fileSystemFlags) { f.insert(.fileSystemFlags) }
+        if contains(.typeAndCreator) { f.insert(.typeAndCreator) }
+        return f
+    }
+}
+
+public enum ProviderErrorMapping {
+    public static func nsError(_ error: any Error) -> NSError {
+        nsError(ProviderErrors.classify(error), underlying: error)
+    }
+
+    public static func nsError(_ kind: ProviderErrorKind, underlying: (any Error)? = nil) -> NSError {
+        var info: [String: Any] = [:]
+        if let underlying { info[NSUnderlyingErrorKey] = underlying as NSError }
+        switch kind {
+        case .notAuthenticated: return NSFileProviderError(.notAuthenticated, userInfo: info) as NSError
+        case .serverUnreachable: return NSFileProviderError(.serverUnreachable, userInfo: info) as NSError
+        case .noSuchItem: return NSFileProviderError(.noSuchItem, userInfo: info) as NSError
+        case .filenameCollision: return NSFileProviderError(.filenameCollision, userInfo: info) as NSError
+        case .insufficientQuota: return NSFileProviderError(.insufficientQuota, userInfo: info) as NSError
+        case .versionMismatch, .cannotSynchronize: return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
+        case .readOnly, .notAllowed, .encryptedLibrary:
+            info[NSLocalizedDescriptionKey] = description(kind)
+            return NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError, userInfo: info)
+        }
+    }
+
+    static func description(_ k: ProviderErrorKind) -> String {
+        switch k {
+        case .readOnly: "This library is shared with you read-only."
+        case .notAllowed(let why): why
+        case .encryptedLibrary: "Encrypted libraries can only be opened in the browser."
+        default: "\(k)"
+        }
+    }
+}
+
+/// One item as the system sees it.
+public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable {
+    public let item: ProviderItem
+
+    public init(_ item: ProviderItem) { self.item = item }
+
+    public var itemIdentifier: NSFileProviderItemIdentifier { item.id.fileProviderIdentifier }
+    public var parentItemIdentifier: NSFileProviderItemIdentifier { item.parent.fileProviderIdentifier }
+    public var filename: String { item.filename }
+    public var contentType: UTType {
+        if item.isDirectory { return .folder }
+        let ext = (item.filename as NSString).pathExtension
+        return ext.isEmpty ? .data : (UTType(filenameExtension: ext) ?? .data)
+    }
+    public var capabilities: NSFileProviderItemCapabilities { item.capabilities.fileProvider }
+    public var itemVersion: NSFileProviderItemVersion {
+        NSFileProviderItemVersion(contentVersion: item.contentVersion.isEmpty ? Data("0".utf8) : item.contentVersion,
+                                  metadataVersion: item.metadataVersion.isEmpty ? Data("0".utf8) : item.metadataVersion)
+    }
+    public var documentSize: NSNumber? { item.isDirectory ? nil : NSNumber(value: item.size) }
+    public var contentModificationDate: Date? { item.kind == .library ? nil : item.mtime }
+    public var creationDate: Date? { nil }
+    public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
+    /// macOS 27: lazy listing for libraries, eager for pinned folders (VERIFY-ON-MAC).
+    public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }
+    public var isUploaded: Bool { !item.hasLocalChanges }
+    public var isUploading: Bool { item.hasLocalChanges }
+    /// Read by the custom-action activation rules in the extension's Info.plist.
+    public var userInfo: [AnyHashable: Any]? {
+        ["pinned": item.pinned, "kind": "\(item.kind)", "readOnly": item.readOnly]
+    }
+}
+
+/// Wraps a value that crosses into a Task when the SDK doesn't mark it Sendable (completion handlers,
+/// observers). Each wrapped value is used from one task only.
+public struct Unchecked<T>: @unchecked Sendable {
+    public let value: T
+    public init(_ value: T) { self.value = value }
+}

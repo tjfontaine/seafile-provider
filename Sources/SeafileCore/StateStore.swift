@@ -1,0 +1,218 @@
+import Foundation
+
+/// Everything a domain must remember, in one SQLite file in the extension's state directory (shared with the
+/// app through the App Group): libraries, the identity map, per-library sync anchors, a change log the
+/// enumerators read from, the write journal and the conflict list.
+public actor StateStore {
+    let db: SQLiteDB
+    public static let schemaVersion: Int64 = 1
+
+    /// `path` nil = in memory (tests).
+    public init(path: String?) throws {
+        db = try SQLiteDB(path: path)
+        try Self.migrate(db)
+    }
+
+    static func migrate(_ db: SQLiteDB) throws {
+        try db.exec("""
+        CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS libraries(repo TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
+            permission TEXT NOT NULL, encrypted INTEGER NOT NULL, version INTEGER NOT NULL, head TEXT);
+        CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, repo TEXT NOT NULL, parent TEXT NOT NULL,
+            path TEXT NOT NULL, fs_id TEXT NOT NULL, mode INTEGER NOT NULL, mtime INTEGER NOT NULL,
+            size INTEGER NOT NULL, dirty INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS items_parent ON items(parent);
+        CREATE TABLE IF NOT EXISTS anchors(repo TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS changelog(gen INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL,
+            deleted INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS journal(op_id TEXT PRIMARY KEY, kind TEXT NOT NULL, item_id TEXT NOT NULL,
+            repo TEXT NOT NULL, path TEXT NOT NULL, target_path TEXT, base_fs_id TEXT, staged_file TEXT,
+            expected_fs_id TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            created REAL NOT NULL, updated REAL NOT NULL, last_error TEXT, result_fs_id TEXT, result_name TEXT);
+        CREATE INDEX IF NOT EXISTS journal_state ON journal(state);
+        CREATE TABLE IF NOT EXISTS pins(item_id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS conflicts(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL,
+            repo TEXT NOT NULL, path TEXT NOT NULL, copy_path TEXT, reason TEXT NOT NULL, created REAL NOT NULL,
+            resolved INTEGER NOT NULL DEFAULT 0);
+        """)
+        if try db.query("SELECT value FROM meta WHERE key='schema'").isEmpty {
+            try db.query("INSERT INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
+        }
+    }
+
+    // MARK: meta
+
+    public func meta(_ key: String) throws -> String? { try db.query("SELECT value FROM meta WHERE key=?", [.text(key)]).first?[0].text }
+    public func setMeta(_ key: String, _ value: String?) throws {
+        if let value { try db.query("INSERT OR REPLACE INTO meta VALUES(?, ?)", [.text(key), .text(value)]) }
+        else { try db.query("DELETE FROM meta WHERE key=?", [.text(key)]) }
+    }
+
+    // MARK: libraries
+
+    public func saveLibraries(_ libs: [Library]) throws {
+        try db.transaction {
+            try db.exec("DELETE FROM libraries")
+            for l in libs {
+                try db.query("INSERT INTO libraries VALUES(?,?,?,?,?,?,?)", [.text(l.id.value), .text(l.name), .text(l.type),
+                    .text(l.permission), .int(l.encrypted ? 1 : 0), .int(Int64(l.version)), l.headCommitID.map { .text($0.hex) } ?? .null])
+            }
+        }
+    }
+
+    public func libraries() throws -> [Library] {
+        try db.query("SELECT repo,name,type,permission,encrypted,version,head FROM libraries ORDER BY name").compactMap { r in
+            guard let id = r[0].text.flatMap(RepoID.init) else { return nil }
+            return Library(id: id, name: r[1].text ?? "", type: r[2].text ?? "repo", permission: r[3].text ?? "r",
+                           encrypted: r[4].int == 1, headCommitID: r[6].text.flatMap(ObjectID.init), version: Int(r[5].int ?? 1))
+        }
+    }
+
+    // MARK: identity
+
+    public func loadIdentity() throws -> IdentityMap {
+        let rows = try db.query("SELECT id,repo,parent,path,fs_id,mode,mtime,size,dirty FROM items")
+        return IdentityMap(records: rows.compactMap { r in
+            guard let repo = r[1].text.flatMap(RepoID.init) else { return nil }
+            var e = DirentSnapshot(Dirent(id: .empty, mode: 0, mtime: 0, name: ""))
+            e.id = r[4].text ?? ObjectID.empty.hex; e.mode = UInt32(r[5].int ?? 0); e.mtime = r[6].int ?? 0; e.size = r[7].int ?? 0
+            return ItemRecord(id: ItemID(raw: r[0].text!), repo: repo, parent: ItemID(raw: r[2].text!), path: r[3].text!, entry: e, dirty: r[8].int == 1)
+        })
+    }
+
+    /// Where one item is, for readers without an engine (the Finder UI extension's "Open in browser").
+    public func locate(_ id: ItemID) throws -> (repo: RepoID, library: String, path: String, kind: ProviderItem.Kind)? {
+        if let repo = id.libraryRepo {
+            let name = try db.query("SELECT name FROM libraries WHERE repo=?", [.text(repo.value)]).first?[0].text ?? ""
+            return (repo, name, "/", .library)
+        }
+        guard let r = try db.query("SELECT repo,path,mode FROM items WHERE id=?", [.text(id.raw)]).first,
+              let repo = r[0].text.flatMap(RepoID.init), let path = r[1].text else { return nil }
+        let name = try db.query("SELECT name FROM libraries WHERE repo=?", [.text(repo.value)]).first?[0].text ?? ""
+        let isDir = ((r[2].int ?? 0) & 0o170000) == 0o040000
+        return (repo, name, path, isDir ? .folder : .file)
+    }
+
+    /// Saves what the map changed and appends it to the change log. Returns the new generation (anchor).
+    @discardableResult
+    public func save(upserts ups: [ItemRecord], deletes dels: [ItemID], reportDeleted extra: [ItemID] = []) throws -> Int64 {
+        try db.transaction {
+            for r in ups {
+                try db.query("INSERT OR REPLACE INTO items VALUES(?,?,?,?,?,?,?,?,?)", [.text(r.id.raw), .text(r.repo.value),
+                    .text(r.parent.raw), .text(r.path), .text(r.entry.id), .int(Int64(r.entry.mode)), .int(r.entry.mtime),
+                    .int(r.entry.size), .int(r.dirty ? 1 : 0)])
+                try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 0)", [.text(r.id.raw)])
+            }
+            for d in Set(dels + extra) {
+                try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
+                try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, 1)", [.text(d.raw)])
+            }
+            return try currentGeneration()
+        }
+    }
+
+    /// Records that an item (e.g. a library root) changed without a row in `items`.
+    public func logChange(_ id: ItemID, deleted: Bool = false) throws {
+        try db.query("INSERT INTO changelog(item_id, deleted) VALUES(?, ?)", [.text(id.raw), .int(deleted ? 1 : 0)])
+    }
+
+    public func currentGeneration() throws -> Int64 { try db.query("SELECT COALESCE(MAX(gen), 0) FROM changelog")[0][0].int ?? 0 }
+    public func oldestGeneration() throws -> Int64 { try db.query("SELECT COALESCE(MIN(gen), 0) FROM changelog")[0][0].int ?? 0 }
+
+    public enum ChangesResult: Sendable, Equatable {
+        case changes(updated: [ItemID], deleted: [ItemID], upTo: Int64, more: Bool)
+        case expired // anchor older than the pruned log: the system must re-enumerate
+    }
+
+    /// Changes after `anchor` (exclusive), latest state per item, at most `limit` log rows per page.
+    public func changes(after anchor: Int64, limit: Int = 500) throws -> ChangesResult {
+        let oldest = try oldestGeneration()
+        if anchor > 0, oldest > anchor + 1 { return .expired }
+        let rows = try db.query("SELECT gen, item_id, deleted FROM changelog WHERE gen > ? ORDER BY gen LIMIT ?", [.int(anchor), .int(Int64(limit))])
+        var last: [String: Bool] = [:]
+        for r in rows { last[r[1].text!] = r[2].int == 1 }
+        let upTo = rows.last?[0].int ?? anchor
+        let more = rows.count == limit
+        return .changes(updated: last.filter { !$0.value }.keys.sorted().map(ItemID.init(raw:)),
+                        deleted: last.filter { $0.value }.keys.sorted().map(ItemID.init(raw:)), upTo: upTo, more: more)
+    }
+
+    /// Drops change-log rows older than `keep` generations (enumerators behind that re-enumerate).
+    public func pruneChangeLog(keep: Int64 = 100_000) throws {
+        let cur = try currentGeneration()
+        try db.query("DELETE FROM changelog WHERE gen <= ?", [.int(cur - keep)])
+    }
+
+    // MARK: anchors
+
+    public func anchor(_ repo: RepoID) throws -> ObjectID? {
+        try db.query("SELECT commit_id FROM anchors WHERE repo=?", [.text(repo.value)]).first?[0].text.flatMap(ObjectID.init)
+    }
+    public func setAnchor(_ repo: RepoID, _ commit: ObjectID?) throws {
+        if let commit { try db.query("INSERT OR REPLACE INTO anchors VALUES(?, ?)", [.text(repo.value), .text(commit.hex)]) }
+        else { try db.query("DELETE FROM anchors WHERE repo=?", [.text(repo.value)]) }
+    }
+
+    // MARK: journal
+
+    public func journalInsert(_ op: JournalEntry) throws {
+        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+    }
+    public func journalUpdate(_ op: JournalEntry) throws {
+        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+    }
+    public func journal(states: [JournalEntry.State]) throws -> [JournalEntry] {
+        let q = "SELECT * FROM journal WHERE state IN (\(states.map { _ in "?" }.joined(separator: ","))) ORDER BY created"
+        return try db.query(q, states.map { .text($0.rawValue) }).compactMap(JournalEntry.init(row:))
+    }
+    public func journalEntry(_ id: String) throws -> JournalEntry? {
+        try db.query("SELECT * FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))
+    }
+    public func pruneJournal(olderThan: Date) throws {
+        try db.query("DELETE FROM journal WHERE state IN ('done','cancelled') AND updated < ?", [.double(olderThan.timeIntervalSinceReferenceDate)])
+    }
+
+    // MARK: pins ("Keep on this Mac")
+
+    public func pinned() throws -> Set<ItemID> { Set(try db.query("SELECT item_id FROM pins").map { ItemID(raw: $0[0].text!) }) }
+    public func setPinned(_ id: ItemID, _ on: Bool) throws {
+        if on { try db.query("INSERT OR IGNORE INTO pins VALUES(?)", [.text(id.raw)]) }
+        else { try db.query("DELETE FROM pins WHERE item_id=?", [.text(id.raw)]) }
+        try logChange(id)
+    }
+
+    // MARK: conflicts ("Needs a look")
+
+    public func addConflict(_ c: ConflictRecord) throws {
+        try db.query("INSERT INTO conflicts(item_id, repo, path, copy_path, reason, created, resolved) VALUES(?,?,?,?,?,?,0)",
+                     [.text(c.itemID.raw), .text(c.repo.value), .text(c.path), c.copyPath.map { .text($0) } ?? .null,
+                      .text(c.reason.rawValue), .double(c.created.timeIntervalSince1970)])
+    }
+    public func openConflicts() throws -> [ConflictRecord] {
+        try db.query("SELECT id,item_id,repo,path,copy_path,reason,created FROM conflicts WHERE resolved=0 ORDER BY created DESC").compactMap { r in
+            guard let repo = r[2].text.flatMap(RepoID.init), let reason = r[5].text.flatMap(ConflictRecord.Reason.init) else { return nil }
+            return ConflictRecord(rowID: r[0].int, itemID: ItemID(raw: r[1].text!), repo: repo, path: r[3].text!, copyPath: r[4].text,
+                                  reason: reason, created: Date(timeIntervalSince1970: r[6].doubleValue))
+        }
+    }
+    public func resolveConflict(rowID: Int64) throws { try db.query("UPDATE conflicts SET resolved=1 WHERE id=?", [.int(rowID)]) }
+}
+
+extension SQLiteDB.Value {
+    var doubleValue: Double { switch self { case .double(let d): d; case .int(let i): Double(i); default: 0 } }
+}
+
+/// A conflict the person may want to look at (the menu's "Needs a look" list). Nothing is lost: both copies exist.
+public struct ConflictRecord: Sendable, Equatable {
+    public enum Reason: String, Sendable { case editedOnBoth, deletedOnServerWhileEdited, nameTaken, uploadRejected }
+    public var rowID: Int64?
+    public var itemID: ItemID
+    public var repo: RepoID
+    public var path: String
+    public var copyPath: String?
+    public var reason: Reason
+    public var created: Date
+    public init(rowID: Int64? = nil, itemID: ItemID, repo: RepoID, path: String, copyPath: String?, reason: Reason, created: Date = Date()) {
+        self.rowID = rowID; self.itemID = itemID; self.repo = repo; self.path = path; self.copyPath = copyPath; self.reason = reason; self.created = created
+    }
+}

@@ -1,0 +1,68 @@
+# Throwaway Seafile for SeafileCore integration tests. Published on 127.0.0.1 only, data in docker
+# volumes. Never point the tests at a server holding real data. Images pinned by digest.
+# Secrets: scratch.sh writes random ones to ~/.config/seafile-scratch/env (mode 600).
+# Up:   scratch/scratch.sh up      Stop (keep data): scratch.sh stop      Down (and wipe): scratch.sh down
+name: seafile-scratch
+services:
+  db:
+    image: mariadb@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+    mem_limit: 512m
+    environment:
+      - MYSQL_ROOT_PASSWORD=${SEAFILE_MYSQL_ROOT_PASSWORD:?}
+      - MYSQL_LOG_CONSOLE=true
+      - MARIADB_AUTO_UPGRADE=1
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      start_period: 30s
+      timeout: 5s
+      retries: 10
+  redis:
+    image: valkey/valkey@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+    mem_limit: 128m
+    command: ["/bin/sh", "-c", "exec valkey-server --requirepass \"$$REDIS_PASSWORD\" --save '' --appendonly no"]
+    environment:
+      - REDIS_PASSWORD=${SEAFILE_REDIS_PASSWORD:?}
+  seafile:
+    image: seafileltd/seafile-mc@sha256:8d9c9a2c74baefff86ca77a48f639130c14ebd07a4f3ef2f278caf0650084672
+    mem_limit: 2g
+    ports:
+      - "127.0.0.1:${SCRATCH_PORT:-8090}:80"
+    volumes:
+      - data:/shared
+    environment:
+      - SEAFILE_MYSQL_DB_HOST=db
+      - SEAFILE_MYSQL_DB_PORT=3306
+      - SEAFILE_MYSQL_DB_USER=seafile
+      - SEAFILE_MYSQL_DB_PASSWORD=${SEAFILE_MYSQL_DB_PASSWORD:?}
+      - INIT_SEAFILE_MYSQL_ROOT_PASSWORD=${SEAFILE_MYSQL_ROOT_PASSWORD:?}
+      - SEAFILE_MYSQL_DB_CCNET_DB_NAME=ccnet_db
+      - SEAFILE_MYSQL_DB_SEAFILE_DB_NAME=seafile_db
+      - SEAFILE_MYSQL_DB_SEAHUB_DB_NAME=seahub_db
+      - TIME_ZONE=America/Los_Angeles
+      - INIT_SEAFILE_ADMIN_EMAIL=${SEAFILE_ADMIN_EMAIL:?}
+      - INIT_SEAFILE_ADMIN_PASSWORD=${SEAFILE_ADMIN_PASSWORD:?}
+      - SEAFILE_SERVER_HOSTNAME=127.0.0.1:${SCRATCH_PORT:-8090}
+      - SEAFILE_SERVER_PROTOCOL=http
+      - SITE_ROOT=/
+      - NON_ROOT=false
+      - JWT_PRIVATE_KEY=${SEAFILE_JWT_PRIVATE_KEY:?}
+      - SEAFILE_LOG_TO_STDOUT=true
+      - ENABLE_GO_FILESERVER=true
+      - ENABLE_SEADOC=false
+      - CACHE_PROVIDER=redis
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=${SEAFILE_REDIS_PASSWORD:?}
+      - ENABLE_NOTIFICATION_SERVER=false
+      - ENABLE_SEAFILE_AI=false
+      - ENABLE_FACE_RECOGNITION=false
+      - SEAFILE_AI_SECRET_KEY=${SEAFILE_JWT_PRIVATE_KEY:?}
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+volumes:
+  db: {}
+  data: {}

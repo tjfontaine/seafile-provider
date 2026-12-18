@@ -1,0 +1,197 @@
+import Foundation
+
+/// What must be true on the server for a write to go ahead. Never silently overwrite.
+public enum WritePrecondition: Sendable, Equatable {
+    /// Create only: if the name exists, the server keeps both ("name (1).ext") and we report it.
+    case mustNotExist
+    /// Update only if the server still has the version we edited (its fs object id).
+    case expectFileID(ObjectID)
+}
+
+/// Bytes to upload: from memory (tests, small files) or a file read in chunks (the Mac: straight from the
+/// source folder for imports, so nothing is copied first).
+public protocol UploadSource: Sendable {
+    var size: Int64 { get }
+    func read(offset: Int64, count: Int) throws -> Data
+}
+
+public struct DataSource: UploadSource {
+    public let data: Data
+    public init(_ data: Data) { self.data = data }
+    public var size: Int64 { Int64(data.count) }
+    public func read(offset: Int64, count: Int) throws -> Data {
+        let a = data.startIndex + Int(offset)
+        return data[a ..< min(a + count, data.endIndex)]
+    }
+}
+
+public struct FileSource: UploadSource {
+    public let url: URL
+    public let size: Int64
+    public init(url: URL) throws {
+        self.url = url
+        size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+    }
+    public func read(offset: Int64, count: Int) throws -> Data {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        try h.seek(toOffset: UInt64(offset))
+        return try h.read(upToCount: count) ?? Data()
+    }
+}
+
+public struct UploadResult: Sendable, Equatable {
+    /// The name the server stored. Differs from the requested name when the server kept both.
+    public var name: String
+    public var fileID: ObjectID
+    public var size: Int64
+    public var keptBoth: Bool
+}
+
+public struct UploadOptions: Sendable {
+    /// Above this size the upload goes in resumable `Content-Range` chunks (64 MiB is a good size for imports).
+    public var chunkSize = 64 << 20
+    /// Set once the server runs the expected_file_id fileserver extension (see docs/ARCHITECTURE.md). Until then the
+    /// precondition is checked by the client just before the write, which leaves a short race window.
+    public var serverEnforcesPrecondition = false
+    public var mtime: Date?
+    public init() {}
+}
+
+extension SeafileClient {
+    /// The fs object id of the file at `path` now, or nil when there is none.
+    public func fileID(_ repo: RepoID, path: String) async throws -> ObjectID? {
+        do {
+            let o = try json(try await send("api2/repos/\(repo.value)/file/detail/", query: [.init(name: "p", value: nfc(path))])) as? [String: Any]
+            return (o?["id"] as? String).flatMap(ObjectID.init)
+        } catch SeafileError.notFound { return nil }
+    }
+
+    func link(_ kind: String, _ repo: RepoID, _ dir: String) async throws -> URL {
+        let r = try await send("api2/repos/\(repo.value)/\(kind)-link/", query: [.init(name: "p", value: nfc(dir))])
+        guard let s = try json(r) as? String, let u = URL(string: s) else { throw SeafileError.corrupt("no \(kind) link") }
+        // The server builds the link from its configured name; keep the endpoint we chose (primary or alternate).
+        let base = try await endpoints.select()
+        var c = URLComponents(url: u, resolvingAgainstBaseURL: false)!
+        let b = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        c.scheme = b.scheme; c.host = b.host; c.port = b.port
+        return c.url!
+    }
+
+    /// Bytes of an interrupted chunked upload the server already holds (resume from here).
+    public func uploadedBytes(_ repo: RepoID, parentDir: String, name: String) async throws -> Int64 {
+        let r = try await send("api/v2.1/repos/\(repo.value)/file-uploaded-bytes/",
+                               query: [.init(name: "parent_dir", value: nfc(parentDir)), .init(name: "file_name", value: nfc(name))])
+        return ((try json(r) as? [String: Any])?["uploadedBytes"] as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// Creates or updates one file through the server-built upload/update APIs (the server makes the
+    /// commit; the client never builds commits itself).
+    public func upload(_ repo: RepoID, parentDir: String, name: String, source: any UploadSource,
+                       precondition: WritePrecondition, options: UploadOptions = .init()) async throws -> UploadResult {
+        let dir = parentDir.hasSuffix("/") && parentDir != "/" ? String(parentDir.dropLast()) : parentDir
+        let name = nfc(name)
+        let path = (dir == "/" ? "" : dir) + "/" + name
+        // Client-side precondition check; a server with the expected_file_id extension re-checks it atomically at commit time.
+        let current = try await fileID(repo, path: path)
+        var fields: [(String, String)] = []
+        let isUpdate: Bool
+        switch precondition {
+        case .mustNotExist:
+            isUpdate = false
+            fields = [("parent_dir", dir), ("replace", "0")]
+        case .expectFileID(let expected):
+            guard current == expected else { throw SeafileError.conflict(serverFileID: current) }
+            isUpdate = true
+            fields = [("target_file", path)]
+            // Read by the expected_file_id extension (409 on mismatch); a stock server ignores unknown form fields.
+            fields.append(("expected_file_id", expected.hex))
+        }
+        if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
+        let url = try await link(isUpdate ? "update" : "upload", repo, dir)
+        let q = [URLQueryItem(name: "ret-json", value: "1")]
+
+        var last: HTTPResponse
+        if source.size <= Int64(options.chunkSize) {
+            let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: try source.read(offset: 0, count: Int(source.size)))
+            last = try await post(url, query: q, headers: ["Content-Type": ct], body: body)
+        } else {
+            var off: Int64 = isUpdate ? 0 : try await uploadedBytes(repo, parentDir: dir, name: name)
+            if off < 0 || off >= source.size { off = 0 }
+            repeat {
+                let chunk = try source.read(offset: off, count: options.chunkSize)
+                guard !chunk.isEmpty else { throw SeafileError.corrupt("short read at \(off)") }
+                let end = off + Int64(chunk.count) - 1
+                let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: chunk)
+                let disp = "attachment; filename=\"\(name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? name)\""
+                last = try await post(url, query: q, headers: ["Content-Type": ct, "Content-Range": "bytes \(off)-\(end)/\(source.size)",
+                                                                "Content-Disposition": disp], body: body)
+                off = end + 1
+            } while off < source.size
+        }
+        return try await parseResult(last, requested: name, size: source.size, isUpdate: isUpdate, repo: repo, path: path)
+    }
+
+    private func post(_ url: URL, query: [URLQueryItem], headers: [String: String], body: Data) async throws -> HTTPResponse {
+        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        c.queryItems = query
+        var h = headers
+        h["User-Agent"] = userAgent
+        // A POST that fails mid-way may still have landed: no blind retry (RetryPolicy); the caller's
+        // journal re-checks the server before trying again.
+        let r = try await transport.send(HTTPRequest(method: "POST", url: c.url!, headers: h, body: body, timeout: 600))
+        switch r.status {
+        case 200..<300: return r
+        case 409, 412: throw SeafileError.conflict(serverFileID: Self.conflictFileID(r))
+        case 403: throw SeafileError.forbidden
+        default: throw SeafileError.server(status: r.status, body: String(decoding: r.body.prefix(300), as: UTF8.self))
+        }
+    }
+
+    /// The extension's 409 names the server's current file id in the X-Seafile-Current-File-Id header
+    /// and at the end of the message ("...; current_file_id=<hex>"). Nil when neither is there.
+    static func conflictFileID(_ r: HTTPResponse) -> ObjectID? {
+        if let v = r.headers.first(where: { $0.key.lowercased() == "x-seafile-current-file-id" })?.value,
+           let id = ObjectID(v.trimmingCharacters(in: .whitespaces)) { return id }
+        let text = String(decoding: r.body.prefix(1024), as: UTF8.self)
+        guard let range = text.range(of: "current_file_id=") else { return nil }
+        return ObjectID(String(text[range.upperBound...].prefix(40)))
+    }
+
+    private func parseResult(_ r: HTTPResponse, requested: String, size: Int64, isUpdate: Bool, repo: RepoID, path: String) async throws -> UploadResult {
+        // update-api answers with the bare new file id (not JSON); upload-api with a JSON list
+        let text = String(decoding: r.body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if isUpdate, let id = ObjectID(text.trimmingCharacters(in: CharacterSet(charactersIn: "\""))) {
+            return UploadResult(name: requested, fileID: id, size: size, keptBoth: false)
+        }
+        let body = try? JSONSerialization.jsonObject(with: r.body, options: [.fragmentsAllowed])
+        if let a = body as? [[String: Any]], let o = a.first, let n = o["name"] as? String,
+           let id = (o["id"] as? String).flatMap(ObjectID.init) {
+            return UploadResult(name: n, fileID: id, size: (o["size"] as? NSNumber)?.int64Value ?? size, keptBoth: n != requested)
+        }
+        // Fall back to asking the server what is there now.
+        guard let id = try await fileID(repo, path: path) else { throw SeafileError.corrupt("upload answered without a file id") }
+        return UploadResult(name: requested, fileID: id, size: size, keptBoth: false)
+    }
+}
+
+enum Multipart {
+    static func encode(fields: [(String, String)], fileName: String, content: Data) -> (Data, String) {
+        encode(fields: fields, file: (fileName, content))
+    }
+
+    static func encode(fields: [(String, String)], file: (String, Data)?) -> (Data, String) {
+        let b = "SeafileCore-" + UUID().uuidString
+        var d = Data()
+        func s(_ x: String) { d.append(contentsOf: Array(x.utf8)) }
+        for (k, v) in fields { s("--\(b)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n") }
+        if let (fileName, content) = file {
+            let safe = fileName.replacingOccurrences(of: "\"", with: "%22").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+            s("--\(b)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+            d.append(content)
+            s("\r\n")
+        }
+        s("--\(b)--\r\n")
+        return (d, "multipart/form-data; boundary=\(b)")
+    }
+}

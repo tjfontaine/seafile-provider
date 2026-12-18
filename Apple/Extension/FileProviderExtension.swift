@@ -1,0 +1,205 @@
+/// The replicated File Provider extension: one instance per domain (account). Every call is translated
+/// into a SyncEngine call on a Task; the returned Progress cancels that Task. Decisions live in SeafileCore.
+///
+/// VERIFY-ON-MAC: completion-handler parameter types and `@Sendable` annotations as imported by the
+/// macOS 27 SDK. Handlers are wrapped in `Unchecked` so this compiles whether or not they are Sendable.
+final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, @unchecked Sendable {
+    let domain: NSFileProviderDomain
+    let runtime: ExtensionRuntime
+
+    required init(domain: NSFileProviderDomain) {
+        self.domain = domain
+        runtime = ExtensionRuntime(domain: domain)
+        super.init()
+        let rt = runtime
+        Task {
+            do { _ = try await rt.engine() }
+            catch { if ProviderErrors.classify(error) == .notAuthenticated { await rt.writeSignedOut() } }
+        }
+    }
+
+    func invalidate() {
+        let rt = runtime
+        Task { await rt.invalidate() }
+    }
+
+    /// Runs `body` on a Task, reports progress as one unit, and lets the system cancel it.
+    func run(_ body: @escaping @Sendable () async -> Void) -> Progress {
+        let p = Progress(totalUnitCount: 1)
+        let t = Task { await body() }
+        p.cancellationHandler = { t.cancel() }
+        return p
+    }
+
+    // MARK: items
+
+    func item(for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest,
+              completionHandler: @escaping (NSFileProviderItem?, (any Error)?) -> Void) -> Progress {
+        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(identifier)
+        return run {
+            do {
+                let engine = try await rt.engine()
+                if id == .root {
+                    done.value(RootItem(), nil); return
+                }
+                if id == .trash { done.value(nil, ProviderErrorMapping.nsError(.noSuchItem)); return }
+                guard let item = await engine.item(id) else { done.value(nil, ProviderErrorMapping.nsError(.noSuchItem)); return }
+                done.value(FileProviderItem(item), nil)
+            } catch {
+                done.value(nil, ProviderErrorMapping.nsError(error))
+            }
+        }
+    }
+
+    func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion?,
+                       request: NSFileProviderRequest,
+                       completionHandler: @escaping (URL?, NSFileProviderItem?, (any Error)?) -> Void) -> Progress {
+        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier), domain = self.domain
+        let progress = Progress(totalUnitCount: 100)
+        let t = Task {
+            do {
+                let engine = try await rt.engine()
+                guard let item = await engine.item(id), item.kind == .file else { throw EngineError.noSuchItem(id) }
+                progress.totalUnitCount = max(item.size, 1)
+                let dir = (try? NSFileProviderManager(for: domain)?.temporaryDirectoryURL()) ?? FileManager.default.temporaryDirectory
+                let url = dir.appendingPathComponent(UUID().uuidString)
+                let fetched = try await rt.track {
+                    try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
+                }
+                done.value(url, FileProviderItem(fetched), nil)
+            } catch {
+                done.value(nil, nil, ProviderErrorMapping.nsError(error))
+            }
+        }
+        progress.cancellationHandler = { t.cancel() }
+        return progress
+    }
+
+    // MARK: writes
+
+    func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
+                    options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
+                    completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void) -> Progress {
+        let done = Unchecked(completionHandler), rt = runtime
+        let name = itemTemplate.filename, parent = ItemID(itemTemplate.parentItemIdentifier)
+        let type: UTType? = itemTemplate.contentType
+        let isFolder = type?.conforms(to: .folder) ?? false
+        let isLink = type?.conforms(to: .symbolicLink) ?? false
+        let mtime = flatten(itemTemplate.contentModificationDate)
+        let mayExist = options.contains(.mayAlreadyExist)
+        // The system's URL is only valid during this call: stage our own copy first.
+        let staged: String?
+        do { staged = try url.map { try rt.staging.stage($0) } } catch {
+            completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
+        }
+        return run {
+            do {
+                if isLink { throw EngineError.notAllowed("symbolic links are not synced") }
+                let engine = try await rt.engine()
+                if mayExist, let existing = try await engine.children(of: parent).first(where: { $0.filename == nfc(name) && $0.isDirectory == isFolder }) {
+                    // Re-import after a domain reset: the item is already there; let the system fetch if it differs.
+                    if let staged { try? FileManager.default.removeItem(atPath: staged) }
+                    done.value(FileProviderItem(existing), [], !isFolder, nil); return
+                }
+                let item = try await rt.track {
+                    try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: staged, mtime: mtime)
+                }
+                // Fields the server can't keep are reported as handled so the system stops retrying them.
+                done.value(FileProviderItem(item), [], false, nil)
+                await rt.signalWorkingSet()
+            } catch {
+                done.value(nil, [], false, ProviderErrorMapping.nsError(error))
+            }
+        }
+    }
+
+    func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields,
+                    contents newContents: URL?, options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
+                    completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void) -> Progress {
+        let done = Unchecked(completionHandler), rt = runtime
+        let id = ItemID(item.itemIdentifier), name = item.filename, parent = ItemID(item.parentItemIdentifier)
+        let changed = ItemFields(changedFields), base = version.contentVersion
+        let mtime = flatten(item.contentModificationDate)
+        let failOnConflict = Self.failOnConflict(options)
+        // macOS 26: an app asked for this upload now (e.g. Save). We never batch uploads, so every upload
+        // already goes out immediately; noted for the log only. VERIFY-ON-MAC: option name.
+        if options.contains(.isImmediateUploadRequestByPresentingApplication) { runtime.log.debug("immediate upload requested") }
+        let staged: String?
+        do { staged = changed.contains(.contents) ? try newContents.map { try rt.staging.stage($0) } : nil } catch {
+            completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
+        }
+        return run {
+            do {
+                let engine = try await rt.engine()
+                guard var current = await engine.item(id) else { throw EngineError.noSuchItem(id) }
+                let plan = ModifyPlan.make(current: current, changed: changed, newName: name, newParent: parent, hasContents: staged != nil)
+                if failOnConflict, plan.uploadContents, !current.contentVersion.isEmpty, current.contentVersion != base {
+                    done.value(nil, [], false, Self.conflictError()); return
+                }
+                if let m = plan.move {
+                    current = try await rt.track { try await engine.move(id, toParent: m.parent, newName: m.name) }
+                }
+                if plan.uploadContents, let staged {
+                    current = try await rt.track { try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime) }
+                } else if let staged {
+                    try? FileManager.default.removeItem(atPath: staged)
+                }
+                done.value(FileProviderItem(current), [], false, nil)
+                await rt.signalWorkingSet()
+            } catch {
+                done.value(nil, [], false, ProviderErrorMapping.nsError(error))
+            }
+        }
+    }
+
+    func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
+                    options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
+                    completionHandler: @escaping ((any Error)?) -> Void) -> Progress {
+        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(identifier), base = version.contentVersion
+        return run {
+            do {
+                let engine = try await rt.engine()
+                guard await engine.item(id) != nil else { done.value(nil); return } // already gone
+                let deleted = try await rt.track { try await engine.delete(id, baseContentVersion: base) }
+                // Refused (the server copy changed, or a library): the system brings the item back.
+                done.value(deleted ? nil : NSFileProviderError(.deletionRejected) as NSError)
+                await rt.signalWorkingSet()
+            } catch {
+                if case .notAllowed = ProviderErrors.classify(error) { done.value(NSFileProviderError(.deletionRejected) as NSError) }
+                else { done.value(ProviderErrorMapping.nsError(error)) }
+            }
+        }
+    }
+
+    // MARK: enumeration
+
+    func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
+        switch containerItemIdentifier {
+        case .workingSet: return WorkingSetEnumerator(runtime: runtime)
+        case .trashContainer: throw ProviderErrorMapping.nsError(.noSuchItem)
+        default: return ContainerEnumerator(container: ItemID(containerItemIdentifier), runtime: runtime)
+        }
+    }
+
+    // MARK: macOS 26+ options
+
+    /// VERIFY-ON-MAC: `NSFileProviderModifyItemOptions.failOnConflict` (macOS 26). When set, the caller wants
+    /// an error instead of our keep-both handling.
+    static func failOnConflict(_ options: NSFileProviderModifyItemOptions) -> Bool { options.contains(.failOnConflict) }
+
+    /// VERIFY-ON-MAC: `NSFileProviderError.Code.localVersionConflictingWithServer` (macOS 26).
+    static func conflictError() -> NSError { NSFileProviderError(.localVersionConflictingWithServer) as NSError }
+}
+
+/// The domain root: the system asks for it by identifier; its children are the libraries.
+final class RootItem: NSObject, NSFileProviderItem, @unchecked Sendable {
+    var itemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
+    var parentItemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
+    var filename: String { "Seafile" }
+    var contentType: UTType { .folder }
+    var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] }
+    var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8)) }
+}
+
+/// `T??` from an optional protocol property (Objective-C optional requirement) flattened to `T?`.
+func flatten<T>(_ v: T??) -> T? { v ?? nil }

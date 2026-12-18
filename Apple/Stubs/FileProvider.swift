@@ -1,0 +1,258 @@
+import Foundation
+
+private func stub(_ f: String = #function) -> Never { fatalError("AppleStubs: \(f) is a Linux type-check stub") }
+
+public let NSFileProviderErrorDomain = "NSFileProviderErrorDomain"
+
+public struct NSFileProviderItemIdentifier: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public static let rootContainer = NSFileProviderItemIdentifier(rawValue: "NSFileProviderRootContainerItemIdentifier")
+    public static let workingSet = NSFileProviderItemIdentifier(rawValue: "NSFileProviderWorkingSetContainerItemIdentifier")
+    public static let trashContainer = NSFileProviderItemIdentifier(rawValue: "NSFileProviderTrashContainerItemIdentifier")
+}
+
+public struct NSFileProviderDomainIdentifier: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+}
+
+public struct NSFileProviderExtensionActionIdentifier: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+}
+
+/// macOS 27: per-item folder enumeration policy (VERIFY-ON-MAC: case names and raw values).
+public enum NSFileProviderNamespacePolicy: Int, Sendable { case inherited = 0, materializeEagerly = 1, materializeLazily = 2 }
+
+open class NSFileProviderDomain: NSObject, @unchecked Sendable {
+    public init(identifier: NSFileProviderDomainIdentifier, displayName: String) { stub() }
+    open var identifier: NSFileProviderDomainIdentifier { stub() }
+    open var displayName: String { stub() }
+    open var isHidden: Bool { get { stub() } set { stub() } }
+    /// macOS 26 (VERIFY-ON-MAC).
+    open var supportsStringSearchRequest: Bool { get { stub() } set { stub() } }
+}
+
+open class NSFileProviderManager: NSObject, @unchecked Sendable {
+    public init?(for domain: NSFileProviderDomain) { stub() }
+    open class func add(_ domain: NSFileProviderDomain) async throws { stub() }
+    open class func remove(_ domain: NSFileProviderDomain) async throws { stub() }
+    open class func domains() async throws -> [NSFileProviderDomain] { stub() }
+    open func signalEnumerator(for containerItemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
+    open func getUserVisibleURL(for itemIdentifier: NSFileProviderItemIdentifier) async throws -> URL { stub() }
+    open func temporaryDirectoryURL() throws -> URL { stub() }
+    open func reimportItems(below itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
+}
+
+open class NSFileProviderRequest: NSObject, @unchecked Sendable {}
+
+public struct NSFileProviderItemCapabilities: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let allowsReading = Self(rawValue: 1 << 0)
+    public static let allowsWriting = Self(rawValue: 1 << 1)
+    public static let allowsReparenting = Self(rawValue: 1 << 2)
+    public static let allowsRenaming = Self(rawValue: 1 << 3)
+    public static let allowsTrashing = Self(rawValue: 1 << 4)
+    public static let allowsDeleting = Self(rawValue: 1 << 5)
+    public static let allowsAddingSubItems = Self(rawValue: 1 << 1)
+    public static let allowsContentEnumerating = Self(rawValue: 1 << 0)
+    public static let allowsEvicting = Self(rawValue: 1 << 6)
+    public static let allowsExcludingFromSync = Self(rawValue: 1 << 7)
+}
+
+public enum NSFileProviderContentPolicy: Int, Sendable {
+    case inherited = 0, downloadLazily = 1, downloadLazilyAndEvictOnRemoteUpdate = 2, downloadEagerlyAndKeepDownloaded = 3
+}
+
+public struct NSFileProviderItemFields: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let contents = Self(rawValue: 1 << 0)
+    public static let filename = Self(rawValue: 1 << 1)
+    public static let parentItemIdentifier = Self(rawValue: 1 << 2)
+    public static let lastUsedDate = Self(rawValue: 1 << 3)
+    public static let tagData = Self(rawValue: 1 << 4)
+    public static let favoriteRank = Self(rawValue: 1 << 5)
+    public static let creationDate = Self(rawValue: 1 << 6)
+    public static let contentModificationDate = Self(rawValue: 1 << 7)
+    public static let fileSystemFlags = Self(rawValue: 1 << 8)
+    public static let extendedAttributes = Self(rawValue: 1 << 9)
+    public static let typeAndCreator = Self(rawValue: 1 << 10)
+}
+
+public struct NSFileProviderCreateItemOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let mayAlreadyExist = Self(rawValue: 1 << 0)
+    public static let deletionConflicted = Self(rawValue: 1 << 1)
+}
+
+public struct NSFileProviderModifyItemOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let mayAlreadyExist = Self(rawValue: 1 << 0)
+    /// macOS 26 (VERIFY-ON-MAC).
+    public static let failOnConflict = Self(rawValue: 1 << 1)
+    /// macOS 26 (VERIFY-ON-MAC): an app asked for the upload to happen now (e.g. Save).
+    public static let isImmediateUploadRequestByPresentingApplication = Self(rawValue: 1 << 2)
+}
+
+public struct NSFileProviderDeleteItemOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let recursive = Self(rawValue: 1 << 0)
+}
+
+public struct NSFileProviderFetchContentsOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let strictVersioning = Self(rawValue: 1 << 0)
+}
+
+public struct NSFileProviderMaterializationFlags: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let knownSparseRanges = Self(rawValue: 1 << 0)
+}
+
+open class NSFileProviderItemVersion: NSObject, @unchecked Sendable {
+    public init(contentVersion: Data, metadataVersion: Data) { stub() }
+    open var contentVersion: Data { stub() }
+    open var metadataVersion: Data { stub() }
+}
+
+public struct NSFileProviderPage: RawRepresentable, Hashable, Sendable {
+    public let rawValue: Data
+    public init(rawValue: Data) { self.rawValue = rawValue }
+    public init(_ rawValue: Data) { self.rawValue = rawValue }
+    public static let initialPageSortedByDate = NSFileProviderPage(rawValue: Data([0]))
+    public static let initialPageSortedByName = NSFileProviderPage(rawValue: Data([1]))
+}
+
+public struct NSFileProviderSyncAnchor: RawRepresentable, Hashable, Sendable {
+    public let rawValue: Data
+    public init(rawValue: Data) { self.rawValue = rawValue }
+    public init(_ rawValue: Data) { self.rawValue = rawValue }
+}
+
+/// Objective-C optional requirements are modelled as protocol-extension defaults, so implementations
+/// may provide them (as on the Mac) and callers reading them through the protocol get an optional.
+public protocol NSFileProviderItemProtocol: NSObjectProtocol {
+    var itemIdentifier: NSFileProviderItemIdentifier { get }
+    var parentItemIdentifier: NSFileProviderItemIdentifier { get }
+    var filename: String { get }
+}
+public typealias NSFileProviderItem = NSFileProviderItemProtocol
+
+extension NSFileProviderItemProtocol {
+    public var contentType: UTType? { nil }
+    public var capabilities: NSFileProviderItemCapabilities? { nil }
+    public var itemVersion: NSFileProviderItemVersion? { nil }
+    public var documentSize: NSNumber?? { nil }
+    public var contentModificationDate: Date?? { nil }
+    public var creationDate: Date?? { nil }
+    public var contentPolicy: NSFileProviderContentPolicy? { nil }
+    public var namespacePolicy: NSFileProviderNamespacePolicy? { nil }
+    public var isUploaded: Bool? { nil }
+    public var isUploading: Bool? { nil }
+    public var userInfo: [AnyHashable: Any]?? { nil }
+}
+
+public protocol NSFileProviderEnumerationObserver: NSObjectProtocol {
+    func didEnumerate(_ updatedItems: [NSFileProviderItem])
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?)
+    func finishEnumeratingWithError(_ error: any Error)
+}
+
+public protocol NSFileProviderChangeObserver: NSObjectProtocol {
+    func didUpdate(_ updatedItems: [NSFileProviderItem])
+    func didDeleteItems(withIdentifiers deletedItemIdentifiers: [NSFileProviderItemIdentifier])
+    func finishEnumeratingChanges(upTo anchor: NSFileProviderSyncAnchor, moreComing: Bool)
+    func finishEnumeratingWithError(_ error: any Error)
+}
+
+public protocol NSFileProviderEnumerator: NSObjectProtocol {
+    func invalidate()
+    func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage)
+    func enumerateChanges(for observer: NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor)
+    func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void)
+}
+
+public protocol NSFileProviderEnumerating: NSObjectProtocol {
+    func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator
+}
+
+public protocol NSFileProviderReplicatedExtension: NSFileProviderEnumerating {
+    init(domain: NSFileProviderDomain)
+    func invalidate()
+    func item(for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest,
+              completionHandler: @escaping (NSFileProviderItem?, (any Error)?) -> Void) -> Progress
+    func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion?,
+                       request: NSFileProviderRequest, completionHandler: @escaping (URL?, NSFileProviderItem?, (any Error)?) -> Void) -> Progress
+    func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
+                    options: NSFileProviderCreateItemOptions, request: NSFileProviderRequest,
+                    completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void) -> Progress
+    func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields,
+                    contents newContents: URL?, options: NSFileProviderModifyItemOptions, request: NSFileProviderRequest,
+                    completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void) -> Progress
+    func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
+                    options: NSFileProviderDeleteItemOptions, request: NSFileProviderRequest,
+                    completionHandler: @escaping ((any Error)?) -> Void) -> Progress
+}
+
+public protocol NSFileProviderPartialContentFetching: NSObjectProtocol {
+    func fetchPartialContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion,
+                              request: NSFileProviderRequest, minimalRange requestedRange: NSRange, aligningTo alignment: Int,
+                              options: NSFileProviderFetchContentsOptions,
+                              completionHandler: @escaping (URL?, NSFileProviderItem?, NSRange, NSFileProviderMaterializationFlags, (any Error)?) -> Void) -> Progress
+}
+
+public protocol NSFileProviderThumbnailing: NSObjectProtocol {
+    func fetchThumbnails(for itemIdentifiers: [NSFileProviderItemIdentifier], requestedSize size: CGSize,
+                         perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, (any Error)?) -> Void,
+                         completionHandler: @escaping ((any Error)?) -> Void) -> Progress
+}
+
+public protocol NSFileProviderCustomAction: NSObjectProtocol {
+    func performAction(identifier actionIdentifier: NSFileProviderExtensionActionIdentifier,
+                       onItemsWithIdentifiers itemIdentifiers: [NSFileProviderItemIdentifier],
+                       completionHandler: @escaping ((any Error)?) -> Void) -> Progress
+}
+
+// macOS 26 search. Type names are from Apple's documentation index; member signatures are a best reading
+// (VERIFY-ON-MAC, see Apple/Extension/Search.swift).
+open class NSFileProviderStringSearchRequest: NSObject, @unchecked Sendable {
+    open var query: String { stub() }
+}
+public protocol NSFileProviderSearchEnumerationObserver: NSObjectProtocol {
+    func didEnumerate(_ items: [NSFileProviderItem])
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?)
+    func finishEnumeratingWithError(_ error: any Error)
+}
+public protocol NSFileProviderSearchEnumerator: NSObjectProtocol {
+    func invalidate()
+    func enumerateSearchResults(for observer: NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage)
+}
+public protocol NSFileProviderSearching: NSObjectProtocol {
+    func searchEnumerator(for searchRequest: NSFileProviderStringSearchRequest, request: NSFileProviderRequest) throws -> NSFileProviderSearchEnumerator
+}
+
+public struct NSFileProviderError: Error, Sendable {
+    public enum Code: Int, Sendable {
+        case notAuthenticated = -1000, filenameCollision = -1001, syncAnchorExpired = -1002 // pageExpired shares -1002 on the Mac
+        case insufficientQuota = -1003, serverUnreachable = -1004, noSuchItem = -1005, deletionRejected = -1006
+        case directoryNotEmpty = -1007, providerNotFound = -2001, cannotSynchronize = -2005
+        /// macOS 26 (VERIFY-ON-MAC).
+        case localVersionConflictingWithServer = -2010
+    }
+    public let code: Code
+    public init(_ code: Code, userInfo: [String: Any] = [:]) { self.code = code }
+}
+
+extension FileManager {
+    public func containerURL(forSecurityApplicationGroupIdentifier groupIdentifier: String) -> URL? { stub() }
+}

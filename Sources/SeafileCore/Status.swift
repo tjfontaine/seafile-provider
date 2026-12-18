@@ -1,0 +1,172 @@
+import Foundation
+
+/// Something the person should look at, shown in the app's "Needs a look" list.
+public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case keptBoth            // edited here and on the server: both kept, the copy is ours
+        case deleteRefused       // we didn't delete because the server copy changed
+        case uploadFailed        // a write keeps failing (reason in `detail`)
+        case encryptedLibrary    // never synced; open in the browser instead
+        case readOnlyEdit        // edited inside a read-only library
+        case signInNeeded
+    }
+    public enum Action: String, Codable, Sendable { case openInBrowser, revealInFinder, retry, dismiss, signIn }
+
+    public var id: String
+    public var kind: Kind
+    public var library: String
+    public var path: String
+    public var copyPath: String?
+    public var itemID: String?
+    public var detail: String?
+    public var date: Date
+
+    public init(id: String, kind: Kind, library: String, path: String, copyPath: String? = nil, itemID: String? = nil,
+                detail: String? = nil, date: Date) {
+        self.id = id; self.kind = kind; self.library = library; self.path = path; self.copyPath = copyPath
+        self.itemID = itemID; self.detail = detail; self.date = date
+    }
+
+    public var actions: [Action] {
+        switch kind {
+        case .keptBoth: [.revealInFinder, .openInBrowser, .dismiss]
+        case .deleteRefused: [.revealInFinder, .dismiss]
+        case .uploadFailed: [.retry, .revealInFinder, .dismiss]
+        case .encryptedLibrary: [.openInBrowser, .dismiss]
+        case .readOnlyEdit: [.revealInFinder, .dismiss]
+        case .signInNeeded: [.signIn]
+        }
+    }
+
+    public var headline: String {
+        let name = (path as NSString).lastPathComponent
+        switch kind {
+        case .keptBoth: return "\(name): changed here and on the server, both kept"
+        case .deleteRefused: return "\(name): not deleted, it changed on the server"
+        case .uploadFailed: return "\(name): can't upload yet"
+        case .encryptedLibrary: return "\(library): encrypted library, open it in the browser"
+        case .readOnlyEdit: return "\(name): \(library) is read-only, the change stays on this Mac"
+        case .signInNeeded: return "Sign in again to keep syncing"
+        }
+    }
+}
+
+/// What the extension tells the app (via a file in the shared container) and the menu bar shows.
+public struct StatusSnapshot: Codable, Sendable, Equatable {
+    public enum State: String, Codable, Sendable { case upToDate, syncing, offline, signedOut, paused, error }
+    public var accountID: String
+    public var state: State
+    public var pendingUploads: Int
+    public var activeTransfers: Int
+    public var lastSync: Date?
+    public var endpoint: String?
+    public var path: PathReport?
+    public var pushConnected: Bool
+    public var needsALook: [NeedsALookItem]
+    public var message: String?
+    public var updated: Date
+
+    public init(accountID: String, state: State, pendingUploads: Int = 0, activeTransfers: Int = 0, lastSync: Date? = nil,
+                endpoint: String? = nil, path: PathReport? = nil, pushConnected: Bool = false, needsALook: [NeedsALookItem] = [],
+                message: String? = nil, updated: Date = Date()) {
+        self.accountID = accountID; self.state = state; self.pendingUploads = pendingUploads; self.activeTransfers = activeTransfers
+        self.lastSync = lastSync; self.endpoint = endpoint; self.path = path; self.pushConnected = pushConnected
+        self.needsALook = needsALook; self.message = message; self.updated = updated
+    }
+
+    /// One line for the menu bar.
+    public func line(now: Date = Date()) -> String {
+        var s: String
+        switch state {
+        case .upToDate: s = "Up to date"
+        case .syncing: s = activeTransfers > 0 ? "Syncing \(activeTransfers) item\(activeTransfers == 1 ? "" : "s")" : "Syncing"
+        case .offline: s = "Offline"
+        case .signedOut: return "Signed out"
+        case .paused: s = "Paused"
+        case .error: s = message ?? "Problem"
+        }
+        if pendingUploads > 0 && state != .syncing { s += ", \(pendingUploads) waiting to upload" }
+        if let p = path, state != .offline { s += " · " + p.summary }
+        if state == .offline, let l = lastSync { s += " · last synced " + Self.ago(l, now: now) }
+        return s
+    }
+
+    static func ago(_ d: Date, now: Date) -> String {
+        let s = Int(now.timeIntervalSince(d))
+        if s < 60 { return "just now" }
+        if s < 3600 { return "\(s / 60) min ago" }
+        if s < 86400 { return "\(s / 3600) h ago" }
+        return "\(s / 86400) d ago"
+    }
+}
+
+/// The status file in the shared container: written atomically by the extension, read by the app.
+public struct StatusFile: Sendable {
+    public let url: URL
+    public init(directory: URL, accountID: String) { url = directory.appendingPathComponent("status-\(accountID).json") }
+
+    public func write(_ s: StatusSnapshot) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601
+        try e.encode(s).write(to: url, options: .atomic)
+    }
+
+    public func read() -> StatusSnapshot? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode(StatusSnapshot.self, from: d)
+    }
+}
+
+extension SyncEngine {
+    /// Builds the Needs-a-look list from open conflicts, failed writes and libraries we can't sync.
+    public func needsALook() async throws -> [NeedsALookItem] {
+        var out: [NeedsALookItem] = []
+        let libs = libraries
+        for c in try await store.openConflicts() {
+            let kind: NeedsALookItem.Kind
+            switch c.reason {
+            case .editedOnBoth, .nameTaken: kind = .keptBoth
+            case .deletedOnServerWhileEdited: kind = .keptBoth
+            case .uploadRejected: kind = .uploadFailed
+            }
+            out.append(NeedsALookItem(id: "c\(c.rowID ?? 0)", kind: kind, library: libs[c.repo]?.name ?? c.repo.value, path: c.path,
+                                      copyPath: c.copyPath, itemID: c.itemID.raw, detail: nil, date: c.created))
+        }
+        for e in try await store.journal(states: [.failed]) {
+            out.append(NeedsALookItem(id: "j\(e.opID)", kind: libs[e.repo]?.isReadOnly == true ? .readOnlyEdit : .uploadFailed,
+                                      library: libs[e.repo]?.name ?? e.repo.value, path: e.path, copyPath: nil, itemID: e.itemID.raw,
+                                      detail: e.lastError, date: e.updated))
+        }
+        for l in libs.values where l.encrypted {
+            out.append(NeedsALookItem(id: "enc\(l.id.value)", kind: .encryptedLibrary, library: l.name, path: "/", copyPath: nil,
+                                      itemID: ItemID.library(l.id).raw, detail: nil, date: Date(timeIntervalSince1970: 0)))
+        }
+        return out.sorted { $0.date > $1.date }
+    }
+
+    public func statusSnapshot(accountID: String, online: Bool, pushConnected: Bool, path: PathReport?, lastSync: Date?, active: Int) async -> StatusSnapshot {
+        let pending = (try? await store.journal(states: [.pending, .sent]).count) ?? 0
+        let look = (try? await needsALook()) ?? []
+        let state: StatusSnapshot.State = !online ? .offline : (pending > 0 || active > 0 ? .syncing : .upToDate)
+        return StatusSnapshot(accountID: accountID, state: state, pendingUploads: pending, activeTransfers: active, lastSync: lastSync,
+                              endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look)
+    }
+
+    /// Dismisses a Needs-a-look entry (conflict rows are resolved; failed writes are cancelled).
+    public func dismiss(_ item: NeedsALookItem) async throws {
+        if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row) }
+        if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
+            e.state = .cancelled; e.updated = Date()
+            try await store.journalUpdate(e)
+        }
+    }
+
+    /// Retries a failed write.
+    public func retry(_ item: NeedsALookItem) async throws {
+        guard item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) else { return }
+        e.state = .pending; e.lastError = nil; e.updated = Date()
+        try await store.journalUpdate(e)
+        await recoverJournal()
+    }
+}

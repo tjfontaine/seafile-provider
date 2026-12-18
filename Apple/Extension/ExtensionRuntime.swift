@@ -1,0 +1,133 @@
+/// Everything one domain's extension instance keeps alive: the engine (built on first use), the change
+/// watcher, the staging area, the status file and the app's command inbox.
+actor ExtensionRuntime {
+    let domain: NSFileProviderDomain
+    let accountID: String
+    let staging: StagingArea
+    let log = Logger(subsystem: "org.example.seafile-provider", category: "extension")
+
+    private var engineTask: Task<SyncEngine, any Error>?
+    private var watcher: ChangeWatcher?
+    private var background: [Task<Void, Never>] = []
+    private var lastSync: Date?
+    private var online = true
+    private var pushConnected = false
+    private var active = 0
+    private var account: AccountConfig?
+
+    init(domain: NSFileProviderDomain) {
+        self.domain = domain
+        accountID = domain.identifier.rawValue
+        staging = StagingArea(directory: AppGroup.stateDirectory(domain.identifier.rawValue).appendingPathComponent("staging", isDirectory: true))
+    }
+
+    var manager: NSFileProviderManager? { NSFileProviderManager(for: domain) }
+
+    /// The engine, built once. Fails with `.unauthorized` when the app hasn't signed in (or the token was removed).
+    func engine() async throws -> SyncEngine {
+        if let t = engineTask { return try await t.value }
+        let t = Task { try await self.bootstrap() }
+        engineTask = t
+        do { return try await t.value } catch { engineTask = nil; throw error }
+    }
+
+    private func bootstrap() async throws -> SyncEngine {
+        guard let account = try AppGroup.accounts.account(accountID) else { throw SeafileError.unauthorized }
+        self.account = account
+        guard let token = try KeychainCredentialStore().read(account.credentialKey) else { throw SeafileError.unauthorized }
+        let foreground = URLSessionTransport()
+        let transport = RoutingTransport(primary: foreground, bulk: BackgroundTransport.shared(accountID: accountID))
+        let client = SeafileClient(endpoints: EndpointSelector(candidates: account.endpoints, transport: transport),
+                                   transport: transport, accountToken: token)
+        let store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path)
+        let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName)
+        await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
+        await engine.recoverJournal()
+        let inUse = (try? await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile)) ?? []
+        staging.removeOrphans(keeping: Set(inUse))
+        startBackground(engine, client)
+        log.info("engine ready for domain \(self.accountID, privacy: .public)")
+        return engine
+    }
+
+    private func startBackground(_ engine: SyncEngine, _ client: SeafileClient) {
+        let w = ChangeWatcher(client: client, websockets: URLSessionWebSocketFactory(), pollInterval: .seconds(30))
+        watcher = w
+        background.append(Task { [weak self] in
+            do { _ = try await engine.refreshLibraries() } catch { await self?.noteError(error) }
+            await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
+            for await event in await w.start() {
+                guard let self else { return }
+                switch event {
+                case .changed(let repo):
+                    do { _ = try await engine.sync(repo); await self.noteSynced() } catch { await self.noteError(error) }
+                    await self.signalWorkingSet()
+                case .modeChanged(let m):
+                    await self.setPush(m == .push)
+                }
+            }
+        })
+        // the app's commands, library list changes, and the status file
+        background.append(Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.drainInbox(engine)
+                if (try? await engine.refreshLibraries()) == true {
+                    await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
+                    await self.signalWorkingSet()
+                }
+                await self.writeStatus(engine)
+                try? await Task.sleep(for: .seconds(15))
+            }
+        })
+    }
+
+    func drainInbox(_ engine: SyncEngine) async {
+        let commands = AppGroup.inbox(accountID).drain()
+        guard !commands.isEmpty else { return }
+        if await engine.apply(commands) { await signalWorkingSet() }
+        await writeStatus(engine)
+    }
+
+    func signalWorkingSet() async {
+        do { try await manager?.signalEnumerator(for: .workingSet) } catch { log.error("signal failed: \(String(describing: error), privacy: .public)") }
+    }
+
+    func setPush(_ on: Bool) { pushConnected = on }
+    func noteSynced() { lastSync = Date(); online = true }
+    func noteError(_ e: any Error) {
+        if ProviderErrors.classify(e) == .serverUnreachable { online = false }
+        log.error("\(String(describing: e), privacy: .public)")
+    }
+
+    /// Wraps one system request: counts it as active for the status line and records reachability.
+    func track<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        active += 1
+        defer { active -= 1 }
+        do { let v = try await body(); online = true; return v }
+        catch { noteError(error); throw error }
+    }
+
+    func writeStatus(_ engine: SyncEngine) async {
+        var path: PathReport?
+        if let account, let host = await engine.client.endpoints.current?.host, let primary = account.primaryURL.host {
+            let route = PathReport.classify(endpointHost: host, primaryHost: primary, alternateHost: account.alternateURL?.host, address: nil, interface: nil)
+            path = PathReport(endpoint: host, route: route, resolvedAddress: nil, interface: nil,
+                              probeMillis: Dictionary(uniqueKeysWithValues: await engine.client.endpoints.lastProbe.compactMap { k, v in v.map { (k.host ?? "?", $0) } }),
+                              checked: Date())
+        }
+        let s = await engine.statusSnapshot(accountID: accountID, online: online, pushConnected: pushConnected, path: path, lastSync: lastSync, active: active)
+        try? AppGroup.status(accountID).write(s)
+    }
+
+    func writeSignedOut() {
+        try? AppGroup.status(accountID).write(StatusSnapshot(accountID: accountID, state: .signedOut,
+                                                              needsALook: [NeedsALookItem(id: "signin", kind: .signInNeeded, library: "", path: "/", date: Date())]))
+    }
+
+    func invalidate() async {
+        for t in background { t.cancel() }
+        background.removeAll()
+        await watcher?.stop()
+    }
+}

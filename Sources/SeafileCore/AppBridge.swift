@@ -1,0 +1,109 @@
+import Foundation
+
+/// Requests from the app to the extension, through a file in the shared container: the app appends a
+/// command and signals the working set; the extension drains the inbox at the start of each change
+/// enumeration (and on its own timer). No XPC needed, and nothing is lost if the extension isn't running.
+public enum AppCommand: Codable, Sendable, Equatable {
+    case syncNow
+    case setPinned(itemID: String, pinned: Bool)
+    case dismiss(needsALookID: String)
+    case retry(needsALookID: String)
+    case setHiddenLibraries([String])
+    case resetChangeLog     // after a restore: makes the system re-enumerate everything
+}
+
+public struct CommandInbox: Sendable {
+    public let url: URL
+    public init(directory: URL, accountID: String) { url = directory.appendingPathComponent("commands-\(accountID).jsonl") }
+
+    /// Appends one command (one JSON object per line). Safe to call from several app threads at once:
+    /// each line is written with a single append of less than PIPE_BUF.
+    public func post(_ c: AppCommand) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var line = try JSONEncoder().encode(c); line.append(0x0A)
+        if !FileManager.default.fileExists(atPath: url.path) { _ = FileManager.default.createFile(atPath: url.path, contents: nil) }
+        let h = try FileHandle(forWritingTo: url)
+        defer { try? h.close() }
+        try h.seekToEnd()
+        try h.write(contentsOf: line)
+    }
+
+    /// Takes every pending command: renames the inbox away first so posts during the drain land in a new file.
+    public func drain() -> [AppCommand] {
+        let taken = url.appendingPathExtension("draining-\(UUID().uuidString)")
+        guard (try? FileManager.default.moveItem(at: url, to: taken)) != nil else { return [] }
+        defer { try? FileManager.default.removeItem(at: taken) }
+        guard let data = try? Data(contentsOf: taken) else { return [] }
+        return data.split(separator: 0x0A).compactMap { try? JSONDecoder().decode(AppCommand.self, from: Data($0)) }
+    }
+}
+
+extension SyncEngine {
+    /// Applies app commands. Returns true when the system should be told to re-enumerate.
+    public func apply(_ commands: [AppCommand]) async -> Bool {
+        var signal = false
+        for c in commands {
+            do {
+                switch c {
+                case .syncNow:
+                    await syncAll(); signal = true
+                case .setPinned(let id, let on):
+                    try await setPinned(ItemID(raw: id), on); signal = true
+                case .dismiss(let nid):
+                    if let item = try await needsALook().first(where: { $0.id == nid }) { try await dismiss(item) }
+                case .retry(let nid):
+                    if let item = try await needsALook().first(where: { $0.id == nid }) { try await retry(item); signal = true }
+                case .setHiddenLibraries(let ids):
+                    setHiddenLibraries(Set(ids.compactMap(RepoID.init))); signal = true
+                case .resetChangeLog:
+                    try await store.pruneChangeLog(keep: 0); signal = true
+                }
+            } catch {
+                await diagnostics.log(.error, "command", "\(c): \(error)")
+            }
+        }
+        return signal
+    }
+}
+
+/// Sends big transfers (large bodies, block downloads) through `bulk` (a background URLSession on the
+/// Mac, which keeps going when the extension is suspended) and everything else through `primary`.
+public struct RoutingTransport: HTTPTransport {
+    public let primary: any HTTPTransport
+    public let bulk: any HTTPTransport
+    public let bulkBodyBytes: Int
+    public init(primary: any HTTPTransport, bulk: any HTTPTransport, bulkBodyBytes: Int = 4 << 20) {
+        self.primary = primary; self.bulk = bulk; self.bulkBodyBytes = bulkBodyBytes
+    }
+    public static func isBulk(_ r: HTTPRequest, bulkBodyBytes: Int) -> Bool {
+        if let b = r.body, b.count >= bulkBodyBytes { return true }
+        return r.method == "GET" && r.url.path.contains("/seafhttp/repo/") && r.url.path.contains("/block/")
+    }
+    public func send(_ r: HTTPRequest) async throws -> HTTPResponse {
+        try await (Self.isBulk(r, bulkBodyBytes: bulkBodyBytes) ? bulk : primary).send(r)
+    }
+}
+
+/// Where the extension keeps its own copy of content the system hands it (the system's URL is only
+/// valid during the call). Files stay until the journal entry is done; orphans are removed at start.
+public struct StagingArea: Sendable {
+    public let directory: URL
+    public init(directory: URL) { self.directory = directory }
+
+    public func stage(_ source: URL) throws -> String {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let dest = directory.appendingPathComponent(UUID().uuidString.lowercased())
+        // A copy, not a hard link: the system may reuse its file. On APFS copyItem clones, so it costs nothing.
+        try FileManager.default.copyItem(at: source, to: dest)
+        return dest.path
+    }
+
+    /// Removes staged files no open journal entry refers to.
+    public func removeOrphans(keeping inUse: Set<String>) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for n in names {
+            let p = directory.appendingPathComponent(n).path
+            if !inUse.contains(p) { try? FileManager.default.removeItem(atPath: p) }
+        }
+    }
+}

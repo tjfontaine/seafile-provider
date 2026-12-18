@@ -1,0 +1,265 @@
+import Foundation
+
+private func stub(_ f: String = #function) -> Never { fatalError("AppleStubs: \(f) is a Linux type-check stub") }
+
+// MARK: views
+
+@MainActor public protocol View {
+    associatedtype Body: View
+    @ViewBuilder var body: Body { get }
+}
+
+extension Never: View {
+    public var body: Never { return stub() }
+}
+
+/// Every stub view and modifier result. Real SwiftUI returns specific types; callers here only rely on `some View`.
+public struct StubView: View {
+    nonisolated public init() {}
+    public var body: Never { return stub() }
+}
+
+@resultBuilder public enum ViewBuilder {
+    public static func buildBlock<each C: View>(_ content: repeat each C) -> StubView { StubView() }
+    public static func buildOptional(_ c: StubView?) -> StubView { StubView() }
+    public static func buildEither(first: StubView) -> StubView { StubView() }
+    public static func buildEither(second: StubView) -> StubView { StubView() }
+    public static func buildLimitedAvailability(_ c: StubView) -> StubView { StubView() }
+}
+
+public struct Text: View {
+    public init<S: StringProtocol>(_ content: S) {}
+    public init(verbatim content: String) {}
+    public var body: Never { return stub() }
+}
+
+public struct Image: View {
+    public init(systemName: String) {}
+    public var body: Never { return stub() }
+}
+
+public struct Button<Label: View>: View {
+    public init(action: @escaping @MainActor () -> Void, @ViewBuilder label: () -> Label) {}
+    public var body: Never { return stub() }
+}
+extension Button where Label == Text {
+    public init<S: StringProtocol>(_ title: S, action: @escaping @MainActor () -> Void) {}
+}
+
+public enum HorizontalAlignment: Sendable { case leading, center, trailing }
+public enum VerticalAlignment: Sendable { case top, center, bottom, firstTextBaseline }
+public struct Alignment: Sendable {
+    public static let leading = Alignment(), center = Alignment(), trailing = Alignment(), top = Alignment()
+}
+
+public struct VStack<Content: View>: View {
+    public init(alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct HStack<Content: View>: View {
+    public init(alignment: VerticalAlignment = .center, spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct ScrollView<Content: View>: View {
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct List<Content: View>: View {
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct Form<Content: View>: View {
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct Section<Content: View>: View {
+    public init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {}
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct Spacer: View { public init() {}; public var body: Never { return stub() } }
+public struct Divider: View { public init() {}; public var body: Never { return stub() } }
+
+public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>: View {
+    public init(_ data: Data, id: KeyPath<Data.Element, ID>, @ViewBuilder content: @escaping (Data.Element) -> Content) {}
+    public var body: Never { return stub() }
+}
+extension ForEach where Data.Element: Identifiable, ID == Data.Element.ID {
+    public init(_ data: Data, @ViewBuilder content: @escaping (Data.Element) -> Content) {}
+}
+
+public struct Toggle: View {
+    public init<S: StringProtocol>(_ title: S, isOn: Binding<Bool>) {}
+    public var body: Never { return stub() }
+}
+public struct TextField: View {
+    public init<S: StringProtocol>(_ title: S, text: Binding<String>, prompt: Text? = nil) {}
+    public var body: Never { return stub() }
+}
+public struct SecureField: View {
+    public init<S: StringProtocol>(_ title: S, text: Binding<String>) {}
+    public var body: Never { return stub() }
+}
+public struct Picker<SelectionValue: Hashable, Content: View>: View {
+    public init<S: StringProtocol>(_ title: S, selection: Binding<SelectionValue>, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct ProgressView: View {
+    public init() {}
+    public init<V: BinaryFloatingPoint>(value: V?, total: V = 1.0) {}
+    public var body: Never { return stub() }
+}
+public struct LabeledContent: View {
+    public init<S: StringProtocol, V: StringProtocol>(_ title: S, value: V) {}
+    public var body: Never { return stub() }
+}
+
+// MARK: styles, fonts, shortcuts
+
+public struct Font: Sendable {
+    public enum TextStyle: Sendable { case largeTitle, title, headline, body, callout, caption, caption2, footnote }
+    public enum Design: Sendable { case `default`, monospaced, rounded, serif }
+    public static let headline = Font(), body = Font(), caption = Font(), caption2 = Font(), title = Font()
+    public static func system(_ style: TextStyle, design: Design? = nil) -> Font { Font() }
+}
+
+public protocol ShapeStyle: Sendable {}
+public struct HierarchicalShapeStyle: ShapeStyle { public static let primary = Self(), secondary = Self(), tertiary = Self() }
+public struct Color: ShapeStyle {
+    public static let red = Color(), green = Color(), orange = Color(), secondary = Color()
+}
+extension ShapeStyle where Self == HierarchicalShapeStyle {
+    public static var secondary: HierarchicalShapeStyle { .secondary }
+    public static var primary: HierarchicalShapeStyle { .primary }
+}
+extension ShapeStyle where Self == Color {
+    public static var red: Color { Color.red }
+    public static var orange: Color { Color.orange }
+}
+
+public struct KeyboardShortcut: Sendable { public static let defaultAction = KeyboardShortcut(), cancelAction = KeyboardShortcut() }
+public struct Edge: Sendable {
+    public struct Set: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let vertical = Set(rawValue: 1), horizontal = Set(rawValue: 2), all = Set(rawValue: 3)
+    }
+}
+public struct TextSelectability: Sendable { public static let enabled = TextSelectability() }
+public struct FormStyleConfiguration: Sendable { public static let grouped = FormStyleConfiguration() }
+public struct MenuBarExtraStyle: Sendable { public static let window = MenuBarExtraStyle(), menu = MenuBarExtraStyle() }
+
+extension View {
+    public func font(_ font: Font?) -> StubView { StubView() }
+    public func foregroundStyle<S: ShapeStyle>(_ style: S) -> StubView { StubView() }
+    public func padding() -> StubView { StubView() }
+    public func padding(_ length: CGFloat) -> StubView { StubView() }
+    public func padding(_ edges: Edge.Set, _ length: CGFloat? = nil) -> StubView { StubView() }
+    public func frame(width: CGFloat? = nil, height: CGFloat? = nil, alignment: Alignment = .center) -> StubView { StubView() }
+    public func frame(minWidth: CGFloat? = nil, idealWidth: CGFloat? = nil, maxWidth: CGFloat? = nil, minHeight: CGFloat? = nil,
+                      idealHeight: CGFloat? = nil, maxHeight: CGFloat? = nil, alignment: Alignment = .center) -> StubView { StubView() }
+    public func disabled(_ disabled: Bool) -> StubView { StubView() }
+    public func onAppear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
+    public func task(priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
+    public func task<T: Equatable>(id value: T, priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
+    public func onReceive<P: StubPublisher>(_ publisher: P, perform action: @escaping (P.Output) -> Void) -> StubView { StubView() }
+    public func keyboardShortcut(_ shortcut: KeyboardShortcut) -> StubView { StubView() }
+    public func help<S: StringProtocol>(_ text: S) -> StubView { StubView() }
+    public func textSelection(_ selectability: TextSelectability) -> StubView { StubView() }
+    public func formStyle(_ style: FormStyleConfiguration) -> StubView { StubView() }
+    public func tag<V: Hashable>(_ tag: V) -> StubView { StubView() }
+}
+
+// MARK: Combine-ish publisher for onReceive
+
+public protocol StubPublisher { associatedtype Output }
+public struct NotificationPublisher: StubPublisher { public typealias Output = Notification }
+extension NotificationCenter {
+    public func publisher(for name: Notification.Name, object: AnyObject? = nil) -> NotificationPublisher { NotificationPublisher() }
+}
+
+// MARK: state
+
+@propertyWrapper public struct State<Value> {
+    public init(wrappedValue value: Value) {}
+    public init() where Value: ExpressibleByNilLiteral {}
+    public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
+    public var projectedValue: Binding<Value> { stub() }
+}
+
+@propertyWrapper @dynamicMemberLookup public struct Binding<Value> {
+    public init(get: @escaping () -> Value, set: @escaping (Value) -> Void) {}
+    public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
+    public var projectedValue: Binding<Value> { self }
+    public subscript<T>(dynamicMember keyPath: WritableKeyPath<Value, T>) -> Binding<T> { stub() }
+}
+
+@propertyWrapper @dynamicMemberLookup public struct Bindable<Value: AnyObject> {
+    public init(wrappedValue: Value) {}
+    public var wrappedValue: Value { stub() }
+    public var projectedValue: Bindable<Value> { self }
+    public subscript<T>(dynamicMember keyPath: ReferenceWritableKeyPath<Value, T>) -> Binding<T> { stub() }
+}
+
+public struct EnvironmentValues {
+    public var openWindow: OpenWindowAction { stub() }
+    public var dismissWindow: DismissWindowAction { stub() }
+    public var openSettings: OpenSettingsAction { stub() }
+}
+@MainActor public struct OpenWindowAction { public func callAsFunction(id: String) { stub() } }
+@MainActor public struct DismissWindowAction { public func callAsFunction(id: String) { stub() } }
+@MainActor public struct OpenSettingsAction { public func callAsFunction() { stub() } }
+
+@propertyWrapper public struct Environment<Value> {
+    public init(_ keyPath: KeyPath<EnvironmentValues, Value>) {}
+    public var wrappedValue: Value { stub() }
+}
+
+// MARK: hosting
+
+@MainActor open class NSHostingView<Content: View>: NSView {
+    public init(rootView: Content) { stub() }
+}
+
+// MARK: scenes and apps
+
+@MainActor public protocol Scene {
+    associatedtype Body: Scene
+    @SceneBuilder var body: Body { get }
+}
+public struct StubScene: Scene { nonisolated public init() {}; public var body: Never { return stub() } }
+extension Never: Scene {}
+
+@resultBuilder public enum SceneBuilder {
+    public static func buildBlock<each C: Scene>(_ content: repeat each C) -> StubScene { StubScene() }
+}
+
+public struct MenuBarExtra<Content: View, Label: View>: Scene {
+    public init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {}
+    public var body: Never { return stub() }
+}
+public struct Window<Content: View>: Scene {
+    public init<S: StringProtocol>(_ title: S, id: String, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct Settings<Content: View>: Scene {
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+extension Scene {
+    public func menuBarExtraStyle(_ style: MenuBarExtraStyle) -> StubScene { StubScene() }
+}
+
+@MainActor public protocol App {
+    associatedtype Body: Scene
+    @SceneBuilder var body: Body { get }
+    init()
+}
+extension App {
+    public static func main() { stub() }
+}
+
+@MainActor @propertyWrapper public struct NSApplicationDelegateAdaptor<DelegateType: NSObject & NSApplicationDelegate> {
+    public init(_ delegateType: DelegateType.Type = DelegateType.self) {}
+    public var wrappedValue: DelegateType { stub() }
+}

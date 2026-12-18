@@ -1,0 +1,46 @@
+// swift-tools-version: 6.0
+// seafile-provider: SeafileCore is the platform-neutral core of a native macOS File Provider client for Seafile
+// (see docs/ARCHITECTURE.md). Foundation + zlib only, so it builds and tests on
+// Linux as well as macOS. The Mac app and File Provider extension depend on this package.
+import PackageDescription
+
+let package = Package(
+    name: "SeafileCore",
+    platforms: [.macOS("27.0")], // macOS 27+ only; no fallbacks for older systems
+    products: [
+        .library(name: "SeafileCore", targets: ["SeafileCore"]),
+    ],
+    targets: [
+        .systemLibrary(name: "CZlib", path: "Sources/CZlib"),
+        .systemLibrary(name: "CSQLite", path: "Sources/CSQLite"),
+        .target(
+            name: "SeafileCore",
+            dependencies: ["CZlib", "CSQLite"],
+            swiftSettings: [.enableUpcomingFeature("ExistentialAny")]
+        ),
+        .testTarget(
+            name: "SeafileCoreTests",
+            dependencies: ["SeafileCore", "CZlib"],
+            resources: [.copy("Fixtures")]
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)
+
+// Linux only: type-check the Apple-side sources (Apple/) against AppleStubs, signature-only stand-ins
+// for the Apple frameworks they use. This proves the code compiles under Swift 6 against our reading of
+// Apple's APIs, not that it matches the SDK; the Xcode build on a Mac is the real check. The Mac build
+// uses Apple/project.yml and never sees these targets.
+#if os(Linux)
+package.targets += [
+    .target(name: "AppleStubs", path: "Apple/Stubs", exclude: ["README.md"]),
+    .target(name: "ProviderShared", dependencies: ["SeafileCore", "AppleStubs"], path: "Apple/Shared"),
+    .target(name: "ProviderExtension", dependencies: ["ProviderShared"], path: "Apple/Extension",
+            exclude: ["Info.plist", "Extension.entitlements"]),
+    .target(name: "ProviderUI", dependencies: ["ProviderShared"], path: "Apple/FileProviderUI",
+            exclude: ["Info.plist", "FileProviderUI.entitlements"]),
+    .executableTarget(name: "ProviderApp", dependencies: ["ProviderShared"], path: "Apple/App",
+                      exclude: ["Info.plist", "App.entitlements"]),
+    .testTarget(name: "ProviderSharedTests", dependencies: ["ProviderShared"], path: "Apple/Tests/ProviderSharedTests"),
+]
+#endif

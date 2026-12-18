@@ -1,0 +1,45 @@
+import Testing
+@testable import ProviderShared
+
+/// The translation layer between SeafileCore and FileProvider. Runs in Xcode on the Mac, and on Linux
+/// against AppleStubs (only the value types are exercised there).
+@Suite struct MappingTests {
+    @Test func identifiersRoundTrip() {
+        #expect(ItemID(NSFileProviderItemIdentifier.rootContainer) == .root)
+        #expect(ItemID.root.fileProviderIdentifier == .rootContainer)
+        #expect(ItemID(NSFileProviderItemIdentifier.trashContainer) == .trash)
+        let i = ItemID.mint()
+        #expect(ItemID(i.fileProviderIdentifier) == i)
+    }
+
+    @Test func capabilitiesAndFieldsMap() {
+        let c = ItemCapabilities([.read, .write, .rename, .reparent, .delete, .evict]).fileProvider
+        #expect(c.contains(.allowsReading) && c.contains(.allowsWriting) && c.contains(.allowsRenaming))
+        #expect(c.contains(.allowsReparenting) && c.contains(.allowsDeleting) && c.contains(.allowsEvicting))
+        #expect(!ItemCapabilities([.read]).fileProvider.contains(.allowsDeleting))
+        let f: NSFileProviderItemFields = [.contents, .filename, .parentItemIdentifier, .tagData]
+        #expect(ItemFields(f) == [.contents, .filename, .parent, .tagData])
+        #expect(ItemFields(f).fileProvider == f)
+        #expect(ContentPolicy.downloadEagerlyAndKeepDownloaded.fileProvider == .downloadEagerlyAndKeepDownloaded)
+    }
+
+    #if !os(Linux)
+    @Test func errorsMapToFileProviderCodes() {
+        let e = ProviderErrorMapping.nsError(SeafileError.unauthorized)
+        #expect(e.domain == NSFileProviderErrorDomain && e.code == NSFileProviderError.Code.notAuthenticated.rawValue)
+        let ro = ProviderErrorMapping.nsError(EngineError.notAllowed("Docs is read-only"))
+        #expect(ro.domain == NSCocoaErrorDomain && ro.code == NSFileWriteNoPermissionError)
+    }
+
+    @Test func itemAttributes() {
+        let p = ProviderItem(id: .mint(), parent: .root, filename: "photo.jpg", kind: .file, size: 42, mtime: Date(timeIntervalSince1970: 1),
+                             contentVersion: Data("abc".utf8), metadataVersion: Data("m".utf8), readOnly: false, pinned: true,
+                             hasLocalChanges: false, repo: RepoID("0f0e0d0c-0b0a-4908-8706-050403020100"), path: "/photo.jpg", fileID: nil)
+        let item = FileProviderItem(p)
+        #expect(item.contentType.conforms(to: .image))
+        #expect(item.documentSize == 42)
+        #expect(item.contentPolicy == .downloadEagerlyAndKeepDownloaded)
+        #expect(item.itemVersion.contentVersion == Data("abc".utf8))
+    }
+    #endif
+}
