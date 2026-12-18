@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 3
+    public static let schemaVersion: Int64 = 4
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -54,6 +54,10 @@ public actor StateStore {
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("target_repo")) {
             try db.exec("ALTER TABLE journal ADD COLUMN target_repo TEXT")
         }
+        // v4: libraries.mtime, the library's last change (review finding 77)
+        if !(try db.query("PRAGMA table_info(libraries)").compactMap { $0[1].text }.contains("mtime")) {
+            try db.exec("ALTER TABLE libraries ADD COLUMN mtime INTEGER")
+        }
         try db.query("INSERT OR REPLACE INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
     }
 
@@ -75,17 +79,18 @@ public actor StateStore {
         try db.transaction {
             try db.exec("DELETE FROM libraries")
             for l in libs {
-                try db.query("INSERT INTO libraries VALUES(?,?,?,?,?,?,?)", [.text(l.id.value), .text(l.name), .text(l.type),
-                    .text(l.permission), .int(l.encrypted ? 1 : 0), .int(Int64(l.version)), l.headCommitID.map { .text($0.hex) } ?? .null])
+                try db.query("INSERT INTO libraries(repo,name,type,permission,encrypted,version,head,mtime) VALUES(?,?,?,?,?,?,?,?)", [.text(l.id.value), .text(l.name), .text(l.type),
+                    .text(l.permission), .int(l.encrypted ? 1 : 0), .int(Int64(l.version)), l.headCommitID.map { .text($0.hex) } ?? .null,
+                    l.mtime.map { .int($0) } ?? .null])
             }
         }
     }
 
     public func libraries() throws -> [Library] {
-        try db.query("SELECT repo,name,type,permission,encrypted,version,head FROM libraries ORDER BY name").compactMap { r in
+        try db.query("SELECT repo,name,type,permission,encrypted,version,head,mtime FROM libraries ORDER BY name").compactMap { r in
             guard let id = r[0].text.flatMap(RepoID.init) else { return nil }
             return Library(id: id, name: r[1].text ?? "", type: r[2].text ?? "repo", permission: r[3].text ?? "r",
-                           encrypted: r[4].int == 1, headCommitID: r[6].text.flatMap(ObjectID.init), version: Int(r[5].int ?? 1))
+                           encrypted: r[4].int == 1, headCommitID: r[6].text.flatMap(ObjectID.init), version: Int(r[5].int ?? 1), mtime: r[7].int)
         }
     }
 

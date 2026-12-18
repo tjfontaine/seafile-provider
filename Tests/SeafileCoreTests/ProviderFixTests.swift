@@ -154,9 +154,13 @@ import Testing
     @Test func f45_pushJWTsAreFetchedInParallel() async throws {
         let repos = (0..<16).map { RepoID(String(format: "0b5c6a3e-8e4f-4f0e-9a51-2c1d3e4f%04x", $0))! }
         final class SlowJWT: HTTPTransport, @unchecked Sendable {
+            /// JWT requests in flight now, and the most at once (counted, not timed)
+            let inFlight = Mutex((now: 0, most: 0))
             func send(_ r: HTTPRequest) async throws -> HTTPResponse {
                 if let p = pong(r) ?? ClientBehaviourTests.syncToken(r) { return p }
                 if r.url.rawPath.hasSuffix("jwt-token") {
+                    inFlight.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+                    defer { inFlight.withLock { $0.now -= 1 } }
                     try await Task.sleep(for: .milliseconds(400))
                     return HTTPResponse(status: 200, body: Data(#"{"jwt_token":"j"}"#.utf8))
                 }
@@ -168,13 +172,12 @@ import Testing
         let ws = L.SilentWS(pings: true)
         let w = ChangeWatcher(client: c, websockets: ws, pollInterval: .seconds(60), pushRetry: .seconds(60))
         await w.setRepos(repos)
-        let start = ContinuousClock.now
         _ = await w.start()
         #expect(await L.waitFor({ await w.mode == ChangeWatcher.Mode.push }, within: .seconds(15)))
-        let took = ContinuousClock.now - start
         await w.stop()
-        // one after another: 16 x 400 ms = 6.4 s; 8 at a time: 0.8 s (loose bound for slow CI runners)
-        #expect(took < .seconds(3), "\(took)")
+        // one after another would be 1 at a time; the cap is 8 (each JWT takes 400 ms, so they overlap)
+        let most = t.inFlight.withLock { $0.most }
+        #expect(most > 1 && most <= ChangeWatcher.jwtInFlight, "\(most) at once")
     }
 
     /// Finding 45: a change pushed for a hidden library, or one the system never opened, syncs nothing.
@@ -258,7 +261,8 @@ import Testing
             #expect(hits.count == n)
             return ContinuousClock.now - start
         }
-        let small = try await time(2_000), large = try await time(8_000)
+        // best of 3 for each size: other tests run in parallel, so one run's wall clock is noise
+        let small = try await bestOf(3) { try await time(2_000) }, large = try await bestOf(3) { try await time(8_000) }
         // 4x the items: linear is ~4x, quadratic ~16x
         #expect(large < small * 9, "2k: \(small), 8k: \(large)")
     }

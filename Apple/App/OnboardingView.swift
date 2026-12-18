@@ -14,6 +14,7 @@ struct OnboardingView: View {
     @State private var summary: SignInFlow.ServerSummary?
     @State private var busy = false
     @State private var problem: String?
+    @State private var added: AccountConfig?
 
     var body: some View {
         Form {
@@ -42,6 +43,19 @@ struct OnboardingView: View {
                     if s.method != .password {
                         Button("Sign in with single sign-on…") { Task { await signIn(sso: true) } }.disabled(busy)
                     }
+                }
+            }
+            if let a = added {
+                // after sign-in: the steps that are still the person's (findings 72, 73, 76)
+                Section("Finish setting up") {
+                    Toggle("Open Seafile at login (notices server changes)", isOn: Binding(
+                        get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
+                    ForEach(model.notices[a.id] ?? [], id: \.message) { n in
+                        Text(n.message).font(.caption)
+                        if let action = n.action, let title = n.button { Button(title) { model.perform(action, account: a) } }
+                    }
+                    if (model.notices[a.id] ?? []).isEmpty { Text("Seafile is ready in Finder.").font(.caption) }
+                    Button("Done") { dismissWindow(id: WindowID.onboarding) }
                 }
             }
             if busy { ProgressView() }
@@ -73,11 +87,14 @@ struct OnboardingView: View {
         busy = true; problem = nil
         defer { busy = false }
         do {
-            try await model.finishSignIn(try account(), password: sso ? nil : password)
+            let a = try account()
+            try await model.finishSignIn(a, password: sso ? nil : password)
             password = ""
-            dismissWindow(id: WindowID.onboarding)
+            added = a // stay open: the domain starts off until it is turned on in System Settings (finding 73)
+        } catch let f as OnboardingFailure {
+            problem = f.description
         } catch {
-            problem = "Sign-in failed: \(Redact.error(error))"
+            problem = "Can't use these settings: \(Redact.error(error))"
         }
     }
 }

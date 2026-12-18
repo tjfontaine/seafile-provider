@@ -78,7 +78,8 @@ actor ExtensionRuntime {
         let w = ChangeWatcher(client: client, websockets: URLSessionWebSocketFactory(), pollInterval: .seconds(30))
         watcher = w
         background.append(Task { [weak self] in
-            do { _ = try await engine.refreshLibraries() } catch { await self?.noteError(error) }
+            // what changed while no extension ran: the list and every opened library (finding 72)
+            do { if try await engine.catchUp(minInterval: .zero) > 0 { self?.signalWorkingSetSoon() } } catch { await self?.noteError(error) }
             await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
             for await event in await w.start() {
                 guard let self else { return }
@@ -120,23 +121,42 @@ actor ExtensionRuntime {
     }
 
     static let libraryRefresh: Duration = .seconds(300)
+    /// How long a change enumeration waits for the catch-up; the rest finishes behind it and signals again.
+    static let catchUpWait: Duration = .seconds(8)
+
+    /// Catch up with the server before answering a change enumeration, waiting at most `catchUpWait`.
+    func catchUp(_ engine: SyncEngine) async {
+        let work = Task { () -> Int in
+            do { return try await engine.catchUp() } catch { self.noteError(error); return 0 }
+        }
+        let waited = await withTaskGroup(of: Bool.self) { g in
+            g.addTask { _ = await work.value; return true }
+            g.addTask { try? await Task.sleep(for: Self.catchUpWait); return false }
+            let first = await g.next() ?? false
+            g.cancelAll()
+            return first
+        }
+        if !waited { Task { if await work.value > 0 { self.signalWorkingSetSoon() } } }
+    }
 
     /// Coalesced: many calls within half a second signal the system once.
     nonisolated func signalWorkingSetSoon() { workingSetSignal.poke() }
 
     func signalWorkingSet() async {
-        do { try await signalManager() } catch { log.error("signal failed: \(Redact.error(error), privacy: .private)") }
+        do { try await signalManager() } catch { log.error("signal failed: \(Redact.code(error), privacy: .public) \(Redact.error(error), privacy: .private)") }
     }
 
     func setPush(_ on: Bool) { pushConnected = on }
     func noteSynced() { lastSync = Date(); online = true }
     func noteError(_ e: any Error) {
-        switch ProviderErrors.classify(e) {
+        let kind = ProviderErrors.classify(e)
+        switch kind {
         case .serverUnreachable: online = false
         case .notAuthenticated: writeSignedOut() // the keychain had no better token either (finding 28)
         default: break
         }
-        log.error("\(Redact.error(e), privacy: .private)")
+        // the domain, code and case names are public; messages (URLs, names) stay private (finding 74)
+        log.error("\(kind.name, privacy: .public) \(Redact.code(e), privacy: .public): \(Redact.error(e), privacy: .private)")
     }
 
     /// Wraps one system request: counts it as active for the status line and records reachability.

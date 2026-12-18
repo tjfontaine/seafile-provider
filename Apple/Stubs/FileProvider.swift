@@ -35,6 +35,10 @@ open class NSFileProviderDomain: NSObject {
     open var isHidden: Bool { get { stub() } set { stub() } }
     /// macOS 26.
     open var supportsStringSearchRequest: Bool { get { stub() } set { stub() } }
+    /// macOS 13. On unless set off (the Mac's domain dump showed "syncTrash" by default; finding 75).
+    open var supportsSyncingTrash: Bool { get { stub() } set { stub() } }
+    /// macOS 11. Read from a domain returned by `NSFileProviderManager.domains()` (finding 73).
+    open var userEnabled: Bool { stub() }
 }
 
 // not Sendable (Apple docs)
@@ -67,6 +71,16 @@ public struct NSFileProviderItemCapabilities: OptionSet, Sendable {
     public static let allowsContentEnumerating = Self(rawValue: 1 << 0)
     public static let allowsEvicting = Self(rawValue: 1 << 6)
     public static let allowsExcludingFromSync = Self(rawValue: 1 << 7)
+}
+
+public struct NSFileProviderFileSystemFlags: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let userExecutable = Self(rawValue: 1 << 0)
+    public static let userReadable = Self(rawValue: 1 << 1)
+    public static let userWritable = Self(rawValue: 1 << 2)
+    public static let hidden = Self(rawValue: 1 << 3)
+    public static let pathExtensionHidden = Self(rawValue: 1 << 4)
 }
 
 public enum NSFileProviderContentPolicy: Int, Sendable {
@@ -169,6 +183,8 @@ extension NSFileProviderItemProtocol {
     public var userInfo: [AnyHashable: Any]?? { nil }
     public var lastUsedDate: Date?? { nil }
     public var tagData: Data?? { nil }
+    public var extendedAttributes: [String: Data]? { nil }
+    public var fileSystemFlags: NSFileProviderFileSystemFlags? { nil }
     // favoriteRank: Mac Catalyst only (APPLE-DECLARATIONS.md), so not declared here
 }
 
@@ -272,7 +288,9 @@ public struct NSFileProviderError: Error, Sendable {
         /// macOS 26. (Raw value not documented; nothing here depends on it.)
         case localVersionConflictingWithServer = -2010
         /// macOS 13. (Raw value not documented; nothing here depends on it.)
-        case excludedFromSync = -2011
+        case excludedFromSync = -2012
+        /// The person has not turned the domain on (or turned it off) in System Settings (finding 73).
+        case domainDisabled = -2011
         public static var pageExpired: Code { .syncAnchorExpired }
     }
     public let code: Code

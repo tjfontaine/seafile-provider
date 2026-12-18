@@ -57,6 +57,11 @@ struct AccountBlock: View {
                 Button("Browser") { model.openInBrowser(account) }
             }
             Text(model.status[account.id]?.line() ?? "Starting…").font(.caption).foregroundStyle(.secondary)
+            // what the person still has to do (findings 73, 76)
+            ForEach(model.notices[account.id] ?? [], id: \.message) { n in
+                Text(n.message).font(.caption)
+                if let action = n.action, let title = n.button { Button(title) { model.perform(action, account: account) } }
+            }
         }
     }
 }

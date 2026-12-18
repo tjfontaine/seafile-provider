@@ -135,23 +135,24 @@ import Testing
     /// Finding 65: an import hashing a large file does not hold its runner (and so the app's view of it).
     @Test func f65_importHashDoesNotHoldTheRunner() async throws {
         let dir = S.tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let size = Int64(8 << 20) + 65 // a size no other test hashes
         let big = dir.appendingPathComponent("big.bin")
-        try pseudoRandom(48 << 20, seed: 65).write(to: big)
-        let start = ContinuousClock.now
-        _ = try ContentHasher().hash(try FileSource(url: big))
-        let hashTime = ContinuousClock.now - start
+        try pseudoRandom(Int(size), seed: 65).write(to: big)
         let t = FakeTransport { r in if let p = pong(r) { return p }; throw Down() }
         let c = SeafileClient(endpoints: EndpointSelector(candidates: [home], transport: t), transport: t, accountToken: "x", retry: fast)
         let runner = ImportRunner(client: c, repo: repo, destination: "/", root: dir, manifest: dir.appendingPathComponent("manifest.json"))
-        let plan = ImportPlan(folders: [], files: [.init(relativePath: "big.bin", size: 48 << 20, mtime: Date())], skipped: [])
+        let plan = ImportPlan(folders: [], files: [.init(relativePath: "big.bin", size: size, mtime: Date())], skipped: [])
+        // the hash is held mid-way; the runner must still answer (counted, not timed)
+        let hold = HashHold(size: size); defer { hold.finish() }
         let job = Task { try await runner.run(plan) }
-        try await Task.sleep(for: hashTime / 10)
-        let asked = ContinuousClock.now
-        _ = await runner.failures
-        let waited = ContinuousClock.now - asked
+        #expect(await L.waitFor { hold.isHolding })
+        let answered = Mutex(false)
+        Task { _ = await runner.failures; answered.withLock { $0 = true } }
+        #expect(await L.waitFor({ answered.withLock { $0 } }, within: .seconds(5)), "runner call waited behind the hash")
+        #expect(hold.isHolding)
+        hold.finish()
         job.cancel()
         _ = try? await job.value
-        #expect(waited < hashTime / 3, "runner call waited \(waited) behind a \(hashTime) hash")
     }
 
     // MARK: 66

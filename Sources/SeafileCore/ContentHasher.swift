@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Computes, on the client, the ids the server will give our content: blocks are fixed 8 MiB slices
 /// (fileserver `fixed_block_size`, default 8 MiB; ours too) named by SHA-1, and the file object id is the
@@ -20,11 +21,17 @@ public struct ContentHasher: Sendable {
     @concurrent
     public func hashInBackground(_ source: any UploadSource) async throws -> Result { try hash(source) }
 
+    /// Test seam: called before each block of a source of exactly this size is read (so a test can hold a
+    /// hash in progress and check what else still runs, instead of comparing wall-clock times).
+    static let testHold = Mutex<[Int64: @Sendable () -> Void]>([:])
+
     public func hash(_ source: any UploadSource) throws -> Result {
         var ids: [ObjectID] = [], sizes: [Int] = []
         var off: Int64 = 0
+        let hold = Self.testHold.withLock { $0[source.size] }
         while off < source.size {
             try Task.checkCancellation()
+            hold?()
             let d = try source.read(offset: off, count: blockSize)
             guard !d.isEmpty else { throw SeafileError.corrupt("short read at \(off)") }
             ids.append(SHA1.objectID(d)); sizes.append(d.count)

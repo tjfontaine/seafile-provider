@@ -129,8 +129,10 @@ public actor SyncEngine {
 
     func libraryItem(_ l: Library) -> ProviderItem {
         let id = ItemID.library(l.id)
-        return ProviderItem(id: id, parent: .root, filename: NameRules.libraryFilename(l.name, id: l.id.value), kind: .library, size: 0, mtime: Date(timeIntervalSince1970: 0),
-                            contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(l.name)\u{0}\(l.permission)".utf8))),
+        return ProviderItem(id: id, parent: .root, filename: NameRules.libraryFilename(l.name, id: l.id.value), kind: .library, size: 0,
+                            // the server's time; a library without one has its first-seen time (review finding 77)
+                            mtime: Date(timeIntervalSince1970: TimeInterval(l.mtime ?? Int64(Date().timeIntervalSince1970))),
+                            contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(l.name)\u{0}\(l.permission)\u{0}\(l.mtime ?? 0)".utf8))),
                             readOnly: l.isReadOnly, pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
                             local: localMeta[id] ?? .init())
     }
@@ -269,8 +271,11 @@ public actor SyncEngine {
     /// Refreshes the library list; returns whether it changed.
     @discardableResult
     public func refreshLibraries() async throws -> Bool {
-        let fresh = try await client.libraries()
+        var fresh = try await client.libraries()
         let old = libraries
+        // no time from the server: keep the one stored, else the time we first saw it, never the epoch (77)
+        let seen = Int64(Date().timeIntervalSince1970)
+        for i in fresh.indices where fresh[i].mtime == nil { fresh[i].mtime = old[fresh[i].id]?.mtime ?? seen }
         var now = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // A library missing once may be a server hiccup (a share being re-synced, a partial answer): it is
         // kept until it is missing twice in a row (review finding 12).
@@ -283,7 +288,9 @@ public actor SyncEngine {
         libraries = now
         try await store.saveLibraries(Array(now.values))
         var changed = false
-        for l in fresh where old[l.id]?.name != l.name || old[l.id]?.permission != l.permission {
+        // a new time alone re-reports the library item only (one change-log row, at most once per refresh;
+        // the stored list is rewritten only when it differs, finding 58, and the head moves with it anyway)
+        for l in fresh where old[l.id]?.name != l.name || old[l.id]?.permission != l.permission || old[l.id]?.mtime != l.mtime {
             var ids = [ItemID.library(l.id)]
             // a permission change changes every item's capabilities: the system must see them all (finding 43)
             if let o = old[l.id], o.permission != l.permission { ids += map.records(inLibrary: l.id).map(\.id) }
@@ -352,6 +359,32 @@ public actor SyncEngine {
         try await store.setAnchor(repo, head)
         await diagnostics.log(.info, "sync", "\(lib.name): \(n) change(s) to \(head.hex.prefix(8))")
         if n > 0 { onChange?() }
+        return n
+    }
+
+    private var catchingUp: Task<Int, any Error>?
+    private var lastCatchUp: ContinuousClock.Instant?
+
+    /// Brings the engine up to the server after a time it was not watching (review finding 72): the
+    /// library list, then every opened library whose head moved. Run when the system asks for working-set
+    /// changes, which is what the app's signal leads to; at most once per `minInterval` (our own signals
+    /// ask too), and concurrent calls share one run. Returns how many items changed.
+    @discardableResult
+    public func catchUp(minInterval: Duration = .seconds(10)) async throws -> Int {
+        if let t = catchingUp { return try await t.value }
+        if let last = lastCatchUp, ContinuousClock.now - last < minInterval { return 0 }
+        let t = Task { try await self.runCatchUp() }
+        catchingUp = t
+        defer { catchingUp = nil; lastCatchUp = .now }
+        return try await t.value
+    }
+
+    func runCatchUp() async throws -> Int {
+        var n = try await refreshLibraries() ? 1 : 0
+        for (repo, l) in libraries where isVisible(repo) {
+            guard let known = try await store.anchor(repo), l.headCommitID != known else { continue }
+            do { n += try await sync(repo) } catch { await diagnostics.log(.error, "sync", "\(l.name): \(Redact.error(error))") }
+        }
         return n
     }
 
@@ -463,11 +496,12 @@ public actor SyncEngine {
             let h = try FileHandle(forWritingTo: url)
             defer { try? h.close() }
             try h.truncate(atOffset: UInt64(layout.size))
-            let served = layout.alignedRange(covering: range, alignment: alignment)
-            let idx = layout.blocks(covering: served)
-            guard !idx.isEmpty else { return (item, 0..<0) }
+            // report what was written (whole blocks), aligned; never an empty range for a non-empty file (78)
+            let (idx, served) = layout.partialPlan(requested: range, alignment: alignment)
+            guard !idx.isEmpty else { return (item, 0..<0) } // an empty file: nothing to fetch
             let writer = BlockFileWriter(handle: h)
             try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)) }
+            await diagnostics.log(.info, "fetch", "partial \(r.path): asked \(range) align \(alignment), served \(served) of \(layout.size)\(served == 0..<layout.size ? " (whole file)" : "")")
             return (item, served)
         } catch {
             try? FileManager.default.removeItem(at: url) // review finding 35

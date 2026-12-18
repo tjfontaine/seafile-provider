@@ -115,21 +115,20 @@ import Testing
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("f29-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let big = dir.appendingPathComponent("big")
-        try pseudoRandom(48 << 20, seed: 29).write(to: big)
-        let start = ContinuousClock.now
-        _ = try ContentHasher().hash(try FileSource(url: big))
-        let hashTime = ContinuousClock.now - start
-        let e = try await Self.engine(SlowTransport(delay: .milliseconds(1)))
+        let size = Int64(8 << 20) + 29 // a size no other test hashes: the hold applies to this file only
         let staged = dir.appendingPathComponent("staged")
-        try FileManager.default.copyItem(at: big, to: staged)
+        try pseudoRandom(Int(size), seed: 29).write(to: staged)
+        let e = try await Self.engine(SlowTransport(delay: .milliseconds(1)))
+        // the hash is held mid-way; a call to the engine must still be answered (counted, not timed)
+        let hold = HashHold(size: size); defer { hold.finish() }
         let write = Task { try await e.create(in: .library(repo), name: "big.bin", isDirectory: false, stagedFile: staged.path, mtime: nil) }
-        try await Task.sleep(for: hashTime / 10)
-        let asked = ContinuousClock.now
-        _ = await e.item(.library(repo))
-        let waited = ContinuousClock.now - asked
+        #expect(await Self.waitFor { hold.isHolding })
+        let answered = Mutex(false)
+        Task { _ = await e.item(.library(repo)); answered.withLock { $0 = true } }
+        #expect(await Self.waitFor({ answered.withLock { $0 } }, within: .seconds(5)), "engine call waited behind the hash")
+        #expect(hold.isHolding, "the hash was still running when the engine answered")
+        hold.finish()
         _ = try? await write.value
-        #expect(waited < hashTime / 3, "engine call waited \(waited) behind a \(hashTime) hash")
     }
 
     // MARK: 30
@@ -483,7 +482,8 @@ import Testing
             #expect(await e.allItems().isEmpty)
             return took
         }
-        let small = try await timeRemoval(2_000), large = try await timeRemoval(8_000)
+        // best of 3 for each size: other tests run in parallel, so one run's wall clock is noise
+        let small = try await bestOf(3) { try await timeRemoval(2_000) }, large = try await bestOf(3) { try await timeRemoval(8_000) }
         // 4x the items: linear is ~4x, quadratic ~16x
         #expect(large < small * 9, "2k: \(small), 8k: \(large)")
     }
@@ -571,5 +571,34 @@ struct LifecycleScratchTests {
             #expect(await e.allItems().filter { $0.repo == env.repo }.isEmpty)
             #expect(try await e.store.loadIdentity().allRecords.filter { $0.repo == env.repo }.isEmpty)
         }
+    }
+}
+
+/// The fastest of `n` runs: a complexity check compares best cases, which runner load barely moves.
+func bestOf(_ n: Int, _ body: () async throws -> Duration) async rethrows -> Duration {
+    var best = Duration.seconds(1_000_000)
+    for _ in 0..<n { best = min(best, try await body()) }
+    return best
+}
+
+/// Holds a hash of a source of exactly `size` bytes at its first block until `finish` (at most 20 s).
+final class HashHold: Sendable {
+    let size: Int64
+    private let state = Mutex((holding: false, released: false))
+    init(size: Int64) {
+        self.size = size
+        ContentHasher.testHold.withLock { $0[size] = { [weak self] in self?.hold() } }
+    }
+    private func hold() {
+        guard !state.withLock({ $0.released }) else { return }
+        state.withLock { $0.holding = true }
+        let end = Date().addingTimeInterval(20)
+        while !state.withLock({ $0.released }), Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        state.withLock { $0.holding = false }
+    }
+    var isHolding: Bool { state.withLock { $0.holding } }
+    func finish() {
+        state.withLock { $0.released = true }
+        _ = ContentHasher.testHold.withLock { $0.removeValue(forKey: size) }
     }
 }

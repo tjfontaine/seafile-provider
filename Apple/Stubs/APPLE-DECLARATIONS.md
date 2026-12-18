@@ -2161,3 +2161,198 @@ let kLSQuarantineTypeKey: CFString
 ```swift
 let kLSQuarantineTypeOtherDownload: CFString
 ```
+
+## SMAppService
+
+`servicemanagement/smappservice` · Mac Catalyst 16.0+, macOS 13.0+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSObjectProtocol
+
+```swift
+class SMAppService
+```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/register()`
+
+  ```swift
+  func register() throws
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/unregister()`
+
+  ```swift
+  func unregister() throws
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/unregister(completionhandler:)`
+
+  ```swift
+  func unregister(completionHandler handler: @escaping @Sendable ((any Error)?) -> Void)
+  func unregister() async throws
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/mainapp`
+
+  ```swift
+  class var mainApp: SMAppService { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/agent(plistname:)`
+
+  ```swift
+  class func agent(plistName: String) -> Self
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/daemon(plistname:)`
+
+  ```swift
+  class func daemon(plistName: String) -> Self
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/loginitem(identifier:)`
+
+  ```swift
+  class func loginItem(identifier: String) -> Self
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/opensystemsettingsloginitems()`
+
+  ```swift
+  class func openSystemSettingsLoginItems()
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/status-swift.property`
+
+  ```swift
+  var status: SMAppService.Status { get }
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.6+ · `servicemanagement/smappservice/status-swift.enum`
+
+  ```swift
+  enum Status
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `servicemanagement/smappservice/statusforlegacyplist(at:)`
+
+  ```swift
+  class func statusForLegacyPlist(at url: URL) -> SMAppService.Status
+  ```
+
+## SMAppService.Status
+
+`servicemanagement/smappservice/status-swift.enum` · Mac Catalyst 13.0+, macOS 10.6+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+enum Status
+```
+
+- Mac Catalyst 13.0+, macOS 10.6+ · `servicemanagement/smappservice/status-swift.enum/notregistered`
+
+  ```swift
+  case notRegistered
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.6+ · `servicemanagement/smappservice/status-swift.enum/enabled`
+
+  ```swift
+  case enabled
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.6+ · `servicemanagement/smappservice/status-swift.enum/requiresapproval`
+
+  ```swift
+  case requiresApproval
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.6+ · `servicemanagement/smappservice/status-swift.enum/notfound`
+
+  ```swift
+  case notFound
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.6+ · `servicemanagement/smappservice/status-swift.enum/init(rawvalue:)`
+
+  ```swift
+  init?(rawValue: Int)
+  ```
+
+## notificationCenter
+
+`appkit/nsworkspace/notificationcenter` · macOS ?+
+
+```swift
+var notificationCenter: NotificationCenter { get }
+```
+
+## willSleepNotification
+
+`appkit/nsworkspace/willsleepnotification` · macOS ?+
+
+```swift
+class let willSleepNotification: NSNotification.Name
+```
+
+## didWakeNotification
+
+`appkit/nsworkspace/didwakenotification` · macOS ?+
+
+```swift
+class let didWakeNotification: NSNotification.Name
+```
+
+## didBecomeActiveNotification
+
+`appkit/nsapplication/didbecomeactivenotification` · macOS ?+
+
+```swift
+class let didBecomeActiveNotification: NSNotification.Name
+```
+
+## NSFileProviderFileSystemFlags
+
+`fileprovider/nsfileproviderfilesystemflags` · Mac Catalyst 16.0+, macOS 11.0+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct NSFileProviderFileSystemFlags
+```
+
+- Mac Catalyst 16.0+, macOS 11.0+ · `fileprovider/nsfileproviderfilesystemflags/userreadable`
+
+  ```swift
+  static var userReadable: NSFileProviderFileSystemFlags { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 11.0+ · `fileprovider/nsfileproviderfilesystemflags/userwritable`
+
+  ```swift
+  static var userWritable: NSFileProviderFileSystemFlags { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 11.0+ · `fileprovider/nsfileproviderfilesystemflags/userexecutable`
+
+  ```swift
+  static var userExecutable: NSFileProviderFileSystemFlags { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 11.0+ · `fileprovider/nsfileproviderfilesystemflags/hidden`
+
+  ```swift
+  static var hidden: NSFileProviderFileSystemFlags { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 11.0+ · `fileprovider/nsfileproviderfilesystemflags/pathextensionhidden`
+
+  ```swift
+  static var pathExtensionHidden: NSFileProviderFileSystemFlags { get }
+  ```
+
+- macOS 11.0+ · `fileprovider/nsfileproviderfilesystemflags/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: UInt)
+  ```

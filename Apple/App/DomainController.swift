@@ -11,6 +11,16 @@ enum DomainController {
     /// Spotlight search the server through the extension's NSFileProviderSearching conformance.
     static func configure(_ d: NSFileProviderDomain) {
         d.supportsStringSearchRequest = true
+        // no trash syncing: deletes go to the library's own trash on the server (finding 75)
+        d.supportsSyncingTrash = ProviderContainers.syncsTrash
+    }
+
+    /// Whether the account's domain is registered, and whether the person turned it on in System Settings
+    /// (a new domain starts off; every call then fails with domainDisabled, finding 73). nil: unknown.
+    static func state(_ account: AccountConfig) async -> (registered: Bool?, enabled: Bool?) {
+        guard let all = try? await NSFileProviderManager.domains() else { return (nil, nil) }
+        guard let d = all.first(where: { $0.identifier.rawValue == account.id }) else { return (false, nil) }
+        return (true, d.userEnabled)
     }
 
     /// Signing out: edits not yet uploaded are kept by the system (it returns where it put them).

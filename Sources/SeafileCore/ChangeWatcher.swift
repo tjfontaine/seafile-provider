@@ -117,12 +117,14 @@ public actor ChangeWatcher {
     public private(set) var mode: Mode = .polling
     private var continuation: AsyncStream<Event>.Continuation?
     private var tasks: [Task<Void, Never>] = []
+    /// False: push only. The app's ServerWatch polls the library list itself (review finding 72).
+    let polls: Bool
 
     public init(client: SeafileClient, websockets: (any WebSocketFactory)? = URLSessionWebSocketFactory(),
                 pollInterval: Duration = .seconds(30), pushRetry: Duration = .seconds(300),
-                pingInterval: Duration = .seconds(30), pingTimeout: Duration = .seconds(10)) {
+                pingInterval: Duration = .seconds(30), pingTimeout: Duration = .seconds(10), polls: Bool = true) {
         self.client = client; self.websockets = websockets; self.pollInterval = pollInterval; self.pushRetry = pushRetry
-        self.pingInterval = pingInterval; self.pingTimeout = pingTimeout
+        self.pingInterval = pingInterval; self.pingTimeout = pingTimeout; self.polls = polls
     }
 
     /// The libraries to watch. A change while push is connected reconnects at once with the new list, so
@@ -137,7 +139,7 @@ public actor ChangeWatcher {
     public func start() -> AsyncStream<Event> {
         let (stream, cont) = AsyncStream<Event>.makeStream(bufferingPolicy: .bufferingNewest(256))
         continuation = cont
-        tasks.append(Task { await self.pollLoop() })
+        if polls { tasks.append(Task { await self.pollLoop() }) }
         if websockets != nil { tasks.append(Task { await self.pushLoop() }) }
         return stream
     }

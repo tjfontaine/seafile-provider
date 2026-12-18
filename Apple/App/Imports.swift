@@ -8,6 +8,7 @@
 @_exported import SwiftUI
 @_exported import FileProvider
 @_exported import AuthenticationServices
+@_exported import ServiceManagement
 @_exported import UniformTypeIdentifiers
 @_exported import os
 #endif

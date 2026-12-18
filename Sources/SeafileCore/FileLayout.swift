@@ -58,6 +58,28 @@ public struct FileLayout: Sendable, Equatable {
         return start..<end
     }
 
+    /// What a partial fetch writes and reports (review finding 78). Whole blocks are fetched (the server
+    /// ignores Range), so the answer is the span actually written, trimmed to `alignment` inside it: it
+    /// covers the aligned request, starts on a multiple of `alignment`, ends on one or at end of file, and is
+    /// `0..<size` when the blocks cover the whole file. A request that is empty or past the end still gets
+    /// at least one aligned chunk (the system never wants an empty range for a non-empty file).
+    public func partialPlan(requested: Range<Int64>, alignment: Int) -> (blocks: Range<Int>, served: Range<Int64>) {
+        guard size > 0 else { return (0..<0, 0..<0) }
+        let a = Int64(max(alignment, 1))
+        var lo = max(0, requested.lowerBound), hi = min(size, requested.upperBound)
+        if lo >= hi { // empty or out of range: the aligned chunk at (or before the end of) the asked offset
+            lo = min(lo, size - 1) / a * a
+            hi = min(size, lo + a)
+        }
+        let target = alignedRange(covering: lo..<hi, alignment: Int(a))
+        let idx = blocks(covering: target)
+        let ws = start(ofBlock: idx.lowerBound), we = ends[idx.upperBound - 1]
+        let (up, over) = ws.addingReportingOverflow(a - 1)
+        let start = over ? ws : up / a * a
+        let end = we == size ? size : we / a * a
+        return (idx, start..<end)
+    }
+
     private func firstIndex(_ pred: (Int64) -> Bool) -> Int {
         var lo = 0, hi = ends.count
         while lo < hi { let m = (lo + hi) / 2; if pred(ends[m]) { hi = m } else { lo = m + 1 } }

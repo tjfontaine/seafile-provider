@@ -4,6 +4,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("General") {
+                Toggle("Open Seafile at login (notices server changes)", isOn: Binding(
+                    get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
+            }
             ForEach(model.accounts) { account in
                 AccountSettings(model: model, account: account)
             }

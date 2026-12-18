@@ -5,7 +5,14 @@ final class AppModel {
     var accounts: [AccountConfig] = []
     var status: [String: StatusSnapshot] = [:]
     var lastError: String?
+    /// What each account still needs from the person (findings 73, 76): turn it on in System Settings,
+    /// approve the login item, sign in again.
+    var notices: [String: [SetupNotice]] = [:]
+    var startAtLogin: Bool = LoginItem.wanted
     let imports = ImportController()
+    @ObservationIgnored let watcher = AppWatcher()
+    @ObservationIgnored private var enabledSince: [String: Date] = [:]
+    @ObservationIgnored private var activeObserver: NSObjectProtocol?
     let credentials: any CredentialStore = KeychainCredentialStore()
     @ObservationIgnored private var refresher: Task<Void, Never>?
     @ObservationIgnored private var clients: [String: SeafileClient] = [:]
@@ -32,7 +39,61 @@ final class AppModel {
             guard let self else { return }
             await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
             self.imports.resumeUnfinished { self.client(for: $0) }
+            do { try LoginItem.apply() } catch { self.lastError = "\(error)" } // on by default (finding 72)
+            await self.checkSetup()
         }
+        // the person may have just turned the domain on in System Settings: look again (finding 73)
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.checkSetup() }
+                self.watcher.pollNow()
+            }
+        }
+        Task { [weak self] in // and every 10 s while something is still missing
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard let self else { return }
+                if self.notices.values.contains(where: { !$0.isEmpty }) || self.enabledSince.count < self.accounts.count { await self.checkSetup() }
+            }
+        }
+    }
+
+    /// Reads each domain's state, the login item and the extension's status, and updates `notices`.
+    func checkSetup() async {
+        var out: [String: [SetupNotice]] = [:]
+        for a in accounts {
+            let (registered, enabled) = await DomainController.state(a)
+            if enabled == true, enabledSince[a.id] == nil { enabledSince[a.id] = Date() }
+            if enabled == false { enabledSince[a.id] = nil }
+            let signedIn = (try? credentials.read(a.credentialKey)) != nil && status[a.id]?.state != .signedOut
+            let facts = Setup.Facts(signedIn: signedIn, domainRegistered: registered, userEnabled: enabled,
+                                    extensionReported: status[a.id] != nil,
+                                    enabledFor: enabledSince[a.id].map { Date().timeIntervalSince($0) })
+            out[a.id] = Setup.notices(facts, startAtLogin: startAtLogin, loginItem: LoginItem.state)
+        }
+        if out != notices { notices = out }
+        watcher.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
+    }
+
+    func perform(_ action: SetupAction, account: AccountConfig) {
+        switch action {
+        case .openFileProviderSettings: if let u = URL(string: Setup.fileProviderSettingsURL) { NSWorkspace.shared.open(u) }
+        case .openLoginItemsSettings: SMAppService.openSystemSettingsLoginItems()
+        case .signIn: NotificationCenter.default.post(name: .showOnboarding, object: nil)
+        case .addDomainAgain:
+            Task {
+                do { try await DomainController.add(account) } catch { lastError = OnboardingFailure(.addDomain, error).description }
+                await checkSetup()
+            }
+        }
+    }
+
+    func setStartAtLogin(_ on: Bool) {
+        startAtLogin = on
+        LoginItem.wanted = on
+        do { try LoginItem.apply() } catch { lastError = "\(error)" }
+        Task { await checkSetup() }
     }
 
     func reload() {
@@ -82,18 +143,22 @@ final class AppModel {
     func finishSignIn(_ account: AccountConfig, password: String?) async throws {
         let flow = SignInFlow(transport: URLSessionTransport(), credentials: credentials)
         let client: SeafileClient
-        if let password {
-            client = try await flow.signIn(account, password: password)
-        } else {
-            let sso = self.sso
-            defer { sso.close() } // also when sign-in fails or is cancelled (review finding 25)
-            client = try await flow.signInWithSSO(account) { url in await sso.open(url) }
-        }
+        do {
+            if let password {
+                client = try await flow.signIn(account, password: password)
+            } else {
+                let sso = self.sso
+                defer { sso.close() } // also when sign-in fails or is cancelled (review finding 25)
+                client = try await flow.signInWithSSO(account) { url in await sso.open(url) }
+            }
+        } catch { throw OnboardingFailure(.signIn, error) }
         clients[account.id] = client
-        try AppGroup.prepareSeal() // the seal exists before the account is written and its domain registered (finding 67)
-        try AppGroup.accounts.upsert(account)
+        // each step says what failed (finding 76): before, every failure read "Sign-in failed"
+        do { try AppGroup.prepareSeal() } catch { throw OnboardingFailure(.keychain, error) } // before the account and its domain (finding 67)
+        do { try AppGroup.accounts.upsert(account) } catch { throw OnboardingFailure(.saveAccount, error) }
         reload()
-        try await DomainController.add(account)
+        do { try await DomainController.add(account) } catch { throw OnboardingFailure(.addDomain, error) }
+        await checkSetup() // shows "Turn on Seafile in System Settings" while the new domain is off (finding 73)
     }
 
     func signOut(_ account: AccountConfig) async {

@@ -22,9 +22,12 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
                 let url = dir.appendingPathComponent(UUID().uuidString)
                 let (item, got) = try await rt.track { try await engine.fetchPartial(id, range: want, alignment: alignment, version: version, strictVersion: strict, to: url) }
                 let range = NSRange(location: Int(got.lowerBound), length: Int(got.upperBound - got.lowerBound))
-                Quarantine.mark(url)
+                // numbers only (no names): what was asked, what was served, and whether it is the whole file (78)
+                rt.log.info("partial fetch: asked \(want.lowerBound, privacy: .public)..<\(want.upperBound, privacy: .public) align \(alignment, privacy: .public), served \(got.lowerBound, privacy: .public)..<\(got.upperBound, privacy: .public) of \(item.size, privacy: .public)\(got == 0..<item.size ? " (whole file)" : "", privacy: .public)")
+                Quarantine.mark(url, item: item)
                 done.value(url, FileProviderItem(item), range, [], nil)
             } catch {
+                rt.log.error("partial fetch failed: \(Redact.code(error), privacy: .public) \(Redact.error(error), privacy: .private)")
                 done.value(nil, nil, NSRange(location: 0, length: 0), [], ProviderErrorMapping.nsError(error))
             }
         }

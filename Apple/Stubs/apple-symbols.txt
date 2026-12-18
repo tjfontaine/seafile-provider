@@ -44,3 +44,10 @@ foundation/urlresourcevalues/quarantineproperties
 coreservices/klsquarantineagentnamekey
 coreservices/klsquarantinetypekey
 coreservices/klsquarantinetypeotherdownload
+servicemanagement/smappservice
+servicemanagement/smappservice/status-swift.enum
+appkit/nsworkspace/notificationcenter
+appkit/nsworkspace/willsleepnotification
+appkit/nsworkspace/didwakenotification
+appkit/nsapplication/didbecomeactivenotification
+fileprovider/nsfileproviderfilesystemflags

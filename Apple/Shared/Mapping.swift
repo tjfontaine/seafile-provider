@@ -93,7 +93,13 @@ extension ItemFields {
 
 public enum ProviderErrorMapping {
     public static func nsError(_ error: any Error) -> NSError {
-        nsError(ProviderErrors.classify(error), underlying: error)
+        let kind = ProviderErrors.classify(error)
+        // every error we hand the system is logged once with its kind, domain, code and our case name in
+        // the clear; the message (URLs, names, tokens) stays private (review finding 74)
+        if kind != .userCancelled {
+            AppGroup.log.error("to system: \(kind.name, privacy: .public) \(Redact.code(error), privacy: .public): \(Redact.error(error), privacy: .private)")
+        }
+        return nsError(kind, underlying: error)
     }
 
     public static func nsError(_ kind: ProviderErrorKind, underlying: (any Error)? = nil) -> NSError {
@@ -157,6 +163,17 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
     /// `favoriteRank` has no item property on macOS (Mac Catalyst only): that field stays "handled".
     public var lastUsedDate: Date? { item.lastUsedDate }
     public var tagData: Data? { item.tagData }
+    /// The quarantine for files (finding 79): the system sets these on the file it materializes. The
+    /// value is the same in every enumeration (from the item's id and mtime).
+    public var extendedAttributes: [String: Data] { item.extendedAttributes }
+    /// Owner read/write for files, plus execute (traverse) for folders (finding 80).
+    public var fileSystemFlags: NSFileProviderFileSystemFlags {
+        var f: NSFileProviderFileSystemFlags = []
+        if item.fileSystemFlags.contains(.userReadable) { f.insert(.userReadable) }
+        if item.fileSystemFlags.contains(.userWritable) { f.insert(.userWritable) }
+        if item.fileSystemFlags.contains(.userExecutable) { f.insert(.userExecutable) }
+        return f
+    }
     public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
     /// macOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }

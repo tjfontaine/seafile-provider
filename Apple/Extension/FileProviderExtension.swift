@@ -14,7 +14,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let rt = runtime
         Task {
             do { _ = try await rt.engine() }
-            catch { if ProviderErrors.classify(error) == .notAuthenticated { await rt.writeSignedOut() } }
+            catch {
+                await rt.noteError(error) // logged with its case name and code in the clear (finding 74)
+                if ProviderErrors.classify(error) == .notAuthenticated { await rt.writeSignedOut() }
+            }
         }
     }
 
@@ -66,7 +69,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let fetched = try await rt.track {
                     try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
                 }
-                Quarantine.mark(url)
+                Quarantine.mark(url, item: fetched)
                 done.value(url, FileProviderItem(fetched), nil)
             } catch {
                 done.value(nil, nil, ProviderErrorMapping.nsError(error))
@@ -215,8 +218,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         switch containerItemIdentifier {
         case .workingSet: return WorkingSetEnumerator(runtime: runtime)
-        case .trashContainer: throw ProviderErrorMapping.nsError(.noSuchItem)
-        default: return ContainerEnumerator(container: ItemID(containerItemIdentifier), runtime: runtime)
+        default:
+            switch ProviderContainers.answer(for: ItemID(containerItemIdentifier)) {
+            // an empty trash, not noSuchItem: the system retried that forever (findings 74, 75)
+            case .emptyTrash: return EmptyTrashEnumerator()
+            case .items(let id): return ContainerEnumerator(container: id, runtime: runtime)
+            }
         }
     }
 

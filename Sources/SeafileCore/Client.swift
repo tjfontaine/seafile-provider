@@ -43,7 +43,25 @@ public struct Library: Sendable, Equatable {
     public var encrypted: Bool
     public var headCommitID: ObjectID?
     public var version: Int
+    /// Last change, seconds since 1970 (`mtime` in /api2/repos/; ISO 8601 `last_modified`/`modified` in the
+    /// v2.1 answers). Nil when the server gave none: the engine then uses the time it first saw the library,
+    /// never the epoch (review finding 77).
+    public var mtime: Int64? = nil
     public var isReadOnly: Bool { permission != "rw" }
+
+    /// The library's time from one entry of a library list, whichever form the endpoint uses.
+    public static func decodeMtime(_ o: [String: Any]) -> Int64? {
+        if let n = o["mtime"] as? NSNumber, n.int64Value > 0 { return n.int64Value }
+        if let s = o["mtime"] as? String, let n = Int64(s), n > 0 { return n }
+        for k in ["last_modified", "modified"] {
+            guard let s = o[k] as? String else { continue }
+            let f = ISO8601DateFormatter()
+            if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970) }
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970) }
+        }
+        return nil
+    }
 }
 
 /// Where a client finds its secrets: the account token (re-read after a 401, so a new sign-in in the app
@@ -63,6 +81,9 @@ public struct ClientCredentials: Sendable {
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: String] else { return [:] }
         return o
     }
+    /// Libraries this account holds a sync token for (the ones the extension has opened): the app watches
+    /// only those for push, and never asks for new tokens itself (review finding 72).
+    public func syncedRepos() -> Set<RepoID> { Set(syncTokens().keys.compactMap(RepoID.init)) }
     func setSyncToken(_ repo: RepoID, _ token: String?) {
         var all = syncTokens()
         all[repo.value] = token
@@ -252,7 +273,7 @@ public actor SeafileClient {
             return Library(id: id, name: o["name"] as? String ?? "", type: o["type"] as? String ?? "repo",
                            permission: o["permission"] as? String ?? "r", encrypted: enc,
                            headCommitID: (o["head_commit_id"] as? String).flatMap(ObjectID.init),
-                           version: (o["version"] as? NSNumber)?.intValue ?? 1)
+                           version: (o["version"] as? NSNumber)?.intValue ?? 1, mtime: Library.decodeMtime(o))
         }
     }
 

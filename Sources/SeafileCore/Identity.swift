@@ -33,9 +33,18 @@ public struct ItemRecord: Hashable, Sendable, Codable {
 
     /// Changes when the content changes: the fs object id (content-addressed, so equal bytes = equal version).
     public var contentVersion: Data { Data(entry.id.utf8) }
-    /// Changes when name, parent, mode or mtime change.
+    /// Changes when name, parent, kind or mtime change. The kind, not the raw mode: the web listing (first
+    /// look at a folder) and the fs objects (full sync) spell folder modes differently (0o40644 / 0o40000),
+    /// and a version that moved with no visible change made the system re-apply the item, which on a
+    /// partly downloaded file fails (review finding 78). The mode is not shown on the Mac.
     public var metadataVersion: Data {
-        Data(SHA1.digest(Data("\(name)\u{0}\(parent.raw)\u{0}\(entry.mode)\u{0}\(entry.mtime)".utf8)))
+        Data(SHA1.digest(Data("\(name)\u{0}\(parent.raw)\u{0}\(entry.isDirectory ? "d" : "f")\u{0}\(entry.mtime)".utf8)))
+    }
+
+    /// Whether the system would see no difference between the two (same place, versions, size, state).
+    public func looksSame(_ o: ItemRecord) -> Bool {
+        path == o.path && parent == o.parent && contentVersion == o.contentVersion && metadataVersion == o.metadataVersion
+            && entry.size == o.entry.size && dirty == o.dirty
     }
 }
 
@@ -292,8 +301,12 @@ public struct IdentityMap: Sendable, Codable {
                 }
             case .added(let path, let entry):
                 if let existing = id(repo: repo, path: path), var r = byID[existing], r.entry.isDirectory == entry.isDirectory {
-                    // already known (e.g. our own upload echoed back): update in place, keep the id
-                    r.path = path; r.entry = DirentSnapshot(entry); put(r); u.updated.append(r)
+                    // already known (e.g. our own upload echoed back): update in place, keep the id; nothing
+                    // is reported (or logged) when the system would see no difference (review finding 78)
+                    let before = r
+                    r.path = path; r.entry = DirentSnapshot(entry)
+                    if r.looksSame(before) { continue }
+                    put(r); u.updated.append(r)
                 } else if !held(path, entry) {
                     u.updated.append(add(repo: repo, path: path, entry: entry, parent: parentID(path)))
                 }
@@ -304,7 +317,9 @@ public struct IdentityMap: Sendable, Codable {
                 }
                 let ours = expecting[iid]?.contains(new.id.hex) == true || r.entry.id == new.id.hex
                 if r.dirty && !r.entry.isDirectory && !ours { u.conflicts.append(r) } // server changed what we are editing
+                let before = r
                 r.entry = DirentSnapshot(new)
+                if r.looksSame(before) { continue } // review finding 78
                 put(r)
                 u.updated.append(r)
             case .deleted(let path, _):

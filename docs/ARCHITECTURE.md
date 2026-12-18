@@ -89,7 +89,14 @@ Tests: unit tests per rule, a 60-seed property test (applying the diff to the ol
 
 1. **Change detection.** `ChangeWatcher` listens to Seafile's notification server over a websocket when the
    server has it, and otherwise polls `head-commits-multi` (one request for all libraries). Push falls back
-   to polling on any failure and retries later.
+   to polling on any failure and retries later. That watcher lives in the extension, which the system
+   stops a few seconds after its last request, so the menu-bar app (a login item, on by default) watches
+   too: `ServerWatch` reads the library list every 30 s (one GET; it carries every head) and listens to
+   push for the libraries the extension has opened, keeps the heads it last saw in a file of its own, and
+   on a change signals the working set. The system then starts the extension, whose change enumeration
+   first catches up (`SyncEngine.catchUp`: the list, then every opened library whose head moved). Energy:
+   one small request per account per 30 s; after a failure the wait doubles up to 5 minutes; nothing runs
+   while the Mac sleeps, and waking polls at once. The app never opens the extension's database.
 2. **Apply.** For a changed library, `SyncEngine.sync` walks commits from the stored anchor to the head,
    diffs trees, updates the identity map and appends to a change log (SQLite).
 3. **Report.** The extension signals the working set; the system asks for changes since its anchor (a change
