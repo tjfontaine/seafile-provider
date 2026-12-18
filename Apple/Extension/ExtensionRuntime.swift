@@ -10,6 +10,8 @@ actor ExtensionRuntime {
 
     private var engineTask: Task<SyncEngine, any Error>?
     private var watcher: ChangeWatcher?
+    /// Bursts of writes and synced libraries become one working-set signal (review finding 45).
+    nonisolated let workingSetSignal: SignalDebouncer
     private var background: [Task<Void, Never>] = []
     private var lastSync: Date?
     private var online = true
@@ -22,6 +24,10 @@ actor ExtensionRuntime {
         self.displayName = displayName
         accountID = domainID.rawValue
         staging = StagingArea(directory: AppGroup.stateDirectory(domainID.rawValue).appendingPathComponent("staging", isDirectory: true))
+        workingSetSignal = SignalDebouncer { [domainID, displayName] in
+            let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+            try? await m?.signalEnumerator(for: .workingSet)
+        }
     }
 
     /// Tells the system the working set changed. Nonisolated: the manager is not Sendable and stays local.
@@ -77,21 +83,27 @@ actor ExtensionRuntime {
                 guard let self else { return }
                 switch event {
                 case .changed(let repo):
-                    do { _ = try await engine.sync(repo); await self.noteSynced() } catch { await self.noteError(error) }
-                    await self.signalWorkingSet()
+                    // only libraries the system opened are kept in sync (review findings 38, 45)
+                    do { if try await engine.syncIfOpened(repo) > 0 { self.signalWorkingSetSoon() }; await self.noteSynced() }
+                    catch { await self.noteError(error) }
                 case .modeChanged(let m):
                     await self.setPush(m == .push)
                 }
             }
         })
-        // the app's commands, library list changes, and the status file
+        // the app's commands and the status file every 15 s; the library list every 5 minutes (one
+        // request; review finding 45)
         background.append(Task { [weak self] in
+            var lastRefresh = ContinuousClock.now
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.drainInbox(engine)
-                if (try? await engine.refreshLibraries()) == true {
-                    await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
-                    await self.signalWorkingSet()
+                if ContinuousClock.now - lastRefresh >= Self.libraryRefresh {
+                    lastRefresh = .now
+                    if (try? await engine.refreshLibraries()) == true {
+                        await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
+                        self.signalWorkingSetSoon()
+                    }
                 }
                 await self.writeStatus(engine)
                 try? await Task.sleep(for: .seconds(15))
@@ -105,6 +117,11 @@ actor ExtensionRuntime {
         if await engine.apply(commands) { await signalWorkingSet() }
         await writeStatus(engine)
     }
+
+    static let libraryRefresh: Duration = .seconds(300)
+
+    /// Coalesced: many calls within half a second signal the system once.
+    nonisolated func signalWorkingSetSoon() { workingSetSignal.poke() }
 
     func signalWorkingSet() async {
         do { try await signalManager() } catch { log.error("signal failed: \(Redact.error(error), privacy: .private)") }

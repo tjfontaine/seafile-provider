@@ -31,6 +31,7 @@ public actor StateStore {
             created REAL NOT NULL, updated REAL NOT NULL, last_error TEXT, result_fs_id TEXT, result_name TEXT);
         CREATE INDEX IF NOT EXISTS journal_state ON journal(state);
         CREATE TABLE IF NOT EXISTS pins(item_id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS local_meta(item_id TEXT PRIMARY KEY, tag_data BLOB, last_used REAL, favorite_rank INTEGER);
         CREATE TABLE IF NOT EXISTS conflicts(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL,
             repo TEXT NOT NULL, path TEXT NOT NULL, copy_path TEXT, reason TEXT NOT NULL, created REAL NOT NULL,
             resolved INTEGER NOT NULL DEFAULT 0);
@@ -62,7 +63,11 @@ public actor StateStore {
 
     // MARK: libraries
 
+    /// Rewrites the library list, only when it differs from what is stored (it is refreshed often, review
+    /// finding 58).
     public func saveLibraries(_ libs: [Library]) throws {
+        let byName: (Library, Library) -> Bool = { $0.id.value < $1.id.value }
+        if try libraries().sorted(by: byName) == libs.sorted(by: byName) { return }
         try db.transaction {
             try db.exec("DELETE FROM libraries")
             for l in libs {
@@ -238,6 +243,46 @@ public actor StateStore {
     }
     public func pruneJournal(olderThan: Date) throws {
         try db.query("DELETE FROM journal WHERE state IN ('done','cancelled') AND updated < ?", [.double(olderThan.timeIntervalSinceReferenceDate)])
+    }
+
+    /// Item ids after `cursor` in id order, at most `limit` (keyset paging for the working set, finding 38).
+    public func itemIDs(after cursor: String, limit: Int) throws -> [ItemID] {
+        try db.query("SELECT id FROM items WHERE id > ? ORDER BY id LIMIT ?", [.text(cursor), .int(Int64(limit))]).map { ItemID(raw: $0[0].text!) }
+    }
+
+    public func commitCount() -> Int { db.commits }
+    public func countCommits() { db.countCommits() }
+
+    // MARK: local metadata (tags, last used, favourite rank: kept on this Mac, review finding 46)
+
+    public struct LocalMetadata: Sendable, Equatable {
+        public var tagData: Data?
+        public var lastUsedDate: Date?
+        public var favoriteRank: Int64?
+        public init(tagData: Data? = nil, lastUsedDate: Date? = nil, favoriteRank: Int64? = nil) {
+            self.tagData = tagData; self.lastUsedDate = lastUsedDate; self.favoriteRank = favoriteRank
+        }
+        public var isEmpty: Bool { tagData == nil && lastUsedDate == nil && favoriteRank == nil }
+    }
+
+    public func localMetadata() throws -> [ItemID: LocalMetadata] {
+        var out: [ItemID: LocalMetadata] = [:]
+        for r in try db.query("SELECT item_id, tag_data, last_used, favorite_rank FROM local_meta") {
+            out[ItemID(raw: r[0].text!)] = LocalMetadata(tagData: r[1].blob, lastUsedDate: r[2] == .null ? nil : Date(timeIntervalSinceReferenceDate: r[2].doubleValue),
+                                                         favoriteRank: r[3].int)
+        }
+        return out
+    }
+
+    public func setLocalMetadata(_ id: ItemID, _ m: LocalMetadata) throws {
+        try db.transaction {
+            if m.isEmpty { try db.query("DELETE FROM local_meta WHERE item_id=?", [.text(id.raw)]) }
+            else {
+                try db.query("INSERT OR REPLACE INTO local_meta VALUES(?,?,?,?)", [.text(id.raw), m.tagData.map { .blob($0) } ?? .null,
+                    m.lastUsedDate.map { .double($0.timeIntervalSinceReferenceDate) } ?? .null, m.favoriteRank.map { .int($0) } ?? .null])
+            }
+            try logChange(id)
+        }
     }
 
     // MARK: pins ("Keep on this Mac")

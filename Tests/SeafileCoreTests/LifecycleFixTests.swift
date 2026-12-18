@@ -42,14 +42,15 @@ import Testing
 
     /// Finding 27: starting the engine does not wait for journal recovery (which may re-upload gigabytes).
     @Test func f27_startRecoveryReturnsAtOnce() async throws {
-        let t = SlowTransport(delay: .seconds(3))
+        // recovery's request takes 20 s; the bound is loose because CI runners are slow under a parallel run
+        let t = SlowTransport(delay: .seconds(20))
         let store = try StateStore(path: nil)
         try await store.journalInsert(JournalEntry(kind: .createDirectory, itemID: .mint(), repo: repo, path: "/Slow"))
         let e = try await Self.engine(t, store: store)
         let start = ContinuousClock.now
         await e.startRecovery()
         #expect(await e.item(.library(repo)) != nil)
-        #expect(ContinuousClock.now - start < .seconds(1))
+        #expect(ContinuousClock.now - start < .seconds(10))
         await e.shutdown()
     }
 

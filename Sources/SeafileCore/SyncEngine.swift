@@ -25,15 +25,24 @@ public struct ProviderItem: Sendable, Equatable {
     public var repo: RepoID?
     public var path: String             // library-relative ("/" for a library)
     public var fileID: ObjectID?        // server content id (files)
+    /// Finder's tags, last-used date and favourite rank: kept on this Mac (Seafile has nowhere to put
+    /// them), so what the system sets is what it reads back (review finding 46).
+    public var tagData: Data?
+    public var lastUsedDate: Date?
+    public var favoriteRank: Int64?
     public var isDirectory: Bool { kind != .file }
+    public var localMetadata: StateStore.LocalMetadata {
+        .init(tagData: tagData, lastUsedDate: lastUsedDate, favoriteRank: favoriteRank)
+    }
 
     public init(id: ItemID, parent: ItemID, filename: String, kind: Kind, size: Int64, mtime: Date,
                 contentVersion: Data, metadataVersion: Data, readOnly: Bool, pinned: Bool, hasLocalChanges: Bool,
-                repo: RepoID?, path: String, fileID: ObjectID?) {
+                repo: RepoID?, path: String, fileID: ObjectID?, local: StateStore.LocalMetadata = .init()) {
         self.id = id; self.parent = parent; self.filename = filename; self.kind = kind; self.size = size
         self.mtime = mtime; self.contentVersion = contentVersion; self.metadataVersion = metadataVersion
         self.readOnly = readOnly; self.pinned = pinned; self.hasLocalChanges = hasLocalChanges
         self.repo = repo; self.path = path; self.fileID = fileID
+        tagData = local.tagData; lastUsedDate = local.lastUsedDate; favoriteRank = local.favoriteRank
     }
 }
 
@@ -43,6 +52,8 @@ public enum EngineError: Error, Equatable, Sendable {
     case versionMismatch            // the system's base version is not what we have
     case versionNoLongerAvailable   // a strict fetch asked for a version the server no longer has
     case encryptedLibrary
+    case excludedFromSync           // junk files and symbolic links stay on this Mac (finding 42)
+    case nameTaken                  // a move found the target name taken (finding 43)
 }
 
 /// The core of the client: one per File Provider domain (account). Owns the identity map, the state
@@ -67,6 +78,10 @@ public actor SyncEngine {
     /// Saves to the store, one after another in the order their changes were taken (review finding 37).
     private var persistTail: Task<Void, Never>?
     private var shutDown = false
+    /// Tags, last-used dates and favourite ranks the system set (review finding 46).
+    private var localMeta: [ItemID: StateStore.LocalMetadata] = [:]
+    /// Files the server could not make a thumbnail for (by content id): not asked again (finding 44).
+    private var noThumbnail: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
     public var changeLogKeep: Int64 = 100_000
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
@@ -77,6 +92,7 @@ public actor SyncEngine {
         executor = OperationExecutor(client: client, namer: ConflictNamer(deviceName: deviceName))
         map = try await store.loadIdentity()
         pins = try await store.pinned()
+        localMeta = try await store.localMetadata()
         for l in try await store.libraries() { libraries[l.id] = l }
     }
 
@@ -115,7 +131,8 @@ public actor SyncEngine {
         let id = ItemID.library(l.id)
         return ProviderItem(id: id, parent: .root, filename: NameRules.libraryFilename(l.name, id: l.id.value), kind: .library, size: 0, mtime: Date(timeIntervalSince1970: 0),
                             contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(l.name)\u{0}\(l.permission)".utf8))),
-                            readOnly: l.isReadOnly, pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil)
+                            readOnly: l.isReadOnly, pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
+                            local: localMeta[id] ?? .init())
     }
 
     func providerItem(_ r: ItemRecord) -> ProviderItem {
@@ -123,7 +140,8 @@ public actor SyncEngine {
         return ProviderItem(id: r.id, parent: r.parent, filename: r.name, kind: r.entry.isDirectory ? .folder : .file, size: r.entry.size,
                             mtime: Date(timeIntervalSince1970: TimeInterval(r.entry.mtime)), contentVersion: r.contentVersion,
                             metadataVersion: r.metadataVersion, readOnly: ro, pinned: isPinned(r), hasLocalChanges: r.dirty,
-                            repo: r.repo, path: r.path, fileID: r.entry.isDirectory ? nil : ObjectID(r.entry.id))
+                            repo: r.repo, path: r.path, fileID: r.entry.isDirectory ? nil : ObjectID(r.entry.id),
+                            local: localMeta[r.id] ?? .init())
     }
 
     /// Pinned if the item or any ancestor is pinned (Apple's `.inherited` does the same on its side).
@@ -149,10 +167,50 @@ public actor SyncEngine {
         if let repo = id.libraryRepo {
             guard let l = libraries[repo] else { throw EngineError.noSuchItem(id) }
             if l.encrypted { throw EngineError.encryptedLibrary }
-            if try await store.anchor(repo) == nil { _ = try await sync(repo) }
+            if try await store.anchor(repo) == nil { try await listFirst(repo, path: "/") }
+        } else if let r = map.record(id), r.entry.isDirectory, try await store.anchor(r.repo) == nil {
+            try await listFirst(r.repo, path: r.path)
         }
         guard id.libraryRepo != nil || map.record(id) != nil else { throw EngineError.noSuchItem(id) }
         return map.children(of: id).map(providerItem)
+    }
+
+    /// A library not synced yet: list the one folder being opened (one request) so Finder shows it at
+    /// once, and bring the whole library in behind it (review finding 39). The full sync keeps the ids
+    /// given here (same paths) and drops what this listing showed but the tree no longer has.
+    func listFirst(_ repo: RepoID, path: String) async throws {
+        let list = try await client.listDirectory(repo, path: path)
+        let base = path == "/" ? "" : path
+        let names = Set(list.map { nfc($0.name) })
+        var changes = list.map { TreeChange.added(path: base + "/" + $0.name, entry: $0) }
+        let parent = map.id(repo: repo, path: path) ?? .library(repo)
+        for c in map.children(of: parent) where !names.contains(nfc(c.name)) {
+            changes.append(.deleted(path: c.path, entry: Dirent(id: ObjectID(c.entry.id) ?? .empty, mode: c.entry.mode, mtime: c.entry.mtime, name: c.name)))
+        }
+        let u = map.apply(changes, repo: repo)
+        try await persist()
+        if !u.updated.isEmpty || !u.deleted.isEmpty { onChange?() }
+        if syncing[repo] == nil { Task { _ = try? await self.sync(repo) } }
+    }
+
+    /// One page of the working set in id order, after `cursor` ("" for the first page), and the cursor
+    /// for the next page (nil at the end). Keyset paging over the store's index: stable while items are
+    /// added or removed between pages, and no sync is started (review finding 38).
+    public func workingSetPage(after cursor: String, limit: Int = 500) async throws -> (items: [ProviderItem], next: String?) {
+        await persistTail?.value // what the map holds is in the store
+        var out: [ProviderItem] = []
+        var cur = cursor
+        while out.count < limit {
+            let libs = visibleLibraries.map { ItemID.library($0.id) }.filter { $0.raw > cur }
+            let ids = try await store.itemIDs(after: cur, limit: limit - out.count)
+            let merged = (libs + ids).sorted { $0.raw < $1.raw }.prefix(limit - out.count)
+            if merged.isEmpty { return (out, nil) }
+            for id in merged {
+                if let i = item(id) { out.append(i) }
+                cur = id.raw
+            }
+        }
+        return (out, cur)
     }
 
     /// Every known item (the working set's first enumeration).
@@ -226,7 +284,10 @@ public actor SyncEngine {
         try await store.saveLibraries(Array(now.values))
         var changed = false
         for l in fresh where old[l.id]?.name != l.name || old[l.id]?.permission != l.permission {
-            try await store.logChange(.library(l.id)); changed = true
+            var ids = [ItemID.library(l.id)]
+            // a permission change changes every item's capabilities: the system must see them all (finding 43)
+            if let o = old[l.id], o.permission != l.permission { ids += map.records(inLibrary: l.id).map(\.id) }
+            try await store.logChanges(ids); changed = true
         }
         for id in gone {
             // library gone (deleted or unshared): its items go, except ones with edits not yet uploaded,
@@ -264,6 +325,8 @@ public actor SyncEngine {
         let known = try await store.anchor(repo)
         let head = try await client.headCommitID(repo)
         if known == head { return 0 }
+        // first full sync after a quick listing (listFirst): what was listed but is not in the tree goes
+        let listedBefore = known == nil ? Set(map.records(inLibrary: repo).map(\.id)) : []
         let feed = ChangeFeed(client: client, repo: repo, source: source(repo))
         let steps = try await feed.changes(since: known, to: head)
         // the library may have been removed while we listened to the server: its records stay gone (37)
@@ -280,6 +343,11 @@ public actor SyncEngine {
             }
         }
         guard libraries[repo] != nil else { map.removeLibrary(repo); return 0 }
+        if known == nil, !listedBefore.isEmpty {
+            var inTree = Set<String>()
+            for s in steps { for c in s.changes { if case .added(let p, _) = c { inTree.insert(nfc(p)) } } }
+            for id in listedBefore { if let r = map.record(id), !r.dirty, !inTree.contains(nfc(r.path)) { map.removeLocal(id); n += 1 } }
+        }
         try await persist()
         try await store.setAnchor(repo, head)
         await diagnostics.log(.info, "sync", "\(lib.name): \(n) change(s) to \(head.hex.prefix(8))")
@@ -287,10 +355,18 @@ public actor SyncEngine {
         return n
     }
 
+    /// Syncs a library only if it is shown and the system has opened it (it has an anchor): libraries
+    /// nobody opened, and hidden ones, cost nothing (review findings 38, 45).
+    @discardableResult
+    public func syncIfOpened(_ repo: RepoID) async throws -> Int {
+        guard isVisible(repo), try await store.anchor(repo) != nil else { return 0 }
+        return try await sync(repo)
+    }
+
     public func syncAll() async {
         do { try await refreshLibraries() } catch { await diagnostics.log(.error, "sync", "library list: \(error)") }
         for (repo, l) in libraries where isVisible(repo) {
-            do { try await sync(repo) } catch { await diagnostics.log(.error, "sync", "\(l.name): \(error)") }
+            do { try await syncIfOpened(repo) } catch { await diagnostics.log(.error, "sync", "\(l.name): \(error)") }
         }
         // keep the change log bounded (review finding 31): enumerators further behind re-enumerate
         do { try await store.pruneChangeLog(keep: changeLogKeep) } catch { await diagnostics.log(.error, "sync", "change log: \(error)") }
@@ -399,26 +475,30 @@ public actor SyncEngine {
     /// (review finding 35).
     public func thumbnail(_ id: ItemID, size: Int) async throws -> Data {
         let r = try record(id)
+        guard !noThumbnail.contains(r.entry.id) else { throw EngineError.notAllowed("no thumbnail") }
         let client = self.client
-        return try await thumbnails.run { try await client.thumbnail(r.repo, path: r.path, size: size) }
+        do { return try await thumbnails.run { try await client.thumbnail(r.repo, path: r.path, size: size) } }
+        catch SeafileError.server(let status, _) where (400..<500).contains(status) { noThumbnail.insert(r.entry.id); throw EngineError.notAllowed("no thumbnail") }
+        catch SeafileError.notFound { noThumbnail.insert(r.entry.id); throw EngineError.notAllowed("no thumbnail") }
     }
     let thumbnails = AsyncLimiter(ThumbnailPolicy.maxInFlight)
 
     /// Name search across libraries; hits are mapped to known items (libraries are synced first if needed).
     public func search(_ query: String, limit: Int = 200) async throws -> [ProviderItem] {
         var out: [ProviderItem] = []
+        var seen = Set<ItemID>() // not out.contains per record: that was O(N x limit) (review finding 59)
         for repo in libraries.keys where isVisible(repo) {
             guard let hits = try? await client.searchNames(repo, query: query) else { continue }
             if try await store.anchor(repo) == nil { _ = try? await sync(repo) }
             for h in hits {
                 let p = h.path.hasSuffix("/") && h.path != "/" ? String(h.path.dropLast()) : h.path
-                if let id = map.id(repo: repo, path: p), let r = map.record(id) { out.append(providerItem(r)) }
+                if let id = map.id(repo: repo, path: p), let r = map.record(id), seen.insert(id).inserted { out.append(providerItem(r)) }
                 if out.count >= limit { return out }
             }
         }
         // also match names we already know locally (covers servers where search-file is unavailable)
         let q = query.lowercased()
-        for r in map.allRecords where r.name.lowercased().contains(q) && !out.contains(where: { $0.id == r.id }) {
+        for r in map.allRecords where isVisible(r.repo) && r.name.lowercased().contains(q) && seen.insert(r.id).inserted {
             out.append(providerItem(r))
             if out.count >= limit { break }
         }
@@ -477,7 +557,8 @@ public actor SyncEngine {
     /// After an error once the request may have left (anything but a cancellation before sending), the
     /// server is asked what happened (review finding 4): a write that landed is finished, never reported
     /// as failed. A cancellation is not an attempt.
-    func run(_ e0: JournalEntry, mtime: Date?, failOnConflict: Bool = false, recursive: Bool = true) async throws -> WriteOutcome {
+    func run(_ e0: JournalEntry, mtime: Date?, failOnConflict: Bool = false, recursive: Bool = true,
+             progress: (@Sendable (Int64) -> Void)? = nil) async throws -> WriteOutcome {
         guard !executing.contains(e0.opID) else { throw EngineError.notAllowed("already running") }
         executing.insert(e0.opID)
         defer { executing.remove(e0.opID) }
@@ -485,7 +566,9 @@ public actor SyncEngine {
         e.state = .sent; e.attempts += 1; e.updated = Date()
         try await store.journalUpdate(e)
         do {
-            let out = try await executor.execute(e, context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive))
+            var ctx = context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
+            ctx.progress = progress
+            let out = try await executor.execute(e, ctx)
             try await finish(&e, out)
             return out
         } catch {
@@ -621,7 +704,10 @@ public actor SyncEngine {
     /// Creates a file or folder. `stagedFile` is our own copy of the content (moved into the staging area by
     /// the caller); it is deleted once the server has it. Returns the item; its name may differ if the server
     /// kept both, and its id may be that of an item already there (same content, or a folder merged into).
-    public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?) async throws -> ProviderItem {
+    public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
+                       progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        // .DS_Store, ._* and the like stay on this Mac (review finding 42)
+        if NameRules.isJunk(name) { if let f = stagedFile { try? FileManager.default.removeItem(atPath: f) }; throw EngineError.excludedFromSync }
         if parent == .root {
             guard isDirectory else { throw EngineError.notAllowed("only folders (libraries) at the top level") }
             let repo = try await client.createLibrary(name: name)
@@ -641,7 +727,7 @@ public actor SyncEngine {
                              stagedFile: stagedFile, expectedFileID: expected)
         try await begin(e)
         journaled = true
-        let out = try await run(e, mtime: mtime)
+        let out = try await run(e, mtime: mtime, progress: progress)
         switch out {
         case .done, .keptBoth, .doneRescued: return try await createdItem(id, opID: e.opID)
         case .deleteRefused: throw EngineError.notAllowed("unexpected")
@@ -651,7 +737,8 @@ public actor SyncEngine {
     /// New content for a file. `baseContentVersion` is the version the system edited (from the item it
     /// gave us). With `failOnConflict` (macOS 26) a server version other than the base is reported
     /// (`ExecutorError.serverVersionConflict`) instead of keeping both; nothing is written then.
-    public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?, failOnConflict: Bool = false) async throws -> ProviderItem {
+    public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?, failOnConflict: Bool = false,
+                               progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         var journaled = false
         defer { if !journaled { try? FileManager.default.removeItem(atPath: stagedFile) } }
         let r = try record(id)
@@ -669,7 +756,7 @@ public actor SyncEngine {
         let e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
         try await begin(e)
         journaled = true
-        _ = try await run(e, mtime: mtime, failOnConflict: failOnConflict)
+        _ = try await run(e, mtime: mtime, failOnConflict: failOnConflict, progress: progress)
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 
@@ -679,13 +766,56 @@ public actor SyncEngine {
         let r = try record(id)
         try checkWritable(r.repo)
         let (repo, target) = try path(in: toParent, name: newName)
-        guard repo == r.repo else { throw EngineError.notAllowed("moving between libraries is a copy; not supported from Finder yet") }
+        guard repo == r.repo else { return try await moveAcross(r, toRepo: repo, target: target) }
         if target == r.path && target.unicodeScalars.elementsEqual(r.path.unicodeScalars) { return providerItem(r) }
         let base = r.entry.isDirectory ? nil : ObjectID(r.entry.id)
         let e = JournalEntry(kind: .move, itemID: id, repo: r.repo, path: r.path, targetPath: target, baseFileID: base)
         try await begin(e)
         _ = try await run(e, mtime: nil)
         return try item(id).orThrow(EngineError.noSuchItem(id))
+    }
+
+    /// A move into another library: Seafile moves it server-side (sync-batch-move), then renames it if the
+    /// name changed. The item and everything below it keep their ids (review finding 42). A lost answer is
+    /// settled by looking: gone from the source and present at the target means it happened.
+    func moveAcross(_ r: ItemRecord, toRepo: RepoID, target: String) async throws -> ProviderItem {
+        try checkWritable(toRepo)
+        if r.dirty { throw EngineError.notAllowed("\(r.name) has changes not yet uploaded; try again when they are") }
+        let (tdir, tname) = OperationExecutor.split(target)
+        // the target library up to date first, so the commits our move makes can be recognised after
+        if try await store.anchor(toRepo) != nil { _ = try await sync(toRepo) }
+        let base = try await store.anchor(toRepo)
+        if try await client.dirent(toRepo, path: target) != nil { throw EngineError.nameTaken }
+        let landed = OperationExecutor.join(tdir, r.name)
+        if tname != r.name, try await client.dirent(toRepo, path: landed) != nil { throw EngineError.nameTaken }
+        do {
+            try await client.move(r.repo, path: r.path, toRepo: toRepo, toDir: tdir)
+        } catch {
+            guard try await client.dirent(r.repo, path: r.path) == nil, try await client.dirent(toRepo, path: landed) != nil else { throw error }
+        }
+        if tname != r.name { try await client.rename(toRepo, path: landed, to: tname, isDirectory: r.entry.isDirectory) }
+        map.moveAcross(r.id, toRepo: toRepo, toPath: target)
+        if let d = try await client.dirent(toRepo, path: target) { map.setEntry(r.id, d) }
+        try await persist()
+        // Replaying our own commits (add under the old name, then rename) would give the items new ids:
+        // when the target's new commits are exactly ours, the map already shows them.
+        if let base, let head = try? await client.headCommitID(toRepo) {
+            var cur = head, ours = true
+            for _ in 0..<(tname != r.name ? 2 : 1) {
+                guard let c = try? await client.commit(toRepo, cur), c.secondParentID == nil, let p = c.parentID else { ours = false; break }
+                cur = p
+            }
+            if ours && cur == base { try await store.setAnchor(toRepo, head) }
+        }
+        await diagnostics.log(.info, "write", "moved \(r.path) to another library")
+        onChange?()
+        return try item(r.id).orThrow(EngineError.noSuchItem(r.id))
+    }
+
+    /// Finder's tags, last-used date and favourite rank for an item, kept on this Mac (review finding 46).
+    public func setLocalMetadata(_ id: ItemID, _ m: StateStore.LocalMetadata) async throws {
+        localMeta[id] = m.isEmpty ? nil : m
+        try await store.setLocalMetadata(id, m)
     }
 
     /// Deletes to the library trash. Refused (nothing deleted) when the server's copy changed since the

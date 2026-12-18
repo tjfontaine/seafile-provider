@@ -88,17 +88,22 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)
+        let local = StateStore.LocalMetadata(tagData: flatten(itemTemplate.tagData), lastUsedDate: flatten(itemTemplate.lastUsedDate),
+                                             favoriteRank: flatten(itemTemplate.favoriteRank)?.int64Value)
         // The system's URL is only valid during this call: stage our own copy first.
         let staged: String?
         do { staged = try url.map { try rt.staging.stage($0) } } catch {
             completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
         }
-        return run {
+        let size = staged.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value } ?? 0
+        let progress = Progress(totalUnitCount: max(size, 1))
+        let t = Task {
             // Until the engine takes the staged copy, it is ours to remove (finding 49).
             var handedOff = false
             defer { if !handedOff, let staged { try? FileManager.default.removeItem(atPath: staged) } }
             do {
-                if isLink { throw EngineError.notAllowed("symbolic links are not synced") }
+                // stays on this Mac without an error badge (review finding 42); junk names likewise (engine)
+                if isLink { throw EngineError.excludedFromSync }
                 let engine = try await rt.engine()
                 // mayAlreadyExist (re-import after a domain reset) needs nothing special (finding 11): the
                 // engine returns the existing item for the same content or a folder, and keeps both when
@@ -106,15 +111,20 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 _ = mayExist
                 handedOff = true
                 let item = try await rt.track {
-                    try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: staged, mtime: mtime)
+                    try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: staged, mtime: mtime,
+                                            progress: { n in progress.completedUnitCount += n })
                 }
+                if !local.isEmpty { try? await engine.setLocalMetadata(item.id, local) }
                 // Fields the server can't keep are reported as handled so the system stops retrying them.
-                done.value(FileProviderItem(item), [], false, nil)
-                await rt.signalWorkingSet()
+                done.value(FileProviderItem(await engine.item(item.id) ?? item), [], false, nil)
+                rt.signalWorkingSetSoon()
             } catch {
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
             }
         }
+        // upload progress by bytes accepted (review finding 40)
+        progress.cancellationHandler = { t.cancel() }
+        return progress
     }
 
     func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields,
@@ -124,6 +134,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let id = ItemID(item.itemIdentifier), name = item.filename, parent = ItemID(item.parentItemIdentifier)
         let changed = ItemFields(changedFields), base = version.contentVersion
         let mtime = flatten(item.contentModificationDate)
+        let local = StateStore.LocalMetadata(tagData: flatten(item.tagData), lastUsedDate: flatten(item.lastUsedDate),
+                                             favoriteRank: flatten(item.favoriteRank)?.int64Value)
         let failOnConflict = Self.failOnConflict(options)
         // macOS 26: an app asked for this upload now (e.g. Save). We never batch uploads, so every upload
         // already goes out immediately; noted for the log only.
@@ -132,7 +144,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         do { staged = changed.contains(.contents) ? try newContents.map { try rt.staging.stage($0) } : nil } catch {
             completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
         }
-        return run {
+        let size = staged.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value } ?? 0
+        let progress = Progress(totalUnitCount: max(size, 1))
+        let t = Task {
             var handedOff = false
             defer { if !handedOff, let staged { try? FileManager.default.removeItem(atPath: staged) } }
             do {
@@ -149,15 +163,27 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     handedOff = true
                     // failOnConflict is checked against the server too, not only our map (finding 47)
                     current = try await rt.track {
-                        try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime, failOnConflict: failOnConflict)
+                        try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime, failOnConflict: failOnConflict,
+                                                        progress: { n in progress.completedUnitCount += n })
                     }
                 }
+                // tags, last-used date, favourite rank: kept here so they read back (review finding 46)
+                if plan.setsLocalMetadata {
+                    var m = current.localMetadata
+                    if changed.contains(.tagData) { m.tagData = local.tagData }
+                    if changed.contains(.lastUsedDate) { m.lastUsedDate = local.lastUsedDate }
+                    if changed.contains(.favoriteRank) { m.favoriteRank = local.favoriteRank }
+                    try await engine.setLocalMetadata(id, m)
+                    current = await engine.item(id) ?? current
+                }
                 done.value(FileProviderItem(current), [], false, nil)
-                await rt.signalWorkingSet()
+                rt.signalWorkingSetSoon()
             } catch {
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
             }
         }
+        progress.cancellationHandler = { t.cancel() }
+        return progress
     }
 
     func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
@@ -172,7 +198,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let deleted = try await rt.track { try await engine.delete(id, baseContentVersion: base, recursive: recursive) }
                 // Refused (the server copy changed, or a library): the system brings the item back.
                 done.value(deleted ? nil : NSFileProviderError(.deletionRejected) as NSError)
-                await rt.signalWorkingSet()
+                rt.signalWorkingSetSoon()
             } catch {
                 if case .notAllowed = ProviderErrors.classify(error) { done.value(NSFileProviderError(.deletionRejected) as NSError) }
                 else { done.value(ProviderErrorMapping.nsError(error)) }

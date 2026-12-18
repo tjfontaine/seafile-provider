@@ -20,6 +20,8 @@
 		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-nonui</string>
 		<key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).FileProviderExtension</string>
 		<key>NSExtensionFileProviderSupportsEnumeration</key><true/>
+		<!-- The App Group the extension and app share (review finding 46). VERIFY-ON-MAC (handoff VERIFY 21). -->
+		<key>NSExtensionFileProviderDocumentGroup</key><string>$(APP_GROUP_ID)</string>
 		<!-- Non-UI custom actions (NSFileProviderCustomAction). VERIFY-ON-MAC: key placement and predicate syntax. -->
 		<key>NSExtensionFileProviderActions</key>
 		<array>

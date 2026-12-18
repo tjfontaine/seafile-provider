@@ -77,6 +77,8 @@ public enum ExecutorError: Error, Equatable, Sendable {
     case serverVersionConflict
     /// A folder delete without `.recursive` found the folder not empty on the server.
     case directoryNotEmpty
+    /// A move or rename found another item holding the target name; nothing was changed.
+    case targetExists
     /// Our write committed something other than what we sent (never recorded as ours).
     case resultMismatch(String)
 }
@@ -110,6 +112,8 @@ public struct OperationExecutor: Sendable {
         /// (relative path -> entry id). Anything else on the server below the folder refuses the delete.
         public var recursive = true
         public var knownSubtree: [String: String]?
+        /// Bytes sent so far, as they go (Finder's upload progress, review finding 40).
+        public var progress: (@Sendable (Int64) -> Void)?
         public init(mtime: Date? = nil) { self.mtime = mtime }
     }
 
@@ -149,9 +153,9 @@ public struct OperationExecutor: Sendable {
             if let d = try await client.dirent(e.repo, path: e.path) {
                 if !d.isDirectory, let exp = e.expectedFileID, d.id == exp { return .done(path: Self.join(dir, d.name), entry: d) }
             }
-            var opts = UploadOptions(); opts.mtime = ctx.mtime
+            var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
             let r = src.size > blockUploadThreshold
-                ? try await client.uploadByBlocks(e.repo, parentDir: dir, name: name, source: src, mtime: ctx.mtime)
+                ? try await client.uploadByBlocks(e.repo, parentDir: dir, name: name, source: src, mtime: ctx.mtime, progress: ctx.progress)
                 : try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist, options: opts)
             if let exp = e.expectedFileID, r.fileID != exp { throw ExecutorError.resultMismatch("created \(r.fileID), sent \(exp)") }
             let finalPath = Self.join(dir, r.name)
@@ -224,14 +228,14 @@ public struct OperationExecutor: Sendable {
                 // Deleted on the server while edited here (finding 12): put it back where it was.
                 if ctx.failOnConflict { throw ExecutorError.serverVersionConflict }
                 try await ensureFolders(e.repo, dir)
-                var opts = UploadOptions(); opts.mtime = ctx.mtime
+                var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
                 let r = try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist, options: opts)
                 return .done(path: Self.join(dir, r.name), entry: try verified(r))
             }
             if let x = expected, current.id == x { return .done(path: e.path, entry: current) } // already there
             guard current.id == base else { throw SeafileError.conflict(serverFileID: current.id) }
             let target = current.name
-            var opts = UploadOptions(); opts.mtime = ctx.mtime
+            var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
             switch precondition.known {
             case true?:
                 opts.serverEnforcesPrecondition = true
@@ -257,7 +261,7 @@ public struct OperationExecutor: Sendable {
             // Someone else saved first (web, another Mac). Keep both: theirs keeps the name, ours is a copy.
             let server = try await client.dirent(e.repo, path: e.path)
             let copyName = try await freeName(e.repo, dir: dir, for: name)
-            var opts = UploadOptions(); opts.mtime = ctx.mtime
+            var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
             let r = try await client.upload(e.repo, parentDir: dir, name: copyName, source: src, precondition: .mustNotExist, options: opts)
             return .keptBoth(serverEntry: server, copyPath: Self.join(dir, r.name), copyEntry: try verified(r))
         }
@@ -272,7 +276,7 @@ public struct OperationExecutor: Sendable {
         let src = try source(e)
         let hashed = try await ContentHasher().hashInBackground(src) // off every actor (finding 29)
         if let x = e.expectedFileID, hashed.fileID != x { throw ExecutorError.resultMismatch("staged copy changed: \(hashed.fileID), journal \(x)") }
-        try await client.pushBlocks(e.repo, hashed: hashed, source: src)
+        try await client.pushBlocks(e.repo, hashed: hashed, source: src, progress: ctx.progress)
         guard let now = try await client.fileID(e.repo, path: e.path) else { throw SeafileError.conflict(serverFileID: nil) }
         guard now == base else { throw SeafileError.conflict(serverFileID: now) }
         let (fid, _) = try await client.commitBlocks(e.repo, dir: dir, name: target, hashed: hashed, replace: true, mtime: ctx.mtime)
@@ -316,7 +320,7 @@ public struct OperationExecutor: Sendable {
         else if let d = try await client.dirent(e.repo, path: e.path) {
             try check(d)
             if let t = try await client.dirent(e.repo, path: target), !(tdir == dir && nfc(t.name) == nfc(name)) {
-                throw SeafileError.conflict(serverFileID: nil) // never replace what holds the target name
+                throw ExecutorError.targetExists // never replace what holds the target name (Finder: filenameCollision, finding 43)
             }
             isDir = d.isDirectory
             if tdir == dir {

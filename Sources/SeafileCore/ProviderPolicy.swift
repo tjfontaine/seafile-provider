@@ -20,6 +20,7 @@ public enum ProviderErrorKind: Sendable, Equatable {
     case encryptedLibrary          // shown in Needs a look; never synced
     case cannotSynchronize(String) // anything else: the system keeps the item pending and retries
     case userCancelled             // the system (or the person) cancelled: no badge, no backoff (finding 30)
+    case excludedFromSync          // junk (.DS_Store, ._*) and symbolic links: kept on this Mac only (finding 42)
 }
 
 public enum ProviderErrors {
@@ -32,6 +33,8 @@ public enum ProviderErrors {
             case .versionMismatch: return .versionMismatch
             case .versionNoLongerAvailable: return .versionNoLongerAvailable
             case .encryptedLibrary: return .encryptedLibrary
+            case .excludedFromSync: return .excludedFromSync
+            case .nameTaken: return .filenameCollision
             }
         case let e as SeafileError:
             switch e {
@@ -45,7 +48,9 @@ public enum ProviderErrors {
                 if status == 443 || body.localizedCaseInsensitiveContains("quota") { return .insufficientQuota } // Seafile: 443 = quota
                 if status == 401 { return .notAuthenticated }
                 if status == 404 { return .noSuchItem }
-                if (500...599).contains(status) { return .serverUnreachable }
+                // the server is down or overloaded: the whole domain waits; any other 5xx is about this
+                // request, so only this item retries (review finding 43)
+                if [502, 503, 504].contains(status) { return .serverUnreachable }
                 return .cannotSynchronize("HTTP \(status)")
             case .corrupt(let why): return .cannotSynchronize("server data failed verification: \(why)")
             case .insecureTransport(let host): return .notAllowed("refused to send over plain http to \(host)")
@@ -55,6 +60,7 @@ public enum ProviderErrors {
             case .serverVersionConflict: return .serverVersionConflict
             case .directoryNotEmpty: return .directoryNotEmpty
             case .resultMismatch(let why): return .cannotSynchronize("server stored something else: \(why)")
+            case .targetExists: return .filenameCollision
             }
         case is CancellationError: return .userCancelled
         default:
@@ -165,6 +171,10 @@ public struct ModifyPlan: Sendable, Equatable {
     }
 
     public static let serverFields: ItemFields = [.contents, .filename, .parent, .contentModificationDate]
+    /// Fields kept on this Mac in the state store (review finding 46).
+    public static let localFields: ItemFields = [.tagData, .lastUsedDate, .favoriteRank]
+    /// Whether this change sets any of the locally kept fields.
+    public var setsLocalMetadata: Bool { !ignored.intersection(Self.localFields).isEmpty }
 
     public static func make(current: ProviderItem, changed: ItemFields, newName: String, newParent: ItemID, hasContents: Bool) -> ModifyPlan {
         var p = ModifyPlan(move: nil, uploadContents: false, ignored: changed.subtracting(serverFields))
@@ -204,13 +214,21 @@ public enum ThumbnailPolicy {
     /// Thumbnail requests in flight at once per domain (review findings 35, 44).
     public static let maxInFlight = 6
     public static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif"]
+    /// Seafile makes video thumbnails when its video thumbnail option is on; a server without it answers
+    /// with an error once per file, which the engine remembers (review finding 44).
+    public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
     public static func worthAsking(_ item: ProviderItem, maxBytes: Int64 = 200 << 20) -> Bool {
-        guard item.kind == .file, item.size > 0, item.size <= maxBytes else { return false }
+        guard item.kind == .file, item.size > 0 else { return false }
         let ext = (item.filename as NSString).pathExtension.lowercased()
-        return imageExtensions.contains(ext)
+        if videoExtensions.contains(ext) { return true } // the server reads only the start of a video
+        return item.size <= maxBytes && imageExtensions.contains(ext)
     }
+    /// The system's requested size read as points on a 2x display (review finding 44): asking for exactly
+    /// the requested number gave half-resolution thumbnails on Retina screens. VERIFY-ON-MAC (handoff
+    /// VERIFY 22): if Finder already asks in pixels, set this to 1.
+    public static let requestScale: Double = 2
     /// Seafile serves square thumbnails in a few sizes; ask for the next one up.
-    public static func serverSize(for points: Double, scale: Double = 2) -> Int {
+    public static func serverSize(for points: Double, scale: Double = requestScale) -> Int {
         let want = Int((points * scale).rounded(.up))
         return [48, 96, 128, 192, 256, 512, 1024].first { $0 >= want } ?? 1024
     }

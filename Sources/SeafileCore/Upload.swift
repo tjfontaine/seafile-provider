@@ -61,6 +61,8 @@ public struct UploadOptions: Sendable {
     /// current id (nothing written); a stock server ignores the field and performs the update.
     public var probeExpectedFileID: ObjectID?
     public var mtime: Date?
+    /// Called with the bytes of each request body the server accepted (review finding 40).
+    public var progress: (@Sendable (Int64) -> Void)?
     public init() {}
 }
 
@@ -121,9 +123,11 @@ extension SeafileClient {
         if source.size <= Int64(chunkSize) {
             let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: try source.read(offset: 0, count: Int(source.size)))
             last = try await post(url, query: q, headers: ["Content-Type": ct], body: body)
+            options.progress?(source.size)
         } else {
             var off: Int64 = isUpdate ? 0 : try await uploadedBytes(repo, parentDir: dir, name: name)
             if off < 0 || off >= source.size { off = 0 }
+            if off > 0 { options.progress?(off) }
             repeat {
                 let chunk = try source.read(offset: off, count: chunkSize)
                 guard !chunk.isEmpty else { throw SeafileError.corrupt("short read at \(off)") }
@@ -133,6 +137,7 @@ extension SeafileClient {
                 last = try await post(url, query: q, headers: ["Content-Type": ct, "Content-Range": "bytes \(off)-\(end)/\(source.size)",
                                                                 "Content-Disposition": disp], body: body)
                 off = end + 1
+                options.progress?(Int64(chunk.count))
             } while off < source.size
         }
         return try await parseResult(last, requested: name, size: source.size, isUpdate: isUpdate, repo: repo, path: path)

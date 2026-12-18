@@ -38,7 +38,7 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
                          perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, (any Error)?) -> Void,
                          completionHandler: @escaping ((any Error)?) -> Void) -> Progress {
         let each = Unchecked(perThumbnailCompletionHandler), done = Unchecked(completionHandler), rt = runtime
-        let ids = itemIdentifiers, px = ThumbnailPolicy.serverSize(for: Double(max(size.width, size.height)), scale: 1)
+        let ids = itemIdentifiers, px = ThumbnailPolicy.serverSize(for: Double(max(size.width, size.height)))
         return run {
             guard let engine = try? await rt.engine() else { done.value(nil); return }
             // Fetched in parallel (the engine caps how many at once); the per-thumbnail handler is called

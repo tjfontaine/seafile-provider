@@ -167,6 +167,9 @@ extension NSFileProviderItemProtocol {
     public var isUploaded: Bool? { nil }
     public var isUploading: Bool? { nil }
     public var userInfo: [AnyHashable: Any]?? { nil }
+    public var lastUsedDate: Date?? { nil }
+    public var tagData: Data?? { nil }
+    public var favoriteRank: NSNumber?? { nil }
 }
 
 public protocol NSFileProviderEnumerationObserver: NSObjectProtocol {
@@ -268,6 +271,8 @@ public struct NSFileProviderError: Error, Sendable {
         case versionNoLongerAvailable = -2006
         /// macOS 26. (Raw value not documented; nothing here depends on it.)
         case localVersionConflictingWithServer = -2010
+        /// macOS 13. (Raw value not documented; nothing here depends on it.)
+        case excludedFromSync = -2011
         public static var pageExpired: Code { .syncAnchorExpired }
     }
     public let code: Code

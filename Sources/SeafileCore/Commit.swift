@@ -44,13 +44,19 @@ public struct Commit: Hashable, Sendable {
 /// The body of `POST /seafhttp/repo/<id>/pack-fs/`: repeated (40-byte id, 4-byte big-endian length, raw object).
 /// The server stops after ~a few MB, so callers ask again for the ids not returned.
 public enum PackFS {
+    /// Walks the answer in place (no copy of the whole pack into an array first, review finding 59): each
+    /// object is one slice copied out.
     public static func parse(_ data: Data) throws -> [(ObjectID, Data)] {
-        var r = ByteReader(Array(data))
         var out: [(ObjectID, Data)] = []
-        while r.remaining > 0 {
-            guard let id = ObjectID(String(decoding: try r.bytes(40), as: UTF8.self)) else { throw FSObjectError.badJSON("bad id in pack") }
-            let n = Int(try r.u32())
-            out.append((id, Data(try r.bytes(n))))
+        var i = data.startIndex
+        while i < data.endIndex {
+            guard data.endIndex - i >= 44 else { throw FSObjectError.badJSON("truncated pack") }
+            guard let id = ObjectID(String(decoding: data[i ..< i + 40], as: UTF8.self)) else { throw FSObjectError.badJSON("bad id in pack") }
+            let n = data[i + 40 ..< i + 44].reduce(0) { $0 << 8 | Int($1) }
+            i += 44
+            guard data.endIndex - i >= n else { throw FSObjectError.badJSON("truncated pack") }
+            out.append((id, Data(data[i ..< i + n])))
+            i += n
         }
         return out
     }

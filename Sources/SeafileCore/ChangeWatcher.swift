@@ -199,10 +199,30 @@ public actor ChangeWatcher {
         }
     }
 
+    /// JWTs fetched at once per push connect: one request each, so many libraries took a round trip
+    /// apiece before push started (review finding 45).
+    static let jwtInFlight = 8
+
+    /// `fetch` for every repo, at most `maxInFlight` at once, results in the input order.
+    static func fetchAll(_ repos: [RepoID], maxInFlight: Int,
+                         _ fetch: @escaping @Sendable (RepoID) async throws -> String) async throws -> [(RepoID, String)] {
+        var out = [String?](repeating: nil, count: repos.count)
+        try await withThrowingTaskGroup(of: (Int, String).self) { g in
+            var next = 0
+            func add() { let i = next, r = repos[i]; next += 1; g.addTask { (i, try await fetch(r)) } }
+            while next < min(maxInFlight, repos.count) { add() }
+            while let (i, t) = try await g.next() {
+                out[i] = t
+                if next < repos.count { add() }
+            }
+        }
+        return zip(repos, out).map { ($0, $1!) }
+    }
+
     func runPush() async throws {
         guard let websockets, !repos.isEmpty else { throw CancellationError() }
-        var subs: [(RepoID, String)] = []
-        for r in repos { subs.append((r, try await client.notificationJWT(r))) }
+        let client = self.client
+        let subs = try await Self.fetchAll(repos, maxInFlight: Self.jwtInFlight) { try await client.notificationJWT($0) }
         let base = try await client.endpoints.select()
         var c = URLComponents(url: base.appending(path: "notification"), resolvingAgainstBaseURL: false)!
         c.scheme = c.scheme == "https" ? "wss" : "ws"

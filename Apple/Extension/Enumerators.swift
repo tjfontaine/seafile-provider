@@ -9,6 +9,14 @@ enum Paging {
     static func page(_ offset: Int) -> NSFileProviderPage {
         NSFileProviderPage(rawValue: withUnsafeBytes(of: Int64(offset).bigEndian) { Data($0) })
     }
+    /// Working-set pages carry the last item id delivered ("" = the first page; the system's initial
+    /// page constants are not ids and read as the start).
+    static func cursor(_ page: NSFileProviderPage) -> String {
+        let d = page.rawValue
+        guard d.first == UInt8(ascii: "k") else { return "" }
+        return String(decoding: d.dropFirst(), as: UTF8.self)
+    }
+    static func page(cursor: String) -> NSFileProviderPage { NSFileProviderPage(rawValue: Data("k".utf8) + Data(cursor.utf8)) }
     /// The engine's anchor bytes (ChangeAnchor: change-log epoch and generation) as the system keeps them.
     static func anchor(_ data: Data) -> NSFileProviderSyncAnchor { NSFileProviderSyncAnchor(rawValue: data) }
 
@@ -64,9 +72,11 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
         Task {
             do {
                 let engine = try await rt.engine()
-                if Paging.offset(page.value) == 0 { await engine.syncAll() }
-                let items = await engine.allItems()
-                Paging.deliver(items, page: page.value, to: obs.value)
+                // keyset pages over the store, no sync started (review finding 38): stable while items
+                // change between pages, and the first page does not wait for every library to sync
+                let (items, next) = try await engine.workingSetPage(after: Paging.cursor(page.value), limit: Paging.pageSize)
+                obs.value.didEnumerate(items.map(FileProviderItem.init))
+                obs.value.finishEnumerating(upTo: next.map(Paging.page(cursor:)))
             } catch {
                 obs.value.finishEnumeratingWithError(ProviderErrorMapping.nsError(error))
             }

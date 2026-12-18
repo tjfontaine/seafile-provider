@@ -357,6 +357,23 @@ public struct IdentityMap: Sendable, Codable {
         }
     }
 
+    /// Records a move into another library we made ourselves: the item and its subtree keep their ids.
+    public mutating func moveAcross(_ id: ItemID, toRepo: RepoID, toPath: String) {
+        guard var r = byID[id] else { return }
+        let from = r.path
+        let kids = descendants(r.repo, from).compactMap { byID[$0] }
+        for k in kids { remove(k.id) }
+        remove(id)
+        r.repo = toRepo; r.path = toPath
+        r.parent = self.id(repo: toRepo, path: Self.parentPath(toPath)) ?? .library(toRepo)
+        put(r)
+        for var k in kids.sorted(by: { $0.path.count < $1.path.count }) {
+            k.repo = toRepo
+            k.path = toPath + k.path.dropFirst(from.count)
+            put(k)
+        }
+    }
+
     /// Registers an item we created ourselves under the identifier the system already gave it. Any other
     /// id recorded at the path (a sync that ran while the create was in flight) is merged away: `put`
     /// keeps one id per path.

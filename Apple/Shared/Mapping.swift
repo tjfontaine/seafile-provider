@@ -107,6 +107,8 @@ public enum ProviderErrorMapping {
         case .serverVersionConflict: return NSFileProviderError(.localVersionConflictingWithServer, userInfo: info) as NSError
         case .directoryNotEmpty: return NSFileProviderError(.directoryNotEmpty, userInfo: info) as NSError
         case .versionNoLongerAvailable: return NSFileProviderError(.versionNoLongerAvailable, userInfo: info) as NSError
+        // the item stays on this Mac, with no error badge (review finding 42)
+        case .excludedFromSync: return NSFileProviderError(.excludedFromSync, userInfo: info) as NSError
         case .versionMismatch, .cannotSynchronize: return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
         // VERIFY-ON-MAC (handoff VERIFY 20): the system treats NSUserCancelledError as "stopped", with no badge.
         case .userCancelled: return NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError, userInfo: info)
@@ -148,7 +150,10 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Se
     public var documentSize: NSNumber? { item.isDirectory ? nil : NSNumber(value: item.size) }
     public var contentModificationDate: Date? { item.kind == .library ? nil : item.mtime }
     public var creationDate: Date? { nil }
-    public var lastUsedDate: Date? { nil }
+    /// Kept on this Mac (Seafile has nowhere to store them), so what Finder sets reads back (finding 46).
+    public var lastUsedDate: Date? { item.lastUsedDate }
+    public var tagData: Data? { item.tagData }
+    public var favoriteRank: NSNumber? { item.favoriteRank.map { NSNumber(value: $0) } }
     public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
     /// macOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }

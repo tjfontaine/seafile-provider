@@ -39,6 +39,16 @@ public final class SQLiteDB {
 
     deinit { sqlite3_close(db) }
 
+    /// Commits since open (test seam: one transaction per batch, review findings 57 and 58).
+    public private(set) var commits = 0
+    /// Starts counting commits (a commit hook; the database must outlive nothing it is not owned by).
+    public func countCommits() {
+        sqlite3_commit_hook(db, { ctx in
+            Unmanaged<SQLiteDB>.fromOpaque(ctx!).takeUnretainedValue().commits += 1
+            return 0
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
     private var errmsg: String { String(cString: sqlite3_errmsg(db)) }
 
     public func exec(_ sql: String) throws {

@@ -170,3 +170,34 @@ extension SyncEngine {
         try await retryEntry(String(item.id.dropFirst()))
     }
 }
+
+
+/// Coalesces bursts of "something changed" into one call: the first signal starts a `delay` timer,
+/// signals during it ride along, and `fire` runs once when it ends. Every write and every synced
+/// library signalled the working set on its own before (review finding 45).
+public actor SignalDebouncer {
+    let delay: Duration
+    let fire: @Sendable () async -> Void
+    private var pending = false
+
+    public init(delay: Duration = .milliseconds(500), fire: @escaping @Sendable () async -> Void) {
+        self.delay = delay; self.fire = fire
+    }
+
+    public func signal() {
+        guard !pending else { return }
+        pending = true
+        Task {
+            try? await Task.sleep(for: delay)
+            await self.flush()
+        }
+    }
+
+    private func flush() async {
+        pending = false
+        await fire()
+    }
+
+    /// Signals from synchronous code.
+    public nonisolated func poke() { Task { await self.signal() } }
+}
