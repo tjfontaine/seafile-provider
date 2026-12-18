@@ -3,7 +3,7 @@ import Foundation
 extension ItemID {
     /// The domain root (Apple: `.rootContainer`). Its children are the libraries.
     public static let root = ItemID(raw: "root")
-    /// Apple's trash container, if we ever surface it (`.trashContainer`).
+    /// Apple's trash container (`.trashContainer`): items moved to Finder's Trash (finding 151, Trash.swift).
     public static let trash = ItemID(raw: "trash")
 }
 
@@ -87,6 +87,8 @@ public actor SyncEngine {
     private var keptCopies: Set<String> = []
     /// Files the server could not make a thumbnail for (by content id): not asked again (finding 44).
     private var noThumbnail: Set<String> = []
+    /// Items in Finder's Trash (finding 151), by identifier.
+    var trashed: [ItemID: TrashRecord] = [:]
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
     public var changeLogKeep: Int64 = 100_000
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
@@ -100,7 +102,14 @@ public actor SyncEngine {
         localMeta = try await store.localMetadata()
         keptCopies = KeptCopies.keys(try await store.openConflicts())
         for l in try await store.libraries() { libraries[l.id] = l }
+        for t in try await store.trashRecords() { trashed[t.id] = t }
     }
+
+    func localMetadata(for id: ItemID) -> StateStore.LocalMetadata { localMeta[id] ?? .init() }
+
+    /// Test seam (finding 153): runs between the executor's version check and its commit.
+    func setBeforeCommit(_ f: (@Sendable () async throws -> Void)?) { executor.beforeCommit = f }
+    func setPreconditionKnown(_ v: Bool) { executor.precondition.set(v) }
 
     public func setOnChange(_ f: (@Sendable () -> Void)?) { onChange = f }
     public func setChangeLogKeep(_ n: Int64) { changeLogKeep = n }
@@ -170,7 +179,8 @@ public actor SyncEngine {
     public func item(_ id: ItemID) -> ProviderItem? {
         if id == .root { return nil }
         if let repo = id.libraryRepo { return libraries[repo].flatMap { isVisible(repo) ? libraryItem($0) : nil } }
-        return map.record(id).flatMap { isVisible($0.repo) ? providerItem($0) : nil }
+        if let r = map.record(id) { return isVisible(r.repo) ? providerItem(r) : nil }
+        return trashedRecord(id).flatMap { isVisible($0.repo) ? trashedItem($0) : nil } // finding 151
     }
 
     /// Children of a container. Loads a library's tree the first time it is opened.
@@ -179,6 +189,8 @@ public actor SyncEngine {
             if libraries.isEmpty { _ = try await refreshLibraries() }
             return visibleLibraries.map(libraryItem)
         }
+        if id == .trash { return trashedItems() } // finding 151
+        if isTrashed(id) { return [] }           // a trashed folder comes back whole; its contents aren't listed
         if let repo = id.libraryRepo {
             guard let l = libraries[repo] else { throw EngineError.noSuchItem(id) }
             if l.encrypted { throw EngineError.encryptedLibrary }
@@ -273,8 +285,10 @@ public actor SyncEngine {
         case .expired: return .expired
         case .changes(let up, let del, let upTo, let more):
             // an id logged as updated may have been removed (or hidden) since: report what is true now
-            var updated: [ProviderItem] = [], deleted = del
+            var updated: [ProviderItem] = [], deleted: [ItemID] = []
             for id in up { if let i = item(id) { updated.append(i) } else { deleted.append(id) } }
+            // a trashed item left the tree but is in Finder's Trash: an update, not a delete (finding 151)
+            for id in del { if isTrashed(id), let i = item(id) { updated.append(i) } else { deleted.append(id) } }
             return .changes(updated: updated, deleted: deleted, anchor: ChangeAnchor(epoch: anchor.epoch, generation: upTo).data, more: more)
         }
     }
@@ -457,16 +471,24 @@ public actor SyncEngine {
     /// Downloads a whole file into `url` (created or truncated), blocks in parallel, each verified.
     /// Returns the item as it was fetched (its version is what the content matches).
     public func fetchContents(_ id: ItemID, to url: URL, maxInFlight: Int = 6, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
-        let r = try record(id)
-        let item = providerItem(r)
-        let layout = try await self.layout(id)
+        // a trashed file is read through its file id while the server still has it (finding 151)
+        let (item, repo, path, layout): (ProviderItem, RepoID, String, FileLayout)
+        if let t = trashedRecord(id) {
+            guard let fid = t.fileID else { throw EngineError.notAllowed("not a file") }
+            (item, repo, path) = (trashedItem(t), t.repo, t.path)
+            layout = try await BlockReader(client: client, repo: t.repo).layout(file: fid)
+        } else {
+            let r = try record(id)
+            (item, repo, path) = (providerItem(r), r.repo, r.path)
+            layout = try await self.layout(id)
+        }
         _ = FileManager.default.createFile(atPath: url.path, contents: nil)
         do {
             let h = try FileHandle(forWritingTo: url)
             defer { try? h.close() }
             try h.truncate(atOffset: UInt64(layout.size))
             let writer = BlockFileWriter(handle: h)
-            try await BlockReader(client: client, repo: r.repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
+            try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
                 try await writer.write(d, at: layout.start(ofBlock: i))
                 progress?(Int64(d.count))
             }
@@ -474,7 +496,7 @@ public actor SyncEngine {
             try? FileManager.default.removeItem(at: url) // a half-written file is nobody's (review finding 35)
             throw error
         }
-        await diagnostics.log(.info, "fetch", "\(r.path): \(layout.size) bytes")
+        await diagnostics.log(.info, "fetch", "\(path): \(layout.size) bytes")
         return item
     }
 
@@ -712,8 +734,13 @@ public actor SyncEngine {
             e.state = .done
             e.resultFileID = entry?.id
             if case .doneRescued(_, _, let theirs) = out {
-                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: theirs, reason: .editedOnBoth)); await conflictsChanged()
-                await diagnostics.log(.warning, "write", "\(e.path) was saved elsewhere at the same moment; that version is kept as \(theirs)")
+                // one Needs a Look item per version put back (finding 153), never twice for the same copy
+                let open = try await store.openConflicts()
+                for t in theirs where !open.contains(where: { $0.repo == e.repo && $0.copyPath.map(nfc) == nfc(t) }) {
+                    try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: t, reason: .savedElsewhere))
+                    await diagnostics.log(.warning, "write", "\(e.path) was saved elsewhere at the same moment; that version is kept as \(t)")
+                }
+                await conflictsChanged()
             }
         case .keptBoth(let serverEntry, let copyPath, let copyEntry):
             // our item is now the copy (it holds our content); the server's version keeps the name and
@@ -901,6 +928,12 @@ public actor SyncEngine {
     /// Rename and/or move within a library.
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
+        // Finder's Trash (finding 151): into it is Move to Trash, out of it is Put Back
+        if isTrashed(id) {
+            if toParent == .trash { return try item(id).orThrow(EngineError.noSuchItem(id)) }
+            return try await putBack(id, toParent: toParent, newName: newName)
+        }
+        if toParent == .trash { return try await trash(id) }
         let r = try record(id)
         try checkWritable(r.repo)
         let (repo, target) = try path(in: toParent, name: newName)
@@ -959,6 +992,8 @@ public actor SyncEngine {
     @discardableResult
     public func delete(_ id: ItemID, baseContentVersion: Data?, recursive: Bool = true) async throws -> Bool {
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
+        // deleting from Finder's Trash forgets our record; the server's trash keeps its copy (finding 151)
+        if isTrashed(id) { try await removeFromTrash(id); return true }
         let r = try record(id)
         try checkWritable(r.repo)
         let base = r.entry.isDirectory ? nil : (baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))

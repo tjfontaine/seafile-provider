@@ -41,7 +41,10 @@ final class AppModel {
         imports.onEnd = { [weak self] job in self?.notifier.importEnded(job) }
         refresher = Task { [weak self] in
             while !Task.isCancelled {
-                if let self { self.unreachable = await self.watcher.unreachable() }
+                if let self {
+                    self.unreachable = ServerReach.spread(await self.watcher.unreachable(), accounts: self.accounts) // finding 148
+                    self.tokenRefused = await self.watcher.tokenRefused()
+                }
                 self?.readStatus()
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -124,15 +127,55 @@ final class AppModel {
     func show(_ window: String) { NotificationCenter.default.post(name: .showWindow, object: window) }
 
     @ObservationIgnored private var didLaunch = false
-    /// First launch with no account: setup opens by itself.
+    /// First launch with no account: setup opens by itself. With accounts and the menu bar item hidden
+    /// (System Settings › Menu Bar), Settings opens instead, so a launch never shows nothing (finding 157).
     func launched() {
         guard !didLaunch else { return }
         didLaunch = true
-        if accounts.isEmpty, problem == nil { showSignIn(nil) }
+        if accounts.isEmpty, problem == nil { showSignIn(nil); return }
+        checkMenuBarAtLaunch()
     }
 
-    /// The app was opened again: Settings, or setup with no account.
-    func reopen() { accounts.isEmpty ? showSignIn(nil) : show(WindowID.settings) }
+    @ObservationIgnored private var checkedMenuBar = false
+    /// Run from the label's task and from applicationDidFinishLaunching, whichever comes first: a hidden
+    /// item's label may never be built.
+    func checkMenuBarAtLaunch() {
+        guard !checkedMenuBar else { return }
+        checkedMenuBar = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2)) // the status item's window exists by then
+            guard let self, !self.accounts.isEmpty else { return }
+            if self.menuBarVisibility().opensSettingsAtLaunch { self.show(WindowID.settings) }
+        }
+    }
+
+    /// Bound to the menu bar extra's isInserted; toggled to put the item back (finding 157).
+    var menuInserted = true
+
+    /// The app was opened again: Settings, or setup with no account. A hidden item is inserted again.
+    func reopen() {
+        accounts.isEmpty ? showSignIn(nil) : show(WindowID.settings)
+        if menuBarVisibility() == .hidden { reinsertMenuItem() }
+    }
+
+    /// Removes and re-adds the status item. VERIFY-ON-MAC (handoff VERIFY 87): whether a re-added item
+    /// shows again after the person hid it in System Settings; macOS documents no API for that switch.
+    func reinsertMenuItem() {
+        menuInserted = false
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            self?.menuInserted = true
+        }
+    }
+
+    /// Reads the app's status bar windows and logs what it saw, so the Mac run can measure the signal.
+    func menuBarVisibility() -> MenuBarVisibility {
+        let windows = NSApplication.shared.windows.filter { MenuBarVisibility.isStatusWindow(typeName: String(describing: type(of: $0))) }
+        let seen = windows.map { $0.isVisible && $0.occlusionState.contains(.visible) }
+        let verdict = MenuBarVisibility.judge(statusWindows: seen)
+        Self.log.notice("menu bar item: \(verdict.rawValue, privacy: .public) windows=\(windows.count) visible=\(windows.map { $0.isVisible }.description, privacy: .public) occluded=\(windows.map { !$0.occlusionState.contains(.visible) }.description, privacy: .public)")
+        return verdict
+    }
 
     var menuBarState: MenuBarState {
         MenuBarState.derive(accounts: accounts.count, signedOut: accounts.filter(isSignedOut).count,
@@ -150,23 +193,27 @@ final class AppModel {
     /// Accounts the watcher can't reach (finding 137): their status shows that, whatever the extension
     /// last wrote.
     @ObservationIgnored var unreachable: Set<String> = []
+    /// Accounts whose token the watcher saw refused (finding 154): shown signed out within one poll.
+    @ObservationIgnored var tokenRefused: Set<String> = []
 
     func readStatus() {
         var s: [String: StatusSnapshot] = [:]
-        for a in accounts { s[a.id] = AppGroup.status(a.id).read()?.shown(serverUnreachable: unreachable.contains(a.id)) }
+        for a in accounts {
+            let refused = tokenRefused.contains(a.id)
+            let snap = AppGroup.status(a.id).read() ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
+            s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused)
+        }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
             status = s
         }
     }
 
-    /// Menu bar summary across accounts (the item's tooltip and VoiceOver label, finding 103).
-    var menuLine: String {
-        guard !accounts.isEmpty else { return "Not set up" }
-        if accounts.count == 1, let a = accounts.first { return line(a) }
-        let look = needsALookCount
-        return look > 0 ? Wording.needsALook(look) : Wording.count(accounts.count, "account") // finding 92
-    }
+    /// The menu bar item's label and help, with the overall state (findings 103, 148).
+    /// The status item's VoiceOver label: the state the glyph shows (finding 159b).
+    var menuLabel: String { menuBarState.title(needsALook: needsALookCount) }
+    /// Its tooltip adds what the label doesn't: how many accounts (nil with one; finding 159b).
+    var menuHelp: String? { MenuBarState.help(accounts: accounts.count) }
 
     /// Signed out: no token in the keychain, or the extension's gate is closed (finding 91).
     func isSignedOut(_ account: AccountConfig) -> Bool {

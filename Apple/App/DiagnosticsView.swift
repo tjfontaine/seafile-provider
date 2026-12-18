@@ -11,6 +11,8 @@ struct DiagnosticsView: View {
                 Text(model.diagnosticsReport())
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
+                    .accessibilityLabel("Diagnostics report") // finding 159f
+                    .accessibilityValue(model.diagnosticsReport())
                     .accessibilityIdentifier(A11yID.Diagnostics.report)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -27,12 +29,14 @@ struct DiagnosticsView: View {
                         ForEach(model.accounts) { a in Text(a.displayName).tag(Optional(a.id)) }
                     }
                     .labelsHidden()
+                    .accessibilityLabel("Account")
                     .frame(maxWidth: 260)
                     .accessibilityIdentifier(A11yID.Diagnostics.account)
                     Button("Rescan") {
                         if let a = model.accounts.first(where: { $0.id == accountID }) { model.post(.resetChangeLog, to: a) }
                     }
                     .disabled(accountID == nil)
+                    .accessibilityLabel(AccountSpeech.rescan(model.accounts.first(where: { $0.id == accountID })?.displayName ?? "Account")) // finding 158
                     .help("Makes Finder read everything from this account again. Nothing is uploaded or deleted.")
                     .accessibilityIdentifier(A11yID.Diagnostics.rescan)
                 }

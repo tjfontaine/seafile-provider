@@ -63,9 +63,9 @@ public enum WriteOutcome: Sendable, Equatable {
     case keptBoth(serverEntry: Dirent?, copyPath: String, copyEntry: Dirent?)
     /// A delete was refused because the server's copy changed since the person last saw it (nothing deleted).
     case deleteRefused(serverEntry: Dirent?)
-    /// Our edit holds the name, but a version saved elsewhere in the instant before our commit (a stock
-    /// server cannot refuse it atomically) was overwritten: it was put back as `theirsPath`.
-    case doneRescued(path: String, entry: Dirent?, theirsPath: String)
+    /// Our edit holds the name, but versions saved elsewhere between our check and our commit (a stock
+    /// server cannot refuse them atomically) were replaced: they were put back as `theirsPaths` (153).
+    case doneRescued(path: String, entry: Dirent?, theirsPaths: [String])
 }
 
 /// Whether the server enforces expected_file_id at commit time (fileserver patch 0008). Found out by the
@@ -99,6 +99,8 @@ public struct OperationExecutor: Sendable {
     /// Updates up to this size may carry the feature probe (a server with the extension refuses them once).
     public var probeMaxBytes: Int64 = 4 << 20
     public let precondition: PreconditionSupport
+    /// Test seam (finding 153): runs after the version check, just before the commit.
+    public var beforeCommit: (@Sendable () async throws -> Void)?
     /// Set when the server is known to run the expected_file_id extension (tests, or a remembered probe).
     public var serverEnforcesPrecondition: Bool {
         get { precondition.known == true }
@@ -252,10 +254,14 @@ public struct OperationExecutor: Sendable {
                 return .done(path: e.path, entry: try verified(r))
             case nil where src.size <= probeMaxBytes:
                 opts.probeExpectedFileID = ObjectID(String(repeating: "0", count: 39) + "1")
+                opts.beforePost = beforeCommit
                 do {
                     let r = try await client.upload(e.repo, parentDir: dir, name: target, source: src, precondition: .expectFileID(base), options: opts)
                     precondition.set(false) // a stock server ignored the field and updated (after our check)
-                    return .done(path: e.path, entry: try verified(r))
+                    let mine = try verified(r)
+                    // what landed between our check and our update is put back beside ours (finding 153)
+                    let saved = try await rescueLost(e, mine: r.fileID, base: base)
+                    return saved.isEmpty ? .done(path: e.path, entry: mine) : .doneRescued(path: e.path, entry: mine, theirsPaths: saved)
                 } catch SeafileError.conflict(let cur?) where cur == base {
                     precondition.set(true) // refused the probe, naming the version we expect: the extension is there
                     opts.probeExpectedFileID = nil; opts.serverEnforcesPrecondition = true
@@ -281,24 +287,21 @@ public struct OperationExecutor: Sendable {
     /// the version just before ours is not the one edited, someone saved in that instant, and their
     /// version is put back beside ours (nothing is lost, review finding 7).
     func modifyNarrowWindow(_ e: JournalEntry, base: ObjectID, target: String, _ ctx: Context) async throws -> WriteOutcome {
-        let (dir, name) = Self.split(e.path)
+        let (dir, _) = Self.split(e.path)
         let src = try source(e)
         let hashed = try await ContentHasher().hashInBackground(src) // off every actor (finding 29)
         if let x = e.expectedFileID, hashed.fileID != x { throw ExecutorError.resultMismatch("staged copy changed: \(hashed.fileID), journal \(x)") }
         try await client.pushBlocks(e.repo, hashed: hashed, source: src, progress: ctx.progress)
+        // the version checked right before the commit (the window is this one round trip)
         guard let now = try await client.fileID(e.repo, path: e.path) else { throw SeafileError.conflict(serverFileID: nil) }
         guard now == base else { throw SeafileError.conflict(serverFileID: now) }
+        try await beforeCommit?()
         let (fid, _) = try await client.commitBlocks(e.repo, dir: dir, name: target, hashed: hashed, replace: true, mtime: ctx.mtime)
         guard fid == hashed.fileID else { throw ExecutorError.resultMismatch("stored \(fid), sent \(hashed.fileID)") }
         let mine = Dirent(id: fid, mode: Dirent.fileMode, mtime: Int64((ctx.mtime ?? Date()).timeIntervalSince1970), name: target, size: hashed.size)
-        guard let history = try? await client.fileHistory(e.repo, path: e.path),
-              let i = history.firstIndex(of: fid), i + 1 < history.count, history[i + 1] != base else {
-            return .done(path: e.path, entry: mine)
-        }
-        let theirs = history[i + 1]
-        let copyName = try await freeName(e.repo, dir: dir, for: name)
-        try await restore(e.repo, file: theirs, dir: dir, name: copyName)
-        return .doneRescued(path: e.path, entry: mine, theirsPath: Self.join(dir, copyName))
+        // the commit chain, not the file history API, which scans a fixed number of commits (finding 153)
+        let saved = try await rescueLost(e, mine: fid, base: base)
+        return saved.isEmpty ? .done(path: e.path, entry: mine) : .doneRescued(path: e.path, entry: mine, theirsPaths: saved)
     }
 
     /// Commits an existing file object (its blocks are on the server) under a new name.
@@ -417,7 +420,14 @@ public struct OperationExecutor: Sendable {
             return .retry
         case .modify:
             let d = try await client.dirent(e.repo, path: e.path)
-            if let d, let exp = e.expectedFileID, d.id == exp { return .alreadyDone(.done(path: e.path, entry: d)) }
+            if let d, let exp = e.expectedFileID, d.id == exp {
+                // a crash between our commit and the rescue: rescue again (idempotent) before finishing (153)
+                if precondition.known != true, let base = e.baseFileID, base != exp {
+                    let saved = try await rescueLost(e, mine: exp, base: base)
+                    if !saved.isEmpty { return .alreadyDone(.doneRescued(path: e.path, entry: d, theirsPaths: saved)) }
+                }
+                return .alreadyDone(.done(path: e.path, entry: d))
+            }
             // a keep-both copy of ours that landed before the interruption (finding 15)
             if let exp = e.expectedFileID, let n = try await client.findName(e.repo, dir: dir, fileID: exp, like: name), nfc(n) != nfc(name) {
                 let p = Self.join(dir, n)

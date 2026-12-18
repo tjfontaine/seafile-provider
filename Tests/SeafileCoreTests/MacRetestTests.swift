@@ -55,15 +55,19 @@ import Testing
         func plan(_ registered: Bool, _ stored: Int?, _ escalated: Bool, _ trash: Bool?) -> P {
             DomainFormat.plan(registered: registered, stored: stored, escalated: escalated, registeredSyncsTrash: trash, pending: 0)
         }
-        #expect(DomainFormat.current == 2)
+        // format 3 (finding 151): trash syncing on again, so format 2 domains are brought up once too
+        #expect(DomainFormat.current == 3)
         #expect(plan(false, nil, false, nil) == P([]))
         #expect(plan(true, nil, false, nil) == P([.reAdd, .reimport]))
         #expect(plan(true, 1, false, true) == P([.reAdd, .reimport]))
-        #expect(plan(true, 2, false, false) == P([]))
-        #expect(plan(true, 2, false, nil) == P([]))
-        #expect(plan(true, 2, false, true) == P([.removeAndAdd]))
-        #expect(plan(true, 2, true, true) == P([]))
+        #expect(plan(true, 2, false, false) == P([.reAdd, .reimport]))
+        #expect(plan(true, 3, false, true) == P([]))
+        #expect(plan(true, 3, false, nil) == P([]))
+        #expect(plan(true, 3, false, false) == P([.removeAndAdd]))
+        #expect(plan(true, 3, true, false) == P([]))
         #expect(DomainFormat.key("a") != DomainFormat.escalatedKey("a"))
+        // a reset done for format 2 doesn't stop the one for format 3
+        #expect(DomainFormat.escalatedKey("a") == "domainFormat.a.reset.3")
     }
 
     // MARK: 83
@@ -127,9 +131,10 @@ import Testing
         #expect(plan(1, nil, 0) == .init([.reAdd, .reimport]))
         #expect(plan(1, nil, 1) == .init([.reAdd], deferred: true))
         #expect(plan(nil, nil, nil) == .init([.reAdd], deferred: true))
-        #expect(plan(2, true, 3) == .init([], deferred: true))
-        #expect(plan(2, true, 0) == .init([.removeAndAdd]))
-        #expect(plan(2, false, 5) == .init([])) // up to date: nothing waits
+        #expect(plan(2, false, 3) == .init([.reAdd], deferred: true))
+        #expect(plan(3, false, 3) == .init([], deferred: true))
+        #expect(plan(3, false, 0) == .init([.removeAndAdd]))
+        #expect(plan(3, true, 5) == .init([])) // up to date: nothing waits
     }
 
     /// Finding 85: a re-import with no content is never answered nil (the system then deletes the local
@@ -920,5 +925,46 @@ extension MacRetestTests {
         for p in [AppProblem.loginItem, .inbox, .accounts, .keychain, .signOut, .importFailed("x")] {
             #expect(!p.message.contains("Error") && !p.message.contains("(") , "\(p.message)")
         }
+    }
+}
+
+// MARK: 154 (Mac notification test on 50ac55b)
+
+extension MacRetestTests {
+    /// Finding 154: a revoked device showed "Signed out" only about 4 minutes later (at Sync Now). The
+    /// watcher's poll gets the 401: it signals once at that poll, keeps its normal interval (no back-off:
+    /// it is an answer, not an outage), and the shown status is "Signed out" whatever the extension wrote.
+    @Test func f154_refusedTokenIsSignedOutWithinOnePoll() async throws {
+        let dir = SecurityFixTests.tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let refuse = Mutex(true)
+        let t = FakeTransport { r in
+            if let p = pong(r) { return p }
+            if r.url.rawPath.hasSuffix("/api2/repos/") {
+                return refuse.withLock { $0 } ? HTTPResponse(status: 401, body: Data(#"{"detail":"Invalid token"}"#.utf8))
+                                              : HTTPResponse(status: 200, body: Data("[]".utf8))
+            }
+            return HTTPResponse(status: 404)
+        }
+        let client = SeafileClient(endpoints: EndpointSelector(candidates: [home], transport: t), transport: t, accountToken: "x",
+                                   retry: RetryPolicy(maxAttempts: 1, baseDelay: .milliseconds(1), maxDelay: .milliseconds(1)))
+        let got = Mutex<[ServerWatch.Reason]>([])
+        let w = ServerWatch(client: client, file: HeadsFile(url: dir.appendingPathComponent("h.json")), websockets: nil,
+                            pollInterval: .seconds(30)) { r in got.withLock { $0.append(r) } }
+        #expect(await w.pollOnce())
+        #expect(await w.tokenRefused)
+        #expect(got.withLock { $0 } == [.signedOut])
+        #expect(await w.delay == .seconds(30))
+        #expect(!(await w.reach.isUnreachable(now: Date().addingTimeInterval(120))))
+        _ = await w.pollOnce()
+        #expect(got.withLock { $0 } == [.signedOut]) // told once
+        #expect(await w.delay == .seconds(30))
+        #expect(WatchCommands.commands(for: .signedOut).isEmpty)
+        let up = StatusSnapshot(accountID: "a", state: .upToDate)
+        #expect(up.shown(serverUnreachable: false, tokenRefused: true).state == .signedOut)
+        #expect(up.shown(serverUnreachable: false, tokenRefused: true).line() == "Signed out")
+        // signed in again: the next poll clears it
+        refuse.withLock { $0 = false }
+        _ = await w.pollOnce()
+        #expect(!(await w.tokenRefused))
     }
 }

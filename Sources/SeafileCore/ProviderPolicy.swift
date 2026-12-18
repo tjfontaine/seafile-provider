@@ -113,15 +113,17 @@ public enum ContentPolicy: Sendable, Equatable {
 
 extension ProviderItem {
     public var capabilities: ItemCapabilities {
+        // in Finder's Trash: Put Back (reparent), delete (forget), and read a file (finding 151)
+        if parent == .trash { return kind == .file ? [.read, .reparent, .delete] : [.read, .enumerate, .reparent, .delete] }
         switch kind {
         case .library:
             // Libraries can be renamed by their owner only through the web UI; Finder may add into them.
             return readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems]
         case .folder:
-            return readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems, .rename, .reparent, .delete]
+            return readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems, .rename, .reparent, .trash, .delete]
         case .file:
             let base: ItemCapabilities = pinned ? [.read] : [.read, .evict]
-            return readOnly ? base : base.union([.write, .rename, .reparent, .delete])
+            return readOnly ? base : base.union([.write, .rename, .reparent, .trash, .delete])
         }
     }
 

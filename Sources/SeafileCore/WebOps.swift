@@ -70,8 +70,10 @@ extension SeafileClient {
                            query: [.init(name: "p", value: path)])
     }
 
-    public func trash(_ repo: RepoID) async throws -> [TrashEntry] {
-        let o = try json(try await send("api/v2.1/repos/\(repo.value)/trash/")) as? [String: Any]
+    /// The library trash for one folder (`path`: what was deleted directly in it; the server lists one
+    /// folder at a time, and hides an entry whose name is in use again).
+    public func trash(_ repo: RepoID, path: String = "/") async throws -> [TrashEntry] {
+        let o = try json(try await send("api/v2.1/repos/\(repo.value)/trash/", query: [.init(name: "path", value: path)])) as? [String: Any]
         return (o?["data"] as? [[String: Any]] ?? []).map { d in
             TrashEntry(parentDir: d["parent_dir"] as? String ?? "/", name: d["obj_name"] as? String ?? "",
                        isDirectory: d["is_dir"] as? Bool ?? false, size: (d["size"] as? NSNumber)?.int64Value ?? 0,

@@ -254,9 +254,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         switch containerItemIdentifier {
         case .workingSet: return WorkingSetEnumerator(runtime: runtime)
         default:
+            // the trash lists what is in Finder's Trash (finding 151); never noSuchItem (findings 74, 75)
             switch ProviderContainers.answer(for: ItemID(containerItemIdentifier)) {
-            // an empty trash, not noSuchItem: the system retried that forever (findings 74, 75)
-            case .emptyTrash: return EmptyTrashEnumerator()
             case .items(let id): return ContainerEnumerator(container: id, runtime: runtime)
             }
         }

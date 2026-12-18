@@ -129,12 +129,13 @@ extension SyncEngine {
         for c in try await store.openConflicts() {
             let kind: NeedsALookItem.Kind
             switch c.reason {
-            case .editedOnBoth, .nameTaken: kind = .keptBoth
+            case .editedOnBoth, .nameTaken, .savedElsewhere: kind = .keptBoth
             case .deletedOnServerWhileEdited: kind = .keptBoth
             case .uploadRejected: kind = .uploadFailed
             }
             out.append(NeedsALookItem(id: "c\(c.rowID ?? 0)", kind: kind, library: libs[c.repo]?.name ?? c.repo.value, path: c.path,
-                                      copyPath: c.copyPath, itemID: c.itemID.raw, detail: nil, date: c.created))
+                                      copyPath: c.copyPath, itemID: c.itemID.raw,
+                                      detail: c.reason == .savedElsewhere ? NeedsALookItem.theirsTag : nil, date: c.created))
         }
         for e in try await store.journal(states: [.failed]) {
             out.append(NeedsALookItem(id: "j\(e.opID)", kind: libs[e.repo]?.isReadOnly == true ? .readOnlyEdit : .uploadFailed,

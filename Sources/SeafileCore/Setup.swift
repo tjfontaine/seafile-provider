@@ -107,20 +107,17 @@ public enum Setup {
 
 /// What the extension answers for a container the system asks to enumerate.
 public enum ContainerAnswer: Sendable, Equatable {
+    /// The container's children. For the trash: the items in Finder's Trash (finding 151; before that,
+    /// findings 74 and 75 answered an always-empty trash).
     case items(ItemID)
-    /// The trash: always empty. We do not sync a trash (deletes go to the library's own trash on the
-    /// server, which Seafile keeps for its retention period; no item offers "move to trash"), and the
-    /// domain says so (`supportsSyncingTrash = false`). Answering with an empty list rather than an
-    /// error keeps a domain registered before that setting from retrying the trash forever.
-    case emptyTrash
 }
 
 public enum ProviderContainers {
-    /// `NSFileProviderDomain.supportsSyncingTrash`: no. It is on by default (the domain dump showed
-    /// "syncTrash" without our asking), and then the system enumerates the trash container (finding 75).
-    public static let syncsTrash = false
+    /// `NSFileProviderDomain.supportsSyncingTrash`: yes since finding 151. Move to Trash deletes into the
+    /// library trash on the server, Finder's Trash lists those items, and Put Back restores them.
+    public static let syncsTrash = true
 
-    public static func answer(for id: ItemID) -> ContainerAnswer { id == .trash ? .emptyTrash : .items(id) }
+    public static func answer(for id: ItemID) -> ContainerAnswer { .items(id) }
 }
 
 // MARK: error names for logs (review finding 74)

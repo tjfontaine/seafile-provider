@@ -63,6 +63,9 @@ public actor ServerWatch {
         case firstLook
         case libraries(HeadsChange)
         case pushed(RepoID)
+        /// The server refused the account's token (signed out elsewhere, device revoked): told once, at the
+        /// poll that saw it (finding 154: it showed only about 4 minutes later, at Sync Now).
+        case signedOut
     }
 
     let client: SeafileClient
@@ -78,6 +81,8 @@ public actor ServerWatch {
     public private(set) var polls = 0
     /// Whether the server has been answering (finding 137).
     public private(set) var reach = Reachability()
+    /// The server refused the token at the last poll (401): the account is signed out (finding 154).
+    public private(set) var tokenRefused = false
     /// After a first failure, look again this soon, so a blip clears before it shows and a real outage
     /// shows within `Reachability.offlineAfter` (finding 137).
     public let recheck: Duration
@@ -147,11 +152,18 @@ public actor ServerWatch {
         reach.started()
         do { libs = try await client.libraries() } catch {
             reach.failed(error)
+            if case SeafileError.unauthorized = error {
+                // an answer, not an outage: no back-off, and the app shows "Signed out" now (finding 154)
+                delay = pollInterval
+                if !tokenRefused { tokenRefused = true; await signal(.signedOut); return true }
+                return false
+            }
             // offline or the server is down: look again soon once, then back off
             delay = !wasFailing && reach.failingSince != nil ? recheck : min(max(delay, pollInterval) * 2, maxBackoff)
             return false
         }
         reach.succeeded()
+        tokenRefused = false
         delay = pollInterval
         let now = LibraryHeads(libs)
         let before = file.load()

@@ -45,7 +45,7 @@ struct GeneralSettings: View {
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier(A11yID.Settings.startAtLogin)
             } footer: {
-                Text(SettingsText.openAtLoginFooter).font(.callout).foregroundStyle(.secondary)
+                Text(SettingsText.openAtLoginFooter).font(.callout).secondaryText()
             }
             Section("Troubleshooting") {
                 Button("Diagnostics…") { model.show(WindowID.diagnostics) }
@@ -68,14 +68,17 @@ struct AccountsSettings: View {
             VStack(alignment: .leading, spacing: 0) {
                 List(selection: $selected) {
                     ForEach(model.accounts) { a in
-                        // one line each, cut in the middle, full text as a tooltip (finding 144: long names
-                        // wrapped mid-token)
+                        // the name cut at its end so its start stays (finding 152: "Emil…ndon" lost the user
+                        // part), then user and server, then the status; the tooltip adds the full address
+                        // instead of repeating the name (finding 144: names wrapped mid-token)
                         VStack(alignment: .leading) {
-                            Text(a.displayName).lineLimit(1).truncationMode(.middle)
-                            Text(model.line(a)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Text(a.displayName).lineLimit(1).truncationMode(.tail)
+                            Text(AccountRowText.caption(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
+                            Text(model.line(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
                         }
-                        .help(a.displayName)
+                        .help(AccountRowText.help(a))
                         .accessibilityElement(children: .combine)
+                        .accessibilityLabel(AccountSpeech.summary(a.displayName, status: model.line(a)))
                         .accessibilityIdentifier(A11yID.Settings.accountRow(a.id))
                         .tag(a.id)
                     }
@@ -91,17 +94,20 @@ struct AccountsSettings: View {
                     Button { confirmRemove = true } label: { Image(systemName: "minus") }
                         .buttonStyle(.borderless)
                         .disabled(account == nil)
-                        .accessibilityLabel("Remove Account…")
-                        .help("Remove Account…")
+                        // names the selected account, so it isn't a second "Remove Account…" (finding 159c)
+                        .accessibilityLabel(account.map { AccountSpeech.remove($0.displayName) } ?? "Remove Account…")
+                        .help(account.map { AccountSpeech.remove($0.displayName) } ?? "Remove Account…")
                         .accessibilityIdentifier(A11yID.Settings.removeSelected)
                     Spacer()
                 }
                 .padding(6)
             }
             .frame(minWidth: 200, idealWidth: 220, maxWidth: 260)
+            .focusSection() // Tab moves between the list and the account's controls (finding 150)
             Divider()
             if let a = account {
                 AccountDetail(model: model, account: a, remove: { confirmRemove = true })
+                    .focusSection()
             } else {
                 ContentUnavailableView(model.accounts.isEmpty ? "No Accounts" : "No Account Selected", systemImage: "person.crop.circle",
                                        description: Text(model.accounts.isEmpty ? "Choose + to add a Seafile account." : "Choose an account on the left."))
@@ -146,18 +152,21 @@ struct AccountDetail: View {
                     // the host, with the full address in the tooltip (finding 121)
                     Text(account.serverHost).help(account.primaryURL.absoluteString)
                         .accessibilityIdentifier(A11yID.Settings.server(account.id))
-                    Text(model.isSignedOut(account) ? "Signed out" : account.signedInAs).font(.callout).foregroundStyle(.secondary)
+                    Text(model.isSignedOut(account) ? "Signed out" : account.signedInAs).font(.callout).secondaryText()
                 }
                 HStack {
                     if model.isSignedOut(account) {
                         Button("Sign In…") { model.showSignIn(account) } // pre-filled for this account (finding 90)
+                            .accessibilityLabel(AccountSpeech.signIn(account.displayName)) // finding 158
                             .accessibilityIdentifier(A11yID.Settings.signIn(account.id))
                     } else {
                         Button("Sign Out") { Task { await model.signOut(account) } }
+                            .accessibilityLabel(AccountSpeech.signOut(account.displayName))
                             .accessibilityIdentifier(A11yID.Settings.signOut(account.id))
                     }
                     Spacer()
                     Button("Remove Account…", role: .destructive) { remove() }
+                        .accessibilityLabel(AccountSpeech.remove(account.displayName))
                         .accessibilityIdentifier(A11yID.Settings.remove(account.id))
                 }
             }
@@ -173,7 +182,7 @@ struct AccountDetail: View {
                         .accessibilityIdentifier(A11yID.Settings.alternateProblem(account.id))
                 }
             } footer: {
-                Text(AlternateAddress.footer).font(.callout).foregroundStyle(.secondary)
+                Text(AlternateAddress.footer).font(.callout).secondaryText()
             }
             Section {
                 switch load {
@@ -206,18 +215,19 @@ struct AccountDetail: View {
                     }
                     if !libraries.isEmpty {
                         // deleted files are in each library's trash on the website (finding 133)
-                        Menu("Restore Deleted Files") {
+                        Menu("Restore Deleted Files") { // labelled with the account (finding 158)
                             ForEach(libraries, id: \.id.value) { l in
                                 Button(l.name) { model.openTrash(l, account: account) }
                             }
                         }
+                        .accessibilityLabel(AccountSpeech.restoreDeleted(account.displayName))
                         .accessibilityIdentifier(A11yID.Settings.restoreDeleted(account.id))
                     }
                 }
             } header: {
                 Text(SettingsText.librariesHeading)
             } footer: {
-                Text(SettingsText.librariesFooter).font(.callout).foregroundStyle(.secondary)
+                Text(SettingsText.librariesFooter).font(.callout).secondaryText()
             }
         }
         .formStyle(.grouped)

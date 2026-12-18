@@ -4,6 +4,7 @@
 /// and Full Keyboard Access reach them. Window requests no longer start here (finding 100: WindowRouter).
 struct MenuView: View {
     @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -31,29 +32,39 @@ struct MenuView: View {
                            close: { model.clearProblem() })
             }
             Divider()
+            // two rows of buttons at their natural width, so none is cut ("Import Folde…", finding 147)
             HStack {
                 Button("Import Folder…") { model.beginImport() }.disabled(model.accounts.isEmpty)
                     .keyboardShortcut("i")
+                    .fixedSize()
                     .accessibilityIdentifier(A11yID.Menu.importFolder)
                 if !model.accounts.isEmpty { // finding 89
                     Button("Add Account…") { model.showSignIn(nil) }
                         .keyboardShortcut("n")
+                        .fixedSize()
                         .accessibilityIdentifier(A11yID.Menu.addAccount)
                 }
-                Button("Sync Now") { model.syncNow() }.disabled(model.accounts.isEmpty)
-                    .keyboardShortcut("r")
-                    .accessibilityIdentifier(A11yID.Menu.syncNow)
+                Spacer(minLength: 0)
             }
+            .focusSection()
             HStack {
+                // closes the panel: the person asked for something to happen elsewhere (finding 156)
+                Button("Sync Now") { model.syncNow(); dismiss() }.disabled(model.accounts.isEmpty)
+                    .keyboardShortcut("r")
+                    .fixedSize()
+                    .accessibilityIdentifier(A11yID.Menu.syncNow)
                 // Diagnostics lives in Settings › General (finding 129)
                 Button("Settings…") { model.show(WindowID.settings) }
                     .keyboardShortcut(",")
+                    .fixedSize()
                     .accessibilityIdentifier(A11yID.Menu.settings)
-                Spacer()
+                Spacer(minLength: 8)
                 Button("Quit Seafile") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
+                    .fixedSize()
                     .accessibilityIdentifier(A11yID.Menu.quit)
             }
+            .focusSection()
         }
         .padding(14)
         // bordered buttons, so Increase Contrast draws their outlines (Mac HIG baseline)
@@ -61,7 +72,36 @@ struct MenuView: View {
         .frame(minWidth: 320, idealWidth: 360) // grows with larger text (finding 136)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(A11yID.Menu.window)
+        .onAppear { MenuPanelKey.makeKey() }
     }
+}
+
+/// Makes the menu bar extra's panel the key window when it opens, so Tab and the arrow keys reach its
+/// buttons without a click first (finding 150). VERIFY-ON-MAC (handoff VERIFY 80): with a real
+/// keyboard, and with System Settings › Keyboard › Keyboard navigation both on and off.
+@MainActor enum MenuPanelKey {
+    static func makeKey() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50)) // the panel is ordered front after onAppear
+            let all = NSApplication.shared.windows
+            let panel = all.first { $0.isVisible && MenuBarVisibility.isMenuPanel(typeName: String(describing: type(of: $0))) }
+            AppModel.log.notice("menu panel: \(panel.map { String(describing: type(of: $0)) } ?? "none", privacy: .public) of \(all.map { String(describing: type(of: $0)) }.joined(separator: ","), privacy: .public)")
+            if let panel, !panel.isKeyWindow { panel.makeKey() }
+        }
+    }
+}
+
+/// Secondary text that turns primary under Increase Contrast (finding 149), read live from the
+/// environment so a change in System Settings applies at once.
+struct SecondaryText: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View {
+        content.foregroundStyle(contrast == .increased ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
+    }
+}
+
+extension View {
+    func secondaryText() -> some View { modifier(SecondaryText()) }
 }
 
 /// A problem with an icon (not colour alone, finding 134), the action that fixes it, and a close button
@@ -96,29 +136,40 @@ struct AccountBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            // the name on its own line, wrapping rather than truncating (finding 136)
-            Text(account.displayName).font(.headline).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier(A11yID.Menu.accountName(account.id))
-            // "Signed out" whenever it is (finding 91)
-            Text(model.line(account)).font(.callout).foregroundStyle(.secondary)
-                .accessibilityIdentifier(A11yID.Menu.accountStatus(account.id))
+            // name and status read as one element, "My Files, Up to date" (finding 158)
+            VStack(alignment: .leading, spacing: 4) {
+                // the name on its own line, wrapping rather than truncating (finding 136)
+                Text(account.displayName).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(A11yID.Menu.accountName(account.id))
+                // "Signed out" whenever it is (finding 91), "Can't reach the server" (finding 148)
+                Text(model.line(account)).font(.callout).secondaryText()
+                    .accessibilityIdentifier(A11yID.Menu.accountStatus(account.id))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(AccountSpeech.summary(account.displayName, status: model.line(account)))
             // what the person still has to do (findings 73, 76), at a size people read (finding 108)
             ForEach(model.notices[account.id] ?? [], id: \.message) { n in
                 Text(n.message).font(.callout).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier(A11yID.Menu.accountNotice(account.id, step: n.step.rawValue))
                 if let action = n.action, let title = n.button {
                     Button(title) { model.perform(action, account: account) }
+                        .accessibilityLabel(AccountSpeech.itemAction(title, file: account.displayName))
                         .accessibilityIdentifier(A11yID.Menu.accountNoticeButton(account.id, step: n.step.rawValue))
                 }
             }
             HStack {
+                // the visible text stays short; VoiceOver hears which account (finding 158)
                 Button("Open in Finder") { model.openInFinder(account) }
+                    .accessibilityLabel(AccountSpeech.openInFinder(account.displayName))
                     .accessibilityIdentifier(A11yID.Menu.accountFinder(account.id))
                 Button("Open Website") { model.openInBrowser(account) }
+                    .accessibilityLabel(AccountSpeech.openWebsite(account.displayName))
                     .accessibilityIdentifier(A11yID.Menu.accountBrowser(account.id))
             }
         }
+        .focusSection()
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(account.displayName)
         .accessibilityIdentifier(A11yID.Menu.account(account.id))
     }
 }
@@ -140,7 +191,7 @@ struct ImportRow: View {
                     .accessibilityValue(job.progressLine)
                     .accessibilityIdentifier(A11yID.Menu.importJobProgress(job.id))
                 HStack {
-                    Text(job.progressLine).font(.caption).foregroundStyle(.secondary)
+                    Text(job.progressLine).font(.caption).secondaryText()
                     Spacer()
                     Button("Stop") { model.imports.cancel(job.id) }
                         .accessibilityIdentifier(A11yID.Menu.importJobStop(job.id))

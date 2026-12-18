@@ -34,6 +34,8 @@ public enum WatchCommands {
         switch reason {
         case .pushed(let repo): return [.syncLibrary(repo.value)]
         case .libraries, .firstLook: return [.refreshLibraries]
+        // the extension finds the 401 itself when the system starts it; the signal is enough (finding 154)
+        case .signedOut: return []
         }
     }
 }

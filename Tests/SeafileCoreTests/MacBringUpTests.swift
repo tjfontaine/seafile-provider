@@ -161,18 +161,22 @@ import FoundationNetworking
 
     // MARK: 75, 74
 
-    /// Findings 75 and 74: the trash is answered with an empty list, never noSuchItem (-1005), and the
-    /// domain does not declare trash syncing.
-    @Test func f75_trashIsEmptyNotAnError() {
-        #expect(ProviderContainers.answer(for: .trash) == .emptyTrash)
+    /// Findings 75, 74 and 151: the trash is answered with its items (never noSuchItem, -1005), the domain
+    /// syncs the trash, and writable folders and files offer Move to Trash; a trashed item offers Put Back
+    /// and delete. Libraries and read-only items don't offer it.
+    @Test func f151_trashIsSyncedNotAnError() {
+        #expect(ProviderContainers.answer(for: .trash) == .items(.trash))
         #expect(ProviderContainers.answer(for: .root) == .items(.root))
-        #expect(ProviderContainers.syncsTrash == false)
-        // no item offers "move to trash": deletes go to the library's trash on the server
-        for kind in [ProviderItem.Kind.library, .folder, .file] {
-            let i = ProviderItem(id: .mint(), parent: .root, filename: "x", kind: kind, size: 0, mtime: Date(), contentVersion: Data(),
-                                 metadataVersion: Data(), readOnly: false, pinned: false, hasLocalChanges: false, repo: repo, path: "/x", fileID: nil)
-            #expect(!i.capabilities.contains(.trash))
+        #expect(ProviderContainers.syncsTrash == true)
+        func item(_ kind: ProviderItem.Kind, parent: ItemID = .root, readOnly: Bool = false) -> ProviderItem {
+            ProviderItem(id: .mint(), parent: parent, filename: "x", kind: kind, size: 0, mtime: Date(), contentVersion: Data(),
+                         metadataVersion: Data(), readOnly: readOnly, pinned: false, hasLocalChanges: false, repo: repo, path: "/x", fileID: nil)
         }
+        #expect(!item(.library).capabilities.contains(.trash))
+        #expect(item(.folder).capabilities.contains(.trash) && item(.file).capabilities.contains(.trash))
+        #expect(!item(.file, readOnly: true).capabilities.contains(.trash))
+        let inTrash = item(.file, parent: .trash).capabilities
+        #expect(inTrash.contains(.reparent) && inTrash.contains(.delete) && !inTrash.contains(.trash) && !inTrash.contains(.write))
     }
 
     /// Finding 74: error logs name the domain, code and our case, never the payload.

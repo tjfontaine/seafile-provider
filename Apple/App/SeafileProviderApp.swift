@@ -6,14 +6,14 @@ struct SeafileProviderApp: App {
     var body: some Scene {
         // Decision on finding 104 (owner, 2026-12-18): the menu bar extra stays a window, not a menu (it
         // shows progress, notices with buttons and per-account rows), with full keyboard support.
-        MenuBarExtra {
+        MenuBarExtra(isInserted: Bindable(model).menuInserted) {
             MenuView(model: model)
         } label: {
             // our own glyph with a badge per state, never iCloud's (findings 102, 103); the label is
             // built at launch, so it is also where window requests are handled (finding 100)
             Image(nsImage: MenuBarGlyph.image(model.menuBarState))
-                .accessibilityLabel(MenuBarState.accessibilityLabel(model.menuLine))
-                .help(model.menuLine)
+                .accessibilityLabel(model.menuLabel)
+                .help(model.menuHelp ?? "") // never the label again (finding 159b: VoiceOver read it twice)
                 .accessibilityIdentifier(A11yID.Menu.statusItem)
                 .modifier(WindowRouter(model: model))
         }
@@ -82,7 +82,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.servicesProvider = s
         NSUpdateDynamicServices()
         model.notifier.install(model: model)
+        model.checkMenuBarAtLaunch() // also from the label's task; whichever runs first (finding 157)
+        // ⌘W on the last window: hand focus back to the previous app (finding 159d: VoiceOver landed on
+        // the menu panel). VERIFY-ON-MAC (handoff VERIFY 89).
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
+            guard let object = n.object as AnyObject? else { return }
+            let closingID = ObjectIdentifier(object)
+            MainActor.assumeIsolated {
+                let windows = NSApplication.shared.windows
+                guard let closing = windows.first(where: { ObjectIdentifier($0) == closingID }) else { return }
+                let rest = windows.filter { $0 !== closing && $0.isVisible }.map { String(describing: type(of: $0)) }
+                if MenuBarVisibility.hidesAppAfterClosing(String(describing: type(of: closing)), remainingVisible: rest) {
+                    NSApplication.shared.hide(nil)
+                }
+            }
+        }
     }
+    private var closeObserver: NSObjectProtocol?
 
     /// Opening the app again (Finder, Spotlight, the Dock while a window is open) shows Settings, or setup
     /// when there is no account (finding 100: it did nothing, and the menu bar item may be hidden).

@@ -3983,3 +3983,499 @@ enum TruncationMode
   ```swift
   case tail
   ```
+
+## identifier
+
+`appkit/nsuserinterfaceitemidentification/identifier` · macOS ?+
+
+```swift
+var identifier: NSUserInterfaceItemIdentifier? { get set }
+```
+
+## title
+
+`appkit/nswindow/title` · macOS ?+
+
+```swift
+var title: String { get set }
+```
+
+## isVisible
+
+`appkit/nswindow/isvisible` · macOS ?+
+
+```swift
+var isVisible: Bool { get }
+```
+
+## isKeyWindow
+
+`appkit/nswindow/iskeywindow` · macOS ?+
+
+```swift
+var isKeyWindow: Bool { get }
+```
+
+## occlusionState
+
+`appkit/nswindow/occlusionstate-swift.property` · macOS 10.9+
+
+```swift
+var occlusionState: NSWindow.OcclusionState { get }
+```
+
+## makeKey()
+
+`appkit/nswindow/makekey()` · macOS ?+
+
+```swift
+func makeKey()
+```
+
+## NSWindow.OcclusionState
+
+`appkit/nswindow/occlusionstate-swift.struct` · macOS 10.9+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct OcclusionState
+```
+
+- macOS 10.9+ · `appkit/nswindow/occlusionstate-swift.struct/visible`
+
+  ```swift
+  static var visible: NSWindow.OcclusionState { get }
+  ```
+
+- macOS 10.9+ · `appkit/nswindow/occlusionstate-swift.struct/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: UInt)
+  ```
+
+## NSUserInterfaceItemIdentifier
+
+`appkit/nsuserinterfaceitemidentifier` · macOS ?+
+
+Conforms to / inherits from: Equatable, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+struct NSUserInterfaceItemIdentifier
+```
+
+- macOS ?+ · `appkit/nsuserinterfaceitemidentifier/init(_:)`
+
+  ```swift
+  init(_ rawValue: String)
+  ```
+
+- macOS ?+ · `appkit/nsuserinterfaceitemidentifier/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: String)
+  ```
+
+## keyCode
+
+`appkit/nsevent/keycode` · macOS ?+
+
+```swift
+var keyCode: UInt16 { get }
+```
+
+## window
+
+`appkit/nsevent/window` · macOS ?+
+
+```swift
+weak var window: NSWindow? { get }
+```
+
+## NSEvent.EventTypeMask
+
+`appkit/nsevent/eventtypemask` · macOS ?+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct EventTypeMask
+```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/any`
+
+  ```swift
+  static var any: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/leftmousedown`
+
+  ```swift
+  static var leftMouseDown: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/leftmousedragged`
+
+  ```swift
+  static var leftMouseDragged: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/leftmouseup`
+
+  ```swift
+  static var leftMouseUp: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/rightmousedown`
+
+  ```swift
+  static var rightMouseDown: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/rightmousedragged`
+
+  ```swift
+  static var rightMouseDragged: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/rightmouseup`
+
+  ```swift
+  static var rightMouseUp: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/othermousedown`
+
+  ```swift
+  static var otherMouseDown: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/othermousedragged`
+
+  ```swift
+  static var otherMouseDragged: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/othermouseup`
+
+  ```swift
+  static var otherMouseUp: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/mouseentered`
+
+  ```swift
+  static var mouseEntered: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/mousemoved`
+
+  ```swift
+  static var mouseMoved: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/mouseexited`
+
+  ```swift
+  static var mouseExited: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/keydown`
+
+  ```swift
+  static var keyDown: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/keyup`
+
+  ```swift
+  static var keyUp: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.5+ · `appkit/nsevent/eventtypemask/magnify`
+
+  ```swift
+  static var magnify: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.8+ · `appkit/nsevent/eventtypemask/smartmagnify`
+
+  ```swift
+  static var smartMagnify: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.5+ · `appkit/nsevent/eventtypemask/swipe`
+
+  ```swift
+  static var swipe: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.5+ · `appkit/nsevent/eventtypemask/rotate`
+
+  ```swift
+  static var rotate: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.5+ · `appkit/nsevent/eventtypemask/gesture`
+
+  ```swift
+  static var gesture: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.12+ · `appkit/nsevent/eventtypemask/directtouch`
+
+  ```swift
+  static var directTouch: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/tabletpoint`
+
+  ```swift
+  static var tabletPoint: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/tabletproximity`
+
+  ```swift
+  static var tabletProximity: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.10+ · `appkit/nsevent/eventtypemask/pressure`
+
+  ```swift
+  static var pressure: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/scrollwheel`
+
+  ```swift
+  static var scrollWheel: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS 10.15+ · `appkit/nsevent/eventtypemask/changemode`
+
+  ```swift
+  static var changeMode: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/appkitdefined`
+
+  ```swift
+  static var appKitDefined: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/applicationdefined`
+
+  ```swift
+  static var applicationDefined: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/cursorupdate`
+
+  ```swift
+  static var cursorUpdate: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/flagschanged`
+
+  ```swift
+  static var flagsChanged: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/periodic`
+
+  ```swift
+  static var periodic: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/systemdefined`
+
+  ```swift
+  static var systemDefined: NSEvent.EventTypeMask { get }
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: UInt64)
+  ```
+
+- macOS ?+ · `appkit/nsevent/eventtypemask/init(type:)`
+
+  ```swift
+  init(type: NSEvent.EventType)
+  ```
+
+- macOS 26.0+ · `appkit/nsevent/eventtypemask/mousecancelled`
+
+  ```swift
+  static var mouseCancelled: NSEvent.EventTypeMask { get }
+  ```
+
+## addLocalMonitorForEvents(matching:handler:)
+
+`appkit/nsevent/addlocalmonitorforevents(matching:handler:)` · macOS 10.6+
+
+```swift
+class func addLocalMonitorForEvents(matching mask: NSEvent.EventTypeMask, handler block: @escaping (NSEvent) -> NSEvent?) -> Any?
+```
+
+## removeMonitor(_:)
+
+`appkit/nsevent/removemonitor(_:)` · macOS 10.6+
+
+```swift
+class func removeMonitor(_ eventMonitor: Any)
+```
+
+## windows
+
+`appkit/nsapplication/windows` · macOS ?+
+
+```swift
+var windows: [NSWindow] { get }
+```
+
+## init(isInserted:content:label:)
+
+`swiftui/menubarextra/init(isinserted:content:label:)` · macOS 13.0+
+
+```swift
+nonisolated init(isInserted: Binding<Bool>, @ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+```
+
+## dismiss
+
+`swiftui/environmentvalues/dismiss` · Mac Catalyst 15.0+, macOS 12.0+
+
+```swift
+var dismiss: DismissAction { get }
+```
+
+## colorSchemeContrast
+
+`swiftui/environmentvalues/colorschemecontrast` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+var colorSchemeContrast: ColorSchemeContrast { get }
+```
+
+## ColorSchemeContrast
+
+`swiftui/colorschemecontrast` · Mac Catalyst 13.0+, macOS 10.15+
+
+Conforms to / inherits from: CaseIterable, Equatable, Hashable, Sendable, SendableMetatype
+
+```swift
+enum ColorSchemeContrast
+```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/colorschemecontrast/standard`
+
+  ```swift
+  case standard
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `swiftui/colorschemecontrast/increased`
+
+  ```swift
+  case increased
+  ```
+
+- Mac Catalyst 14.0+ · `swiftui/colorschemecontrast/init(_:)`
+
+  ```swift
+  init?(_ uiAccessibilityContrast: UIAccessibilityContrast)
+  ```
+
+## DismissAction
+
+`swiftui/dismissaction` · Mac Catalyst 15.0+, macOS 12.0+
+
+Conforms to / inherits from: Sendable, SendableMetatype
+
+```swift
+@MainActor @preconcurrency struct DismissAction
+```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `swiftui/dismissaction/callasfunction()`
+
+  ```swift
+  @MainActor @preconcurrency func callAsFunction()
+  ```
+
+## borderedProminent
+
+`swiftui/primitivebuttonstyle/borderedprominent` · Mac Catalyst 15.0+, macOS 12.0+
+
+```swift
+@export(implementation) nonisolated static var borderedProminent: BorderedProminentButtonStyle { get }
+```
+
+## focusSection()
+
+`swiftui/view/focussection()` · macOS 13.0+
+
+```swift
+nonisolated func focusSection() -> some View
+
+```
+
+## onDisappear(perform:)
+
+`swiftui/view/ondisappear(perform:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func onDisappear(perform action: (() -> Void)? = nil) -> some View
+
+```
+
+## fixedSize()
+
+`swiftui/view/fixedsize()` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+@export(implementation) nonisolated func fixedSize() -> some View
+
+```
+
+## init(_:)
+
+`swiftui/bindable/init(_:)` · Mac Catalyst 17.0+, macOS 14.0+
+
+```swift
+init(_ wrappedValue: Value)
+```
+
+## init(minLength:)
+
+`swiftui/spacer/init(minlength:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+init(minLength: CGFloat? = nil)
+```
+
+## hide(_:)
+
+`appkit/nsapplication/hide(_:)` · macOS ?+
+
+```swift
+func hide(_ sender: Any?)
+```
+
+## willCloseNotification
+
+`appkit/nswindow/willclosenotification` · macOS ?+
+
+```swift
+class let willCloseNotification: NSNotification.Name
+```
+
+## accessibilityActions(_:)
+
+`swiftui/view/accessibilityactions(_:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+nonisolated func accessibilityActions<Content>(@ContentBuilder _ content: () -> Content) -> some View where Content : View
+
+```

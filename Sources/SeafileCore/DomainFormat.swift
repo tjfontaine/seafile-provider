@@ -6,11 +6,13 @@ import Foundation
 /// failing. The app records the format per account and brings older domains up to date once, at launch.
 public enum DomainFormat {
     /// 1: before finding 75 (trash syncing on). 2: no trash syncing; re-imported once (findings 75, 78, 82).
-    public static let current = 2
+    /// 3: trash syncing on again, backed by the library trash (finding 151); re-added and re-imported once.
+    public static let current = 3
 
     /// The app's per-account record (its own defaults).
     public static func key(_ accountID: String) -> String { "domainFormat.\(accountID)" }
-    public static func escalatedKey(_ accountID: String) -> String { "domainFormat.\(accountID).reset" }
+    /// Per format: a domain reset for format 2 may be reset once more for format 3 (finding 151).
+    public static func escalatedKey(_ accountID: String) -> String { "domainFormat.\(accountID).reset.\(current)" }
 
     public enum Step: String, Sendable, Equatable {
         /// `NSFileProviderManager.add` again with the current properties, in place: the domain stays on,

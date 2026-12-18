@@ -115,6 +115,20 @@ Provider domain, shows the status the extension writes, and runs folder imports.
 (sync now, pin, retry, dismiss, hide libraries) through a command inbox file plus a working-set signal, so
 nothing is lost if the extension isn't running.
 
+### Platform limits in the app
+
+- **A hidden menu bar item** (finding 157). macOS 26 lets a person hide any app's item under System
+  Settings › Menu Bar. No API reports that switch. The app infers it from its own status bar window
+  (`NSStatusBarWindow` visible and not occluded) and logs what it saw. When that reads hidden at launch
+  and there are accounts, Settings opens, as a reopen does. When the window can't be found, the app does
+  nothing (no Settings at every login on a guess). On reopen it removes and re-adds the item
+  (`MenuBarExtra(isInserted:)`). Whether a re-added item shows again after the person turned it back on
+  is to be measured (handoff VERIFY 87). If it doesn't, turning the item back on needs a relaunch.
+- **Keyboard navigation** (finding 150). Tab reaches buttons, checkboxes and pop-up menus only when
+  System Settings › Keyboard › Keyboard navigation is on; otherwise it moves between text fields and
+  lists only. The app adds focus sections (each account, each footer row, the Settings list and detail)
+  and makes the menu panel key when it opens, but cannot change that setting.
+
 ## Security model
 
 - Account tokens live only in the keychain (data-protection keychain, shared access group). Never in files,
@@ -158,4 +172,17 @@ The client works with a stock Seafile server. These make it better; none is requ
   - malformed id: `400`.
   The client turns the 409 into a conflict and keeps both copies (the server's stays; the local one is uploaded
   under a conflict name).
+  What is guaranteed, with and without it (finding 153):
+  - With the extension (patch 0008), nothing is overwritten: an update whose base isn't the current version is
+    refused at commit time, and the client keeps both (the server's version keeps the name).
+  - Without it, a version saved elsewhere between the client's check and its commit is replaced by ours, but
+    it is not lost. After every update the client reads the library's commit chain (not the file history API,
+    which scans a fixed number of commits). Every version between the one it edited and its own is committed
+    again beside the file, named after whoever saved it and when (`name (editor, date).ext`), from the same
+    file object, so the bytes are theirs. Each copy gets a Needs a Look "kept both" item and the batched
+    notification. Journal recovery runs the same check again before an interrupted update is finished, and a
+    version already in the folder under any name (an earlier copy, or Seafile's own SFConflict copy) is not
+    copied twice. Nothing is deleted. The window itself is one round trip: the version is checked again just
+    before the commit. The remaining difference is who holds the name: without the extension the latest
+    commit (ours) does; with it, the server's version does.
 - **Video thumbnails** (server option + ffmpeg) for Finder previews of videos.

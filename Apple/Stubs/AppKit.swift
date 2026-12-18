@@ -17,6 +17,36 @@ public typealias NSRect = CGRect
 
 @MainActor open class NSWindow: NSResponder {
     public override init() { stub() }
+    open var identifier: NSUserInterfaceItemIdentifier? { get { stub() } set { stub() } }
+    open var title: String { get { stub() } set { stub() } }
+    open var isVisible: Bool { stub() }
+    open var isKeyWindow: Bool { stub() }
+    open var occlusionState: NSWindow.OcclusionState { stub() }
+    open func makeKey() { stub() }
+    nonisolated public static let willCloseNotification = Notification.Name("NSWindowWillCloseNotification")
+    public struct OcclusionState: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let visible = Self(rawValue: 1 << 1)
+    }
+}
+
+public struct NSUserInterfaceItemIdentifier: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+}
+
+@MainActor open class NSEvent: NSObject {
+    open var keyCode: UInt16 { stub() }
+    open var window: NSWindow? { stub() }
+    public struct EventTypeMask: OptionSet, Sendable {
+        public let rawValue: UInt64
+        public init(rawValue: UInt64) { self.rawValue = rawValue }
+        public static let keyDown = Self(rawValue: 1 << 10)
+    }
+    open class func addLocalMonitorForEvents(matching mask: NSEvent.EventTypeMask, handler block: @escaping (NSEvent) -> NSEvent?) -> Any? { stub() }
+    open class func removeMonitor(_ eventMonitor: Any) { stub() }
 }
 
 @MainActor public protocol NSApplicationDelegate: NSObjectProtocol {
@@ -64,7 +94,9 @@ open class NSBezierPath: NSObject {
 @MainActor open class NSApplication: NSResponder {
     public static var shared: NSApplication { stub() }
     nonisolated public static let didBecomeActiveNotification = Notification.Name("NSApplicationDidBecomeActiveNotification")
+    open func hide(_ sender: Any?) { stub() }
     open var keyWindow: NSWindow? { stub() }
+    open var windows: [NSWindow] { stub() }
     open var servicesProvider: AnyObject? { get { stub() } set { stub() } }
     open func terminate(_ sender: Any?) { stub() }
     open func activate() { stub() }

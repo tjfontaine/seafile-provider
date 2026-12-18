@@ -113,20 +113,3 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
         Task { done.value((try? await rt.engine().currentAnchor()).map(Paging.anchor)) }
     }
 }
-
-/// The trash: always empty (findings 74, 75). We do not sync a trash: deletes go to the library's own trash
-/// on the server, no item offers "move to trash", and the domain sets `supportsSyncingTrash = false`. A
-/// domain registered before that setting still asks; an empty answer ends its retries.
-final class EmptyTrashEnumerator: NSObject, NSFileProviderEnumerator, @unchecked Sendable {
-    static let anchor = NSFileProviderSyncAnchor(rawValue: Data("empty-trash".utf8))
-    func invalidate() {}
-    func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-        observer.finishEnumerating(upTo: nil)
-    }
-    func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
-        observer.finishEnumeratingChanges(upTo: Self.anchor, moreComing: false)
-    }
-    func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
-        completionHandler(Self.anchor)
-    }
-}

@@ -65,6 +65,13 @@ final class AppWatcher {
     /// The app was activated, or the person asked: look now.
     func pollNow() { each { await $0.resume() } }
 
+    /// Accounts whose token the server refused at the last poll (finding 154).
+    func tokenRefused() async -> Set<String> {
+        var out: Set<String> = []
+        for (id, w) in watches where await w.tokenRefused { out.insert(id) }
+        return out
+    }
+
     /// Accounts whose server hasn't answered for a while (finding 137).
     func unreachable(now: Date = Date()) async -> Set<String> {
         var out: Set<String> = []

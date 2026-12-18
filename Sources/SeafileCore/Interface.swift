@@ -34,6 +34,34 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
 
     /// For VoiceOver and the tooltip: "Seafile: <the menu's summary line>".
     public static func accessibilityLabel(_ line: String) -> String { "Seafile: \(line)" }
+
+    /// The overall state in words (finding 148: the label said "6 accounts" in every state).
+    public func phrase(needsALook: Int) -> String {
+        switch self {
+        case .notSetUp: "not set up"
+        case .signedOut: "signed out"
+        case .needsALook: Wording.needsALook(needsALook)
+        case .offline: "can't reach the server"
+        case .syncing: "syncing"
+        case .upToDate: "up to date"
+        }
+    }
+
+    /// The menu bar item's VoiceOver label (finding 159b): the overall state only, the one the glyph
+    /// shows, "Seafile: up to date", "Seafile: 1 needs a look".
+    public func title(needsALook: Int) -> String { "Seafile: " + phrase(needsALook: needsALook) }
+
+    /// Its tooltip, adding what the label lacks; nil with one account, so it repeats nothing.
+    public static func help(accounts: Int) -> String? { accounts > 1 ? Wording.count(accounts, "account") : nil }
+}
+
+/// Accounts whose server isn't answering (finding 148): one account's watcher seeing it means every
+/// account on that server is unreachable, whether or not its own poll has failed yet.
+public enum ServerReach {
+    public static func spread(_ unreachable: Set<String>, accounts: [AccountConfig]) -> Set<String> {
+        let down = Set(accounts.filter { unreachable.contains($0.id) }.map { AccountMatch.key($0.primaryURL) })
+        return unreachable.union(accounts.filter { down.contains(AccountMatch.key($0.primaryURL)) }.map(\.id))
+    }
 }
 
 // MARK: relative times (finding 106)
@@ -76,12 +104,35 @@ public struct Confirmation: Sendable, Equatable {
 }
 
 extension NeedsALookItem {
+    /// The row's second line (finding 155): the account for an account-level item (sign in), else the
+    /// library and path. It read "· /" for the sign-in row.
+    public func locationLine(accountName: String) -> String {
+        switch kind {
+        case .signInNeeded: accountName
+        case .encryptedLibrary: library
+        default: library.isEmpty ? path : "\(library) · \(path)"
+        }
+    }
+
+    /// What a row's buttons name for VoiceOver (finding 158): the file, else the library or account.
+    public func speechSubject(accountName: String) -> String {
+        switch kind {
+        case .signInNeeded: return accountName
+        case .encryptedLibrary: return library
+        default:
+            let f = fileName
+            return f.isEmpty || f == "/" ? (library.isEmpty ? accountName : library) : f
+        }
+    }
+
+    /// `detail` of a kept-both item whose copy holds the server's version (finding 153).
+    public static let theirsTag = "theirs"
     public var fileName: String { (path as NSString).lastPathComponent }
 
     /// The second line: the kept copy's name for keptBoth (finding 122: it was stored but never shown).
     public var detailLine: String? {
         switch kind {
-        case .keptBoth: copyPath.map { "Your version: “\(($0 as NSString).lastPathComponent)”" }
+        case .keptBoth: copyPath.map { "\(detail == Self.theirsTag ? "Their version" : "Your version"): “\(($0 as NSString).lastPathComponent)”" }
         case .uploadFailed: "Seafile will keep trying. Choose Try Again to try now."
         default: nil
         }
@@ -109,6 +160,27 @@ public struct UserNotice: Sendable, Equatable {
     public let body: String
     public let action: Action?
     public let button: String?
+
+    /// The notification category, a stable id per action (finding 155: it was built from the button's
+    /// title, "seafile.Sign In…"). Nil: no button.
+    public var categoryID: String? {
+        guard button != nil, let action else { return nil }
+        return Self.category(action)
+    }
+
+    static func category(_ a: Action) -> String? {
+        switch a {
+        case .signIn: "seafile.signIn"
+        case .retry: "seafile.retry"
+        case .showInFinder: "seafile.showInFinder"
+        case .openApp: nil
+        }
+    }
+
+    /// Every category with its button's title, registered once at launch.
+    public static let categories: [(id: String, button: String)] = [
+        ("seafile.signIn", "Sign In…"), ("seafile.retry", "Try Again"), ("seafile.showInFinder", "Show in Finder"),
+    ]
 }
 
 /// Decides which notifications to send from successive status snapshots (finding 109; owner decision):
@@ -371,7 +443,8 @@ extension WebLinks {
         return c?.url
     }
 
-    public static let deletedFilesNote = "Files you delete are kept in the library's trash on the server for a while. You can restore them from the website."
+    /// Finding 151: Move to Trash goes to the library trash, and Put Back restores from it.
+    public static let deletedFilesNote = "Items you move to the Trash are kept in the library's trash on the server. Put Back restores them. After you empty the Trash, you can still restore them from the website for a while."
 }
 
 // MARK: Finder action sheet (findings 132, 134)
@@ -583,7 +656,10 @@ public struct Reachability: Sendable, Equatable {
 extension StatusSnapshot {
     /// The status as shown: when the app's watcher can't reach the server, an "Up to date" or "Syncing"
     /// file from the extension is out of date (finding 137).
-    public func shown(serverUnreachable: Bool) -> StatusSnapshot {
+    /// `tokenRefused`: the app's watcher got a 401 for the account (finding 154): signed out now, whatever
+    /// the extension last wrote.
+    public func shown(serverUnreachable: Bool, tokenRefused: Bool = false) -> StatusSnapshot {
+        if tokenRefused { var s = self; s.state = .signedOut; return s }
         guard serverUnreachable, state == .upToDate || state == .syncing || state == .paused else { return self }
         var s = self
         s.state = .offline
@@ -616,4 +692,79 @@ extension Wording {
     public static func needsALookButton(_ n: Int) -> String {
         "\(n) \(n == 1 ? "Item Needs" : "Items Need") a Look…"
     }
+}
+
+// MARK: Mac HIG part 2 and re-test of 50ac55b (findings 146, 157, 158)
+
+/// Keys on "Seafile is ready" after an account was added (finding 146): Escape, Return and Enter all mean
+/// Done there; nothing is left to cancel.
+/// At "Seafile is ready", Escape, Return and Enter mean Done (finding 146): the keys reached nothing
+/// there, because no control held focus.
+public enum OnboardingKeys {
+    public static let escape: UInt16 = 53, returnKey: UInt16 = 36, enter: UInt16 = 76
+    public static func meansDone(keyCode: UInt16) -> Bool { [escape, returnKey, enter].contains(keyCode) }
+    /// The setup window, as AppKit names SwiftUI's Window("Set Up Seafile", id: "onboarding"): its
+    /// identifier starts with the scene id ("onboarding-AppWindow-1"), its title is the scene's.
+    public static let windowTitle = "Set Up Seafile"
+    public static func isOnboardingWindow(identifier: String?, title: String, sceneID: String = "onboarding") -> Bool {
+        if let i = identifier, i == sceneID || i.hasPrefix(sceneID + "-") { return true }
+        return title == windowTitle
+    }
+}
+
+/// Whether the menu bar item can be seen (finding 157: with it hidden under System Settings › Menu Bar ›
+/// Menu Bar Controls, a fresh launch showed nothing at all). macOS documents no signal for that switch;
+/// what the app can see is whether it has a status bar window and whether that window is visible.
+/// VERIFY-ON-MAC (handoff VERIFY 87): the app logs both, shown and hidden.
+public enum MenuBarVisibility: String, Sendable, Equatable {
+    case visible, hidden, unknown
+
+    /// `statusWindows`: whether each of the app's status bar windows is visible; nil when the app's
+    /// windows couldn't be read. No status window found at all is unknown too: the class name is
+    /// private, and a wrong guess must not open Settings at every login.
+    public static func judge(statusWindows: [Bool]?) -> MenuBarVisibility {
+        guard let w = statusWindows, !w.isEmpty else { return .unknown }
+        return w.contains(true) ? .visible : .hidden
+    }
+
+    /// The app's own windows, by class name (private AppKit and SwiftUI classes, so matched loosely).
+    public static func isStatusWindow(typeName: String) -> Bool { typeName.contains("NSStatusBarWindow") }
+
+    /// Closing the app's last real window (Settings with ⌘W) hides the app, so focus goes back to the app
+    /// the person was using instead of to the menu bar panel (finding 159d). `closing` and `remaining`
+    /// are class names; the status item and the menu panel don't count as windows a person works in.
+    public static func hidesAppAfterClosing(_ closing: String, remainingVisible: [String]) -> Bool {
+        if isStatusWindow(typeName: closing) || isMenuPanel(typeName: closing) { return false }
+        return remainingVisible.allSatisfy { isStatusWindow(typeName: $0) || isMenuPanel(typeName: $0) }
+    }
+    /// The menu bar extra's panel (finding 150: made key when it opens so the keyboard reaches it).
+    public static func isMenuPanel(typeName: String) -> Bool {
+        typeName.contains("MenuBarExtraWindow") || typeName.contains("MenuBarExtraPanel")
+    }
+
+    /// At launch, with accounts: a hidden item means the app would be invisible, so Settings opens, as a
+    /// reopen does. Unknown leaves it: opening Settings at every login would be worse.
+    public var opensSettingsAtLaunch: Bool { self == .hidden }
+}
+
+/// What VoiceOver reads for an account in the menu (finding 158): its buttons name the account, so 7
+/// accounts don't give 14 identical "Open in Finder" buttons; name and status are one element.
+public enum AccountSpeech {
+    public static func openInFinder(_ name: String) -> String { "Open \(name) in Finder" }
+    public static func openWebsite(_ name: String) -> String { "Open \(name) on the Website" }
+    public static func summary(_ name: String, status: String) -> String { "\(name), \(status)" }
+    public static func signOut(_ name: String) -> String { "Sign Out of \(name)" }
+    public static func signIn(_ name: String) -> String { "Sign In to \(name)" }
+    public static func remove(_ name: String) -> String { "Remove \(name)…" }
+    public static func restoreDeleted(_ name: String) -> String { "Restore Deleted Files in \(name)" }
+    public static func rescan(_ name: String) -> String { "Rescan \(name)" }
+    /// A Needs a Look row's action names the file it acts on.
+    public static func itemAction(_ title: String, file: String) -> String { "\(title): \(file)" }
+}
+
+/// An account row in Settings (finding 152): the tooltip adds what the row can't show, the user and the
+/// full server address, instead of repeating the name.
+public enum AccountRowText {
+    public static func help(_ a: AccountConfig) -> String { "\(a.username) on \(a.primaryURL.absoluteString)" }
+    public static func caption(_ a: AccountConfig) -> String { "\(a.username) · \(a.serverHost)" }
 }

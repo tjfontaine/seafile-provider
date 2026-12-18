@@ -28,6 +28,8 @@ struct OnboardingView: View {
     @FocusState private var passwordFocused: Bool
     /// The server check or sign-in in progress; Cancel and Escape stop it (Mac re-test 113b).
     @State private var work: Task<Void, Never>?
+    /// The key monitor that makes Escape, Return and Enter mean Done once the account is added.
+    @State private var doneKeys: DoneKeyMonitor?
 
     /// Where the message goes: under the server address, or under the sign-in fields.
     struct Problem: Equatable {
@@ -59,7 +61,7 @@ struct OnboardingView: View {
                 }
                 problemRow(.server)
                 if let s = summary {
-                    Text("Seafile \(s.version)").font(.callout).foregroundStyle(.secondary)
+                    Text("Seafile \(s.version)").font(.callout).secondaryText()
                         .accessibilityIdentifier(A11yID.Onboarding.serverSummary)
                 }
             }
@@ -72,12 +74,12 @@ struct OnboardingView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         TextField(OnboardingText.deviceName, text: $deviceName)
                             .accessibilityIdentifier(A11yID.Onboarding.deviceName)
-                        Text(OnboardingText.deviceNameFooter).font(.callout).foregroundStyle(.secondary)
+                        Text(OnboardingText.deviceNameFooter).font(.callout).secondaryText()
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         TextField("Other address for this server", text: $alternate, prompt: Text("Optional"))
                             .accessibilityIdentifier(A11yID.Onboarding.alternate)
-                        Text(AlternateAddress.footer).font(.callout).foregroundStyle(.secondary)
+                        Text(AlternateAddress.footer).font(.callout).secondaryText()
                     }
                     if alternate.lowercased().hasPrefix("http://") {
                         Toggle("Allow plain http for this address", isOn: $allowHTTPAlternate)
@@ -87,7 +89,9 @@ struct OnboardingView: View {
                 } label: {
                     Button("Options") { showOptions.toggle() }
                         .buttonStyle(.borderless)
-                        .accessibilityValue(showOptions ? "expanded" : "collapsed")
+                        // the disclosure group reports expanded or collapsed itself; a value here made
+                        // VoiceOver say it twice ("collapsed Options, collapsed", finding 159e)
+                        .accessibilityLabel("Options")
                         .accessibilityIdentifier(A11yID.Onboarding.options)
                 }
             }
@@ -130,7 +134,7 @@ struct OnboardingView: View {
                         Toggle(SettingsText.openAtLogin, isOn: Binding(get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
                             .toggleStyle(.checkbox)
                             .accessibilityIdentifier(A11yID.Onboarding.startAtLogin)
-                        Text(SettingsText.openAtLoginFooter).font(.callout).foregroundStyle(.secondary)
+                        Text(SettingsText.openAtLoginFooter).font(.callout).secondaryText()
                     }
                     ForEach(model.notices[a.id] ?? [], id: \.message) { n in
                         Text(n.message).fixedSize(horizontal: false, vertical: true) // body size (finding 108)
@@ -144,7 +148,7 @@ struct OnboardingView: View {
                         Text(OnboardingText.ready).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier(A11yID.Onboarding.ready)
                     }
-                    Text(WebLinks.deletedFilesNote).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(WebLinks.deletedFilesNote).font(.callout).secondaryText().fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier(A11yID.Onboarding.deletedFilesNote) // finding 133
                     HStack {
                         Spacer()
@@ -152,6 +156,7 @@ struct OnboardingView: View {
                             .accessibilityIdentifier(A11yID.Onboarding.openInFinder)
                         Button("Done") { finish() }
                             .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.borderedProminent) // the default button, drawn as one (finding 146)
                             .accessibilityIdentifier(A11yID.Onboarding.done)
                     }
                 }
@@ -171,6 +176,9 @@ struct OnboardingView: View {
         // shortcut alone didn't close the window)
         .onExitCommand { if added == nil { cancel() } else { finish() } }
         .onAppear { prefill(model.signInAccount) }
+        // at "Seafile is ready" no field holds focus, so Return and Escape reached nothing (finding 146)
+        .onChange(of: added != nil) { _, ready in ready ? installDoneKeys() : removeDoneKeys() }
+        .onDisappear { removeDoneKeys() }
         .onChange(of: model.signInRequest) { _, _ in prefill(model.signInAccount) }
         // plain http only after the secure address failed, as a warning (finding 112)
         .confirmationDialog(OnboardingText.insecureTitle, isPresented: $offerPlainHTTP, titleVisibility: .visible) {
@@ -229,6 +237,13 @@ struct OnboardingView: View {
         dismissWindow(id: WindowID.onboarding)
     }
 
+    func installDoneKeys() {
+        guard doneKeys == nil else { return }
+        doneKeys = DoneKeyMonitor { finish() }
+    }
+
+    func removeDoneKeys() { doneKeys?.stop(); doneKeys = nil }
+
     /// Done: notifications are asked for here, at the end of setup, never at launch (finding 109).
     func finish() {
         work = nil
@@ -286,5 +301,25 @@ struct OnboardingView: View {
             AppModel.log.error("sign in: \(Redact.code(error), privacy: .public)")
             problem = Problem(place: .signIn, message: SignInProblem.message(error, host: serverHost))
         }
+    }
+}
+
+/// A local key monitor for the setup window only. VERIFY-ON-MAC (handoff VERIFY 76).
+@MainActor final class DoneKeyMonitor {
+    private var token: Any?
+
+    init(done: @escaping @MainActor () -> Void) {
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard OnboardingKeys.meansDone(keyCode: event.keyCode), let w = event.window,
+                  OnboardingKeys.isOnboardingWindow(identifier: w.identifier?.rawValue, title: w.title, sceneID: WindowID.onboarding)
+            else { return event }
+            done()
+            return nil
+        }
+    }
+
+    func stop() {
+        if let token { NSEvent.removeMonitor(token) }
+        token = nil
     }
 }

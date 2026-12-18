@@ -30,7 +30,7 @@ struct ImportView: View {
                 .accessibilityIdentifier(A11yID.Import.destination)
             } footer: {
                 // Finder's Services menu is hard to find (finding 128)
-                Text(ImportText.tip).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(ImportText.tip).font(.callout).secondaryText().fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier(A11yID.Import.tip)
             }
             HStack {

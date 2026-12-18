@@ -87,6 +87,8 @@ public struct UploadOptions: Sendable {
     public var mtime: Date?
     /// Called with the bytes of each request body the server accepted (review finding 40).
     public var progress: (@Sendable (Int64) -> Void)?
+    /// Test seam (finding 153): runs after the version check, before the update is posted.
+    public var beforePost: (@Sendable () async throws -> Void)?
     public init() {}
 }
 
@@ -140,6 +142,7 @@ extension SeafileClient {
         }
         if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
         let url = try await link(isUpdate ? "update" : "upload", repo, dir)
+        try await options.beforePost?()
         let q = [URLQueryItem(name: "ret-json", value: "1")]
 
         var last: HTTPResponse

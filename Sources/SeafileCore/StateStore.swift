@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 5
+    public static let schemaVersion: Int64 = 6
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -35,7 +35,11 @@ public actor StateStore {
         CREATE TABLE IF NOT EXISTS conflicts(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL,
             repo TEXT NOT NULL, path TEXT NOT NULL, copy_path TEXT, reason TEXT NOT NULL, created REAL NOT NULL,
             resolved INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS trashed(item_id TEXT PRIMARY KEY, repo TEXT NOT NULL, path TEXT NOT NULL,
+            is_dir INTEGER NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, fs_id TEXT, commit_id TEXT,
+            trashed_at REAL NOT NULL);
         """)
+        // v6: trashed, items moved to Finder's Trash (finding 151; the table above, created if missing)
         // v2: items.path_key (NFC of path) with UNIQUE(repo, path_key): one id per path, whatever the
         // normalization of the server's bytes (review finding 3; the identity map keeps the same invariant).
         let cols = try db.query("PRAGMA table_info(items)").compactMap { $0[1].text }
@@ -361,7 +365,10 @@ public struct ChangeAnchor: Sendable, Equatable {
 
 /// A conflict the person may want to look at (the menu's "Needs a look" list). Nothing is lost: both copies exist.
 public struct ConflictRecord: Sendable, Equatable {
-    public enum Reason: String, Sendable { case editedOnBoth, deletedOnServerWhileEdited, nameTaken, uploadRejected }
+    public enum Reason: String, Sendable { case editedOnBoth, deletedOnServerWhileEdited, nameTaken, uploadRejected
+        /// A server version our commit replaced, put back beside ours (finding 153): the copy is theirs.
+        case savedElsewhere
+    }
     public var rowID: Int64?
     public var itemID: ItemID
     public var repo: RepoID

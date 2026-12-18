@@ -19,10 +19,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         self.model = model
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        // one category per button title, so each notification shows the right one
-        let buttons = ["Sign In…", "Try Again", "Show in Finder"]
-        center.setNotificationCategories(Set(buttons.map { b in
-            UNNotificationCategory(identifier: "seafile.\(b)", actions: [UNNotificationAction(identifier: Self.actionButton, title: b, options: [.foreground])],
+        // one category per action, with stable ids (finding 155), so each notification shows the right button
+        center.setNotificationCategories(Set(UserNotice.categories.map { c in
+            UNNotificationCategory(identifier: c.id, actions: [UNNotificationAction(identifier: Self.actionButton, title: c.button, options: [.foreground])],
                                    intentIdentifiers: [])
         }))
     }
@@ -58,7 +57,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         c.title = n.title
         c.body = n.body
         c.threadIdentifier = n.accountID // grouped per account
-        if let b = n.button { c.categoryIdentifier = "seafile.\(b)" }
+        // we never remove delivered notifications; a later one with the same id replaces it (finding 155)
+        if let cat = n.categoryID { c.categoryIdentifier = cat }
         var info: [String: String] = ["account": n.accountID, "kind": n.kind.rawValue]
         switch n.action {
         case .signIn: info["action"] = "signIn"

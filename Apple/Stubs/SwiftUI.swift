@@ -120,7 +120,7 @@ public struct Section<Content: View>: View {
     public init<F: View>(@ViewBuilder content: () -> Content, @ViewBuilder footer: () -> F) {}
     public var body: Never { return stub() }
 }
-public struct Spacer: View { public init() {}; public var body: Never { return stub() } }
+public struct Spacer: View { public init() {}; public init(minLength: CGFloat?) {}; public var body: Never { return stub() } }
 public struct Divider: View { public init() {}; public var body: Never { return stub() } }
 
 public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>: View {
@@ -202,6 +202,8 @@ public protocol PrimitiveButtonStyle {}
 public struct BorderlessButtonStyle: PrimitiveButtonStyle { public init() {} }
 public struct BorderedButtonStyle: PrimitiveButtonStyle { public init() {} }
 extension PrimitiveButtonStyle where Self == BorderedButtonStyle { public static var bordered: BorderedButtonStyle { .init() } }
+public struct BorderedProminentButtonStyle: PrimitiveButtonStyle { public init() {} }
+extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle { public static var borderedProminent: BorderedProminentButtonStyle { .init() } }
 extension PrimitiveButtonStyle where Self == BorderlessButtonStyle { public static var borderless: BorderlessButtonStyle { .init() } }
 public struct SubmitTriggers: OptionSet, Sendable {
     public let rawValue: Int
@@ -231,7 +233,9 @@ extension View {
                       idealHeight: CGFloat? = nil, maxHeight: CGFloat? = nil, alignment: Alignment = .center) -> StubView { StubView() }
     public func disabled(_ disabled: Bool) -> StubView { StubView() }
     public func onAppear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
+    public func onDisappear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
     public func fixedSize(horizontal: Bool, vertical: Bool) -> StubView { StubView() }
+    public func fixedSize() -> StubView { StubView() }
     public func onChange<V: Equatable>(of value: V, initial: Bool = false, _ action: @escaping (V, V) -> Void) -> StubView { StubView() }
     public func task(priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
     public func task<T: Equatable>(id value: T, priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
@@ -245,6 +249,7 @@ extension View {
     public func tag<V: Hashable>(_ tag: V) -> StubView { StubView() }
     public func accessibilityLabel<S: StringProtocol>(_ label: S) -> StubView { StubView() }
     public func accessibilityValue<S: StringProtocol>(_ value: S) -> StubView { StubView() }
+    public func accessibilityActions<Content: View>(@ViewBuilder _ content: () -> Content) -> StubView { StubView() }
     public func labelsHidden() -> StubView { StubView() }
     public func toggleStyle<S: ToggleStyle>(_ style: S) -> StubView { StubView() }
     public func pickerStyle<S: PickerStyle>(_ style: S) -> StubView { StubView() }
@@ -252,6 +257,7 @@ extension View {
     public func controlSize(_ size: ControlSize) -> StubView { StubView() }
     public func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> StubView { StubView() }
     public func lineLimit(_ number: Int?) -> StubView { StubView() }
+    public func focusSection() -> StubView { StubView() }
     public func truncationMode(_ mode: Text.TruncationMode) -> StubView { StubView() }
     public func onExitCommand(perform action: (() -> Void)?) -> StubView { StubView() }
     public func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> StubView { StubView() }
@@ -308,6 +314,7 @@ extension NotificationCenter {
 
 @propertyWrapper @dynamicMemberLookup public struct Bindable<Value: AnyObject> {
     public init(wrappedValue: Value) {}
+    public init(_ wrappedValue: Value) {}
     public var wrappedValue: Value { stub() }
     public var projectedValue: Bindable<Value> { self }
     public subscript<T>(dynamicMember keyPath: ReferenceWritableKeyPath<Value, T>) -> Binding<T> { stub() }
@@ -317,7 +324,11 @@ public struct EnvironmentValues {
     public var openWindow: OpenWindowAction { stub() }
     public var dismissWindow: DismissWindowAction { stub() }
     public var openSettings: OpenSettingsAction { stub() }
+    public var dismiss: DismissAction { stub() }
+    public var colorSchemeContrast: ColorSchemeContrast { stub() }
 }
+@MainActor public struct DismissAction { public func callAsFunction() { stub() } }
+public enum ColorSchemeContrast: Sendable, Hashable { case standard, increased }
 @MainActor public struct OpenWindowAction { public func callAsFunction(id: String) { stub() } }
 @MainActor public struct DismissWindowAction { public func callAsFunction(id: String) { stub() } }
 @MainActor public struct OpenSettingsAction { public func callAsFunction() { stub() } }
@@ -359,6 +370,7 @@ extension Never: Scene {}
 
 public struct MenuBarExtra<Content: View, Label: View>: Scene {
     public init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {}
+    public init(isInserted: Binding<Bool>, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {}
     public var body: Never { return stub() }
 }
 public struct Window<Content: View>: Scene {
