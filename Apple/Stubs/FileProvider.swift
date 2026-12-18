@@ -27,7 +27,8 @@ public struct NSFileProviderExtensionActionIdentifier: RawRepresentable, Hashabl
 /// macOS 27: per-item folder enumeration policy (Apple docs: inherited, materializeEagerly, materializeLazily).
 public enum NSFileProviderNamespacePolicy: Int, Sendable { case inherited = 0, materializeEagerly = 1, materializeLazily = 2 }
 
-open class NSFileProviderDomain: NSObject, @unchecked Sendable {
+// not Sendable (Apple docs)
+open class NSFileProviderDomain: NSObject {
     public init(identifier: NSFileProviderDomainIdentifier, displayName: String) { stub() }
     open var identifier: NSFileProviderDomainIdentifier { stub() }
     open var displayName: String { stub() }
@@ -36,7 +37,8 @@ open class NSFileProviderDomain: NSObject, @unchecked Sendable {
     open var supportsStringSearchRequest: Bool { get { stub() } set { stub() } }
 }
 
-open class NSFileProviderManager: NSObject, @unchecked Sendable {
+// not Sendable (Apple docs)
+open class NSFileProviderManager: NSObject {
     public init?(for domain: NSFileProviderDomain) { stub() }
     open class func add(_ domain: NSFileProviderDomain) async throws { stub() }
     open class func remove(_ domain: NSFileProviderDomain) async throws { stub() }
@@ -47,7 +49,8 @@ open class NSFileProviderManager: NSObject, @unchecked Sendable {
     open func reimportItems(below itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
 }
 
-open class NSFileProviderRequest: NSObject, @unchecked Sendable {}
+// not Sendable (Apple docs)
+open class NSFileProviderRequest: NSObject {}
 
 public struct NSFileProviderItemCapabilities: OptionSet, Sendable {
     public let rawValue: UInt
@@ -119,7 +122,8 @@ public struct NSFileProviderMaterializationFlags: OptionSet, Sendable {
     public static let knownSparseRanges = Self(rawValue: 1 << 0)
 }
 
-open class NSFileProviderItemVersion: NSObject, @unchecked Sendable {
+// not Sendable (Apple docs)
+open class NSFileProviderItemVersion: NSObject {
     public init(contentVersion: Data, metadataVersion: Data) { stub() }
     open var contentVersion: Data { stub() }
     open var metadataVersion: Data { stub() }
@@ -225,7 +229,8 @@ public protocol NSFileProviderCustomAction: NSObjectProtocol {
 }
 
 // macOS 26 search (Apple docs).
-open class NSFileProviderStringSearchRequest: NSObject, @unchecked Sendable {
+// not Sendable (Apple docs)
+open class NSFileProviderStringSearchRequest: NSObject {
     open var query: String { stub() }
     open var desiredNumberOfResults: Int { stub() }
 }

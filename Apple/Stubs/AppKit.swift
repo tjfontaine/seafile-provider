@@ -80,7 +80,8 @@ public typealias ASPresentationAnchor = NSWindow
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor
 }
 
-open class ASWebAuthenticationSession: NSObject, @unchecked Sendable {
+// not Sendable (Apple docs)
+open class ASWebAuthenticationSession: NSObject {
     open class Callback: NSObject, @unchecked Sendable {
         open class func customScheme(_ customScheme: String) -> Self { stub() }
         open class func https(host: String, path: String) -> Self { stub() }

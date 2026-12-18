@@ -1,7 +1,9 @@
 /// Everything one domain's extension instance keeps alive: the engine (built on first use), the change
 /// watcher, the staging area, the status file and the app's command inbox.
 actor ExtensionRuntime {
-    let domain: NSFileProviderDomain
+    // NSFileProviderDomain is not Sendable (Apple docs): keep its identity and make domain objects on demand.
+    let domainID: NSFileProviderDomainIdentifier
+    let displayName: String
     let accountID: String
     let staging: StagingArea
     let log = Logger(subsystem: "org.example.seafile-provider", category: "extension")
@@ -15,13 +17,24 @@ actor ExtensionRuntime {
     private var active = 0
     private var account: AccountConfig?
 
-    init(domain: NSFileProviderDomain) {
-        self.domain = domain
-        accountID = domain.identifier.rawValue
-        staging = StagingArea(directory: AppGroup.stateDirectory(domain.identifier.rawValue).appendingPathComponent("staging", isDirectory: true))
+    init(domainID: NSFileProviderDomainIdentifier, displayName: String) {
+        self.domainID = domainID
+        self.displayName = displayName
+        accountID = domainID.rawValue
+        staging = StagingArea(directory: AppGroup.stateDirectory(domainID.rawValue).appendingPathComponent("staging", isDirectory: true))
     }
 
-    var manager: NSFileProviderManager? { NSFileProviderManager(for: domain) }
+    /// Tells the system the working set changed. Nonisolated: the manager is not Sendable and stays local.
+    nonisolated func signalManager() async throws {
+        let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+        try await m?.signalEnumerator(for: .workingSet)
+    }
+
+    /// Where fetched contents are written before the system takes them (same volume as the domain).
+    nonisolated func temporaryDirectory() -> URL {
+        let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+        return (try? m?.temporaryDirectoryURL()) ?? FileManager.default.temporaryDirectory
+    }
 
     /// The engine, built once. Fails with `.unauthorized` when the app hasn't signed in (or the token was removed).
     func engine() async throws -> SyncEngine {
@@ -90,7 +103,7 @@ actor ExtensionRuntime {
     }
 
     func signalWorkingSet() async {
-        do { try await manager?.signalEnumerator(for: .workingSet) } catch { log.error("signal failed: \(String(describing: error), privacy: .public)") }
+        do { try await signalManager() } catch { log.error("signal failed: \(String(describing: error), privacy: .public)") }
     }
 
     func setPush(_ on: Bool) { pushConnected = on }

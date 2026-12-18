@@ -192,6 +192,19 @@ struct NotificationScratchTests {
     @Test func pushArrivesWithoutPolling() async throws {
         let c = try await Scratch.client()
         let repo = try await c.createLibrary("push-\(UInt32.random(in: 0...UInt32.max))")
+        // Preflight with the raw pieces, so a failure names its cause instead of timing out: the JWT,
+        // the websocket handshake and the subscribe message (the watcher swallows these and retries).
+        let jwt = try await c.notificationJWT(repo)
+        var ws = URLComponents(url: URL(string: Scratch.env["SEAFILE_TEST_URL"]!)!.appending(path: "notification"), resolvingAgainstBaseURL: false)!
+        ws.scheme = "ws"
+        let conn = try await URLSessionWebSocketFactory().connect(ws.url!, headers: [:])
+        do {
+            try await withTimeout(.seconds(15)) { try await conn.send(NotificationMessage.subscribe([(repo, jwt)])) }
+        } catch {
+            Issue.record("websocket to \(ws.url!) failed: \(error)")
+            conn.close(); try? await c.deleteLibrary(repo); return
+        }
+        conn.close()
         // polling every 10 minutes: within this test a change can only arrive by push
         let w = ChangeWatcher(client: c, websockets: URLSessionWebSocketFactory(), pollInterval: .seconds(600), pushRetry: .seconds(2))
         await w.setRepos([repo])
@@ -201,5 +214,15 @@ struct NotificationScratchTests {
         #expect(await events.next() == .changed(repo))
         await w.stop()
         try await c.deleteLibrary(repo)
+    }
+}
+
+/// Runs `body`, failing with a timeout error after `limit`.
+func withTimeout<T: Sendable>(_ limit: Duration, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { g in
+        g.addTask { try await body() }
+        g.addTask { try await Task.sleep(for: limit); throw SeafileError.transport("timed out after \(limit)") }
+        defer { g.cancelAll() }
+        return try await g.next()!
     }
 }

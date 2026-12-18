@@ -24,7 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev curl
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev curl
+          curl -V   # Foundation's URLSessionWebSocketTask on Linux needs a libcurl with ws/wss among its protocols
       - name: Swift toolchain (swift.org tarball, signature checked)
         run: |
           v=6.4.4; base="https://download.swift.org/swift-$v-release/ubuntu2404/swift-$v-RELEASE"

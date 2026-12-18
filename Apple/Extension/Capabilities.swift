@@ -11,12 +11,12 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
                               request: NSFileProviderRequest, minimalRange requestedRange: NSRange, aligningTo alignment: Int,
                               options: NSFileProviderFetchContentsOptions = [],
                               completionHandler: @escaping (URL?, NSFileProviderItem?, NSRange, NSFileProviderMaterializationFlags, (any Error)?) -> Void) -> Progress {
-        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier), domain = self.domain
+        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier)
         let want = Int64(requestedRange.location)..<Int64(requestedRange.location + requestedRange.length)
         return run {
             do {
                 let engine = try await rt.engine()
-                let dir = (try? NSFileProviderManager(for: domain)?.temporaryDirectoryURL()) ?? FileManager.default.temporaryDirectory
+                let dir = rt.temporaryDirectory()
                 let url = dir.appendingPathComponent(UUID().uuidString)
                 let (item, got) = try await rt.track { try await engine.fetchPartial(id, range: want, to: url) }
                 let range = NSRange(location: Int(got.lowerBound), length: Int(got.upperBound - got.lowerBound))

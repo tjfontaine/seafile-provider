@@ -70,6 +70,16 @@ def availability(d):
     return ", ".join(parts) or "macOS: not listed"
 
 
+def conformances(d):
+    refs = d.get("references", {})
+    out = []
+    for sec in d.get("relationshipsSections", []):
+        if sec.get("type") in ("conformsTo", "inheritsFrom"):
+            for ident in sec.get("identifiers", []):
+                out.append(refs.get(ident, {}).get("title") or ident.rsplit("/", 1)[-1])
+    return out
+
+
 def members(d, root):
     refs = d.get("references", {})
     seen = []
@@ -103,7 +113,11 @@ def main():
             lines += [f"## {root}", "", f"**not found ({d['_error']})**", ""]
             continue
         title = d.get("metadata", {}).get("title", root)
-        lines += [f"## {title}", "", f"`{root}` · {availability(d)}", "", "```swift", *declaration(d), "```", ""]
+        lines += [f"## {title}", "", f"`{root}` · {availability(d)}", ""]
+        conf = conformances(d)
+        if conf:
+            lines += ["Conforms to / inherits from: " + ", ".join(conf), ""]
+        lines += ["```swift", *declaration(d), "```", ""]
         for m in members(d, root):
             md = fetch(m, cache)
             if "_error" in md:

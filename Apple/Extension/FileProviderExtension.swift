@@ -9,7 +9,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
-        runtime = ExtensionRuntime(domain: domain)
+        runtime = ExtensionRuntime(domainID: domain.identifier, displayName: domain.displayName)
         super.init()
         let rt = runtime
         Task {
@@ -54,14 +54,14 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion?,
                        request: NSFileProviderRequest,
                        completionHandler: @escaping (URL?, NSFileProviderItem?, (any Error)?) -> Void) -> Progress {
-        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier), domain = self.domain
+        let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier)
         let progress = Progress(totalUnitCount: 100)
         let t = Task {
             do {
                 let engine = try await rt.engine()
                 guard let item = await engine.item(id), item.kind == .file else { throw EngineError.noSuchItem(id) }
                 progress.totalUnitCount = max(item.size, 1)
-                let dir = (try? NSFileProviderManager(for: domain)?.temporaryDirectoryURL()) ?? FileManager.default.temporaryDirectory
+                let dir = rt.temporaryDirectory()
                 let url = dir.appendingPathComponent(UUID().uuidString)
                 let fetched = try await rt.track {
                     try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
