@@ -35,7 +35,7 @@ import Testing
         #expect(ext.contains("case .trashContainer: return TrashEnumerator(runtime: runtime)"))
         let enums = try Self.src("Extension/Enumerators.swift")
         let te = MacBatchTests.slice(enums, from: "final class TrashEnumerator", to: "func currentSyncAnchor")
-        #expect(te.contains("TrashChanges.since(") && te.contains("didDeleteItems"))
+        #expect(te.contains("trashChanges(since:") && te.contains("didDeleteItems"))
         #expect(try Self.src("Extension/ExtensionRuntime.swift").contains("signalEnumerator(for: .trashContainer)"))
         let dc = try Self.src("App/DomainController.swift")
         let up = MacBatchTests.slice(dc, from: "static func upgrade(", to: "defaults.set(ok ?")

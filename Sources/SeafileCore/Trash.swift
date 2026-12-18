@@ -11,6 +11,13 @@ import Foundation
 // - Deleting from Finder's Trash (or emptying it) forgets the record only: the server keeps its own copy
 //   until its retention ends, and the web UI can still restore it.
 //
+// - What a trashed folder held is listed from the commit the server's trash entry names, read-only, under
+//   identifiers derived from the folder's and the path, so the same items keep them when the folder is
+//   restored (finding 171).
+// - An item restored on the server (the web UI's trash, or Put Back) comes back under the identifier the
+//   trash showed, and leaves the trash: the trash enumerator reports it updated with its new parent, not
+//   deleted (finding 170).
+//
 // Limits (Seafile's API): a folder's contents are not kept as separate trash items (the folder comes back
 // whole); a trashed file can be read (Quick Look) through its file id while the server still has the
 // blocks; a Put Back onto a name that is in use again is refused, because the server's revert would
@@ -138,13 +145,17 @@ extension SyncEngine {
         try await client.restoreFromTrash(t.repo, TrashEntry(parentDir: t.parentDir, name: t.name, isDirectory: t.isDirectory,
                                                               size: t.size, commitID: commit, objectID: t.fileID, deletedTime: ""))
         guard let entry = try await client.dirent(t.repo, path: t.path) else { throw EngineError.noSuchItem(id) }
-        map.adopt(id, repo: t.repo, path: t.path, entry: entry)
-        try await store.trashRemove(id)
-        trashed[id] = nil
-        try await persist()
-        // a folder's contents (and a parent folder the restore made again) come in with the sync; adopting
-        // again afterwards hangs the item under a parent that was only now brought in
+        // the sync takes the restored item back under its identifier, and what is in a folder under the
+        // identifiers Finder's Trash showed them with (finding 170); adopted here only when it couldn't
         if try await store.anchor(t.repo) != nil { _ = try? await sync(t.repo) }
+        if map.record(id) == nil {
+            map.adopt(id, repo: t.repo, path: t.path, entry: entry)
+            try await store.trashRemove(id)
+            trashed[id] = nil
+            trashKids = trashKids.filter { $0.value.trashID != id }
+            try await persist()
+        }
+        // a parent folder the restore made again comes in with the sync: hang the item under it
         if let r = map.record(id), t.parentDir != "/", r.parent != (map.id(repo: t.repo, path: t.parentDir) ?? r.parent) {
             map.adopt(id, repo: t.repo, path: r.path, entry: entry)
             try await persist()
@@ -166,6 +177,114 @@ extension SyncEngine {
         trashed[id] = nil
         try await store.logChange(id, deleted: true)
         onChange?()
+    }
+}
+
+/// A file or folder inside a trashed folder (finding 171), as read from the trash entry's commit.
+public struct TrashChild: Sendable, Equatable {
+    public var id: ItemID
+    public var parent: ItemID
+    /// The trashed folder it is in (at any depth).
+    public var trashID: ItemID
+    public var repo: RepoID
+    /// Where it was (library-relative).
+    public var path: String
+    public var entry: Dirent
+
+    static let readOnlyReason = "items in a trashed folder come back with the folder (Put Back the folder, or Restore Deleted Files)"
+
+    /// Derived, not minted: the same item gets the same identifier after a restart, and when its folder
+    /// is restored (the sync reuses it).
+    public static func id(in trashID: ItemID, path: String) -> ItemID {
+        ItemID(raw: "i:t" + SHA1.hexDigest(Data("\(trashID.raw)\u{0}\(nfc(path))".utf8)))
+    }
+}
+
+extension SyncEngine {
+    /// A child of a trashed folder whose folder is still in Finder's Trash.
+    func trashKid(_ id: ItemID) -> TrashChild? {
+        guard let k = trashKids[id], trashedRecord(k.trashID) != nil else { return nil }
+        return k
+    }
+
+    func trashChildItem(_ k: TrashChild) -> ProviderItem {
+        let dir = k.entry.isDirectory
+        let meta = Data(SHA1.digest(Data("trashkid\u{0}\(k.path)\u{0}\(k.parent.raw)\u{0}\(k.entry.mtime)".utf8)))
+        return ProviderItem(id: k.id, parent: k.parent, filename: k.entry.name, kind: dir ? .folder : .file, size: k.entry.size ?? 0,
+                            mtime: Date(timeIntervalSince1970: TimeInterval(k.entry.mtime)), contentVersion: Data((dir ? "dir" : k.entry.id.hex).utf8),
+                            metadataVersion: meta, readOnly: true, pinned: false, hasLocalChanges: false, repo: k.repo, path: k.path,
+                            fileID: dir ? nil : k.entry.id, local: localMetadata(for: k.id))
+    }
+
+    /// What a trashed folder (or a folder inside one) held: read from the commit the server's trash entry
+    /// names, which still has it (finding 171). Empty when the server no longer has that commit.
+    func trashedChildren(of id: ItemID) async throws -> [ProviderItem] {
+        let trashID: ItemID, repo: RepoID, base: String, dirID: ObjectID
+        if var t = trashedRecord(id) {
+            guard t.isDirectory else { return [] }
+            if t.commitID == nil, let e = try? await client.trash(t.repo, path: t.parentDir),
+               let m = TrashRecord.match(e, name: t.name, isDirectory: true) {
+                t.commitID = m.commitID
+                try? await store.trashInsert(t)
+                trashed[id] = t
+            }
+            guard let c = t.commitID else { return [] }
+            let commit = try await client.commit(t.repo, c)
+            guard let d = try await Self.entry(atPath: t.path, root: commit.rootID, in: source(t.repo)), d.isDirectory else { return [] }
+            (trashID, repo, base, dirID) = (id, t.repo, t.path, d.id)
+        } else if let k = trashKid(id), k.entry.isDirectory {
+            (trashID, repo, base, dirID) = (k.trashID, k.repo, k.path, k.entry.id)
+        } else { return [] }
+        let dir = try await source(repo).directory(dirID)
+        return dir.entries.sorted { $0.name < $1.name }.map { e in
+            let p = base + "/" + e.name
+            let k = TrashChild(id: TrashChild.id(in: trashID, path: p), parent: id, trashID: trashID, repo: repo, path: p, entry: e)
+            trashKids[k.id] = k
+            return trashChildItem(k)
+        }
+    }
+
+    /// The dirent at a library-relative path under a root folder object; nil when it isn't there.
+    static func entry(atPath path: String, root: ObjectID, in source: RemoteDirectorySource) async throws -> Dirent? {
+        var dir = try await source.directory(root)
+        let parts = path.split(separator: "/").map(String.init)
+        for (i, p) in parts.enumerated() {
+            guard let d = dir.entries.first(where: { nfc($0.name) == nfc(p) }) else { return nil }
+            if i == parts.count - 1 { return d }
+            guard d.isDirectory else { return nil }
+            dir = try await source.directory(d.id)
+        }
+        return nil
+    }
+
+    /// The identifier an item a sync adds should keep (finding 170): a trashed item restored at its path
+    /// gets its own (a file only when it is the same content); what is inside a restored folder gets the
+    /// one the trash listed it under.
+    static func reusedID(_ path: String, _ entry: Dirent, _ restoring: [String: TrashRecord]) -> ItemID? {
+        let p = nfc(path)
+        // a file restored is the same object; a new file someone else saved at the name is not this one
+        if let t = restoring[p] {
+            guard t.isDirectory == entry.isDirectory, t.isDirectory || t.fileID == nil || t.fileID == entry.id else { return nil }
+            return t.id
+        }
+        var a = Substring(p)
+        while let i = a.lastIndex(of: "/"), i != a.startIndex {
+            a = a[..<i]
+            if let t = restoring[String(a)] { return t.isDirectory ? TrashChild.id(in: t.id, path: p) : nil }
+        }
+        return nil
+    }
+
+    /// Finder's Trash changes since an anchor (finding 160). What left the trash and is in the library
+    /// again (Put Back, or restored on the server) is reported updated with its new parent: a delete
+    /// would make the system drop the item it just moved back (finding 170).
+    public func trashChanges(since anchor: Data) -> TrashChanges.Result {
+        var r = TrashChanges.since(anchor, current: trashedItems())
+        let back = r.deleted.compactMap { item($0) }.filter { $0.parent != .trash }
+        let ids = Set(back.map(\.id))
+        r.updated += back
+        r.deleted.removeAll { ids.contains($0) }
+        return r
     }
 }
 

@@ -115,7 +115,8 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator, @unchecked
 }
 
 /// Finder's Trash: what we trashed, and what changed in it since the anchor (finding 160). The anchor
-/// names the ids last reported (TrashChanges), so Put Back and Empty Trash are reported as deletions.
+/// names the ids last reported (TrashChanges), so Empty Trash is reported as deletions, and what is in the
+/// library again (Put Back, a restore on the server) as updated with its new parent (finding 170).
 final class TrashEnumerator: NSObject, NSFileProviderEnumerator, @unchecked Sendable {
     let runtime: ExtensionRuntime
     init(runtime: ExtensionRuntime) { self.runtime = runtime }
@@ -141,7 +142,7 @@ final class TrashEnumerator: NSObject, NSFileProviderEnumerator, @unchecked Send
         Task {
             do {
                 let engine = try await rt.ready()
-                let r = TrashChanges.since(anchor.value.rawValue, current: await engine.trashedItems())
+                let r = await engine.trashChanges(since: anchor.value.rawValue) // back in the library: updated (finding 170)
                 rt.log.notice("trash changes: \(r.updated.count) in, \(r.deleted.count) out")
                 if !r.updated.isEmpty { obs.value.didUpdate(r.updated.map(FileProviderItem.init)) }
                 if !r.deleted.isEmpty { obs.value.didDeleteItems(withIdentifiers: r.deleted.map(\.fileProviderIdentifier)) }

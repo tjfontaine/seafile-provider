@@ -73,10 +73,13 @@ struct TrashScratchTests {
             _ = try await e.create(in: folder.id, name: "a.txt", isDirectory: false,
                                    stagedFile: try EngineScratchTests.stage(env, Data("a\n".utf8)), mtime: nil)
             _ = try await e.move(folder.id, toParent: .trash, newName: "Project")
-            #expect(try await e.children(of: folder.id).isEmpty)
+            let inTrash = try await e.children(of: folder.id) // finding 171: listed, read-only
+            #expect(inTrash.map(\.filename) == ["a.txt"])
             let back = try await e.move(folder.id, toParent: env.lib, newName: "Project")
             #expect(back.id == folder.id && back.kind == .folder)
             _ = try await e.sync(env.repo)
+            // back under the identifier the trash listed it with (finding 170)
+            #expect(try await e.children(of: folder.id).map(\.id) == inTrash.map(\.id))
             #expect(try await e.children(of: folder.id).map(\.filename) == ["a.txt"])
 
             let file = try await e.create(in: env.lib, name: "Taken.txt", isDirectory: false,
@@ -131,6 +134,109 @@ struct MacBatch2ScratchTests {
             #expect(look.copyPath == "/" + copy)
             #expect(look.detailLine == "Your version: “\(copy)”")
             #expect(try await e.needsALook().filter { $0.path == "/nconf4.txt" }.count == 1)
+        }
+    }
+}
+
+/// Findings 170 and 171 against the scratch server.
+@Suite(.enabled(if: Scratch.enabled), .serialized, .timeLimit(.minutes(5)))
+struct MacBatch3ScratchTests {
+    /// Finding 170: a trashed file restored on the server (the web UI's trash) comes back as the same
+    /// item at its place, and leaves Finder's Trash: one item, nothing left in the trash.
+    @Test func f170_restoredOnTheServerLeavesTheTrash() async throws {
+        try await EngineScratchTests.withEngine("trash-restore") { env in
+            let e = env.engine
+            let folder = try await e.create(in: env.lib, name: "Docs", isDirectory: true, stagedFile: nil, mtime: nil)
+            let body = Data("draft\n".utf8)
+            let file = try await e.create(in: folder.id, name: "Smith, J (draft).txt", isDirectory: false,
+                                          stagedFile: try EngineScratchTests.stage(env, body), mtime: nil)
+            _ = try await e.move(file.id, toParent: .trash, newName: file.filename)
+            let trashAnchor = TrashChanges.anchor(await e.trashedItems())
+            let anchor = try await e.currentAnchor()
+
+            let entry = try #require(try await env.client.trash(env.repo, path: "/Docs").first { $0.name == file.filename })
+            try await env.client.restoreFromTrash(env.repo, entry)
+            _ = try await e.sync(env.repo)
+
+            let kids = try await e.children(of: folder.id)
+            #expect(kids.map(\.filename) == ["Smith, J (draft).txt"])
+            #expect(kids.first?.id == file.id)
+            #expect(await e.trashedItems().isEmpty)
+            #expect(try await e.children(of: .trash).isEmpty)
+            #expect(await e.item(file.id)?.parent == folder.id)
+            // the trash reports it moved out (updated, new parent), not deleted
+            let tc = await e.trashChanges(since: trashAnchor)
+            #expect(tc.deleted.isEmpty)
+            #expect(tc.updated.contains { $0.id == file.id && $0.parent == folder.id })
+            // the working set reports the same id at its place, and no second item
+            guard case .changes(let up, let del, _, _) = try await e.changes(after: anchor) else { Issue.record("expired"); return }
+            #expect(up.contains { $0.id == file.id && $0.parent == folder.id })
+            #expect(!del.contains(file.id))
+            #expect(up.filter { $0.filename == file.filename }.count == 1)
+            #expect(try await EngineScratchTests.fetch(env, file.id) == body)
+            // a restart keeps it out of the trash
+            let again = try await SyncEngine(client: env.client, store: e.store, deviceName: "Test Mac")
+            _ = try await again.refreshLibraries()
+            #expect(await again.trashedItems().isEmpty)
+        }
+    }
+
+    /// Finding 170, the 6da4958 leftover: a file restored before the fix got a new identifier, so the
+    /// trash's entry for it is stale; the next sync of its library drops that entry.
+    @Test func f170_staleEntryFromBeforeTheFixLeaves() async throws {
+        try await EngineScratchTests.withEngine("trash-stale") { env in
+            let e = env.engine
+            let file = try await e.create(in: env.lib, name: "Smith, J (draft).txt", isDirectory: false,
+                                          stagedFile: try EngineScratchTests.stage(env, Data("draft\n".utf8)), mtime: nil)
+            let r = try #require(await e.map.record(file.id))
+            let stale = TrashRecord(id: ItemID(raw: "i:stale"), repo: env.repo, path: r.path, isDirectory: false,
+                                    size: r.entry.size, mtime: r.entry.mtime, fileID: ObjectID(r.entry.id))
+            try await e.store.trashInsert(stale)
+            let again = try await SyncEngine(client: env.client, store: e.store, deviceName: "Test Mac")
+            _ = try await again.refreshLibraries()
+            #expect(await again.trashedItems().map(\.id) == [stale.id])
+            _ = try await env.client.upload(env.repo, parentDir: "/", name: "other.txt", source: DataSource(Data("o\n".utf8)), precondition: .mustNotExist)
+            _ = try await again.sync(env.repo)
+            #expect(await again.trashedItems().isEmpty)
+            #expect(await again.item(file.id)?.path == r.path)
+        }
+    }
+
+    /// Finding 171: a trashed folder lists what it held (nested too), readable; when it is restored on
+    /// the server those items keep the identifiers the trash showed.
+    @Test func f171_trashedFolderListsItsContents() async throws {
+        try await EngineScratchTests.withEngine("trash-kids") { env in
+            let e = env.engine
+            let folder = try await e.create(in: env.lib, name: "t81dir", isDirectory: true, stagedFile: nil, mtime: nil)
+            let sub = try await e.create(in: folder.id, name: "sub", isDirectory: true, stagedFile: nil, mtime: nil)
+            let deep = Data("deep\n".utf8)
+            _ = try await e.create(in: sub.id, name: "deep.txt", isDirectory: false, stagedFile: try EngineScratchTests.stage(env, deep), mtime: nil)
+            _ = try await e.create(in: folder.id, name: "top.txt", isDirectory: false,
+                                   stagedFile: try EngineScratchTests.stage(env, Data("top\n".utf8)), mtime: nil)
+            _ = try await e.move(folder.id, toParent: .trash, newName: "t81dir")
+
+            let kids = try await e.children(of: folder.id)
+            #expect(kids.map(\.filename) == ["sub", "top.txt"])
+            #expect(kids.allSatisfy { $0.parent == folder.id && $0.readOnly })
+            let tsub = try #require(kids.first { $0.filename == "sub" })
+            #expect(tsub.kind == .folder)
+            let grand = try await e.children(of: tsub.id)
+            #expect(grand.map(\.filename) == ["deep.txt"])
+            let tdeep = try #require(grand.first)
+            #expect(tdeep.parent == tsub.id && tdeep.size == Int64(deep.count))
+            #expect(await e.item(tdeep.id)?.parent == tsub.id)
+            #expect(try await EngineScratchTests.fetch(env, tdeep.id) == deep)
+            await #expect(throws: EngineError.self) { _ = try await e.move(tdeep.id, toParent: env.lib, newName: "deep.txt") }
+
+            let entry = try #require(try await env.client.trash(env.repo).first { $0.name == "t81dir" })
+            try await env.client.restoreFromTrash(env.repo, entry)
+            _ = try await e.sync(env.repo)
+            #expect(await e.trashedItems().isEmpty)
+            let back = try await e.children(of: folder.id)
+            #expect(Set(back.map(\.id)) == Set(kids.map(\.id)))
+            let backSub = try #require(back.first { $0.filename == "sub" })
+            #expect(try await e.children(of: backSub.id).map(\.id) == [tdeep.id])
+            #expect(await e.item(tdeep.id)?.readOnly == false)
         }
     }
 }

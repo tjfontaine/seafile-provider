@@ -253,8 +253,16 @@ public struct IdentityMap: Sendable, Codable {
     /// deletes) and returns what changed for the File Provider. A delete of a path that is also added
     /// (a file replaced by a folder or the reverse) is applied first, so the new item gets a new id
     /// instead of being deleted right after it was added (review finding 13).
-    public mutating func apply(_ changes: [TreeChange], repo: RepoID) -> IdentityUpdate {
+    ///
+    /// `reuse` names an identifier an added item should get instead of a new one (finding 170: an item
+    /// Finder's Trash shows, restored on the server, comes back under the identifier the system knows).
+    public mutating func apply(_ changes: [TreeChange], repo: RepoID,
+                               reuse: (_ path: String, _ entry: Dirent) -> ItemID? = { _, _ in nil }) -> IdentityUpdate {
         var u = IdentityUpdate()
+        func add(repo: RepoID, path: String, entry: Dirent, parent: ItemID) -> ItemRecord {
+            let id = reuse(path, entry).flatMap { byID[$0] == nil ? $0 : nil }
+            return self.add(repo: repo, path: path, entry: entry, parent: parent, id: id)
+        }
         func parentID(_ path: String) -> ItemID {
             let pp = Self.parentPath(path)
             return id(repo: repo, path: pp) ?? .library(repo)
@@ -355,8 +363,8 @@ public struct IdentityMap: Sendable, Codable {
         return u
     }
 
-    private mutating func add(repo: RepoID, path: String, entry: Dirent, parent: ItemID) -> ItemRecord {
-        let r = ItemRecord(id: .mint(), repo: repo, parent: parent, path: path, entry: DirentSnapshot(entry))
+    private mutating func add(repo: RepoID, path: String, entry: Dirent, parent: ItemID, id: ItemID? = nil) -> ItemRecord {
+        let r = ItemRecord(id: id ?? .mint(), repo: repo, parent: parent, path: path, entry: DirentSnapshot(entry))
         put(r)
         return r
     }
