@@ -17,6 +17,7 @@ struct NeedsALookView: View {
             }
             if model.needsALookCount == 0 {
                 Text("Nothing needs a look.").foregroundStyle(.secondary)
+                    .accessibilityIdentifier(A11yID.NeedsALook.empty)
             }
         }
         .frame(minWidth: 520, minHeight: 300)
@@ -30,15 +31,20 @@ struct NeedsALookRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(item.headline)
+                .accessibilityIdentifier(A11yID.NeedsALook.itemHeadline(item.id))
             Text("\(item.library) · \(item.path)").font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
             if let d = item.detail { Text(d).font(.caption2).foregroundStyle(.secondary) }
             HStack {
                 ForEach(item.actions, id: \.self) { a in
                     Button(Self.title(a)) { act(a) }
+                        .accessibilityIdentifier(A11yID.NeedsALook.itemAction(item.id, action: a.rawValue))
                 }
             }
         }
         .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(A11yID.NeedsALook.item(item.id))
     }
 
     static func title(_ a: NeedsALookItem.Action) -> String {

@@ -14,13 +14,17 @@ struct ImportView: View {
             Picker("Account", selection: $accountID) {
                 ForEach(model.accounts) { a in Text(a.displayName).tag(Optional(a.id)) }
             }
+            .accessibilityIdentifier(A11yID.Import.account)
             Picker("Library", selection: $libraryID) {
                 ForEach(libraries, id: \.id.value) { l in Text(l.name).tag(Optional(l.id.value)) }
             }
+            .accessibilityIdentifier(A11yID.Import.library)
             TextField("Folder in the library", text: $destination)
+                .accessibilityIdentifier(A11yID.Import.destination)
             HStack {
                 Spacer()
                 Button("Cancel") { model.pendingImportFolder = nil; dismissWindow(id: WindowID.importFolder) }
+                    .accessibilityIdentifier(A11yID.Import.cancel)
                 Button("Import") {
                     if let a = model.accounts.first(where: { $0.id == accountID }), let l = libraries.first(where: { $0.id.value == libraryID }) {
                         model.startImport(account: a, library: l, destination: destination.isEmpty ? "/" : destination)
@@ -29,6 +33,7 @@ struct ImportView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(accountID == nil || libraryID == nil || model.pendingImportFolder == nil)
+                .accessibilityIdentifier(A11yID.Import.start)
             }
         }
         .formStyle(.grouped)

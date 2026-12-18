@@ -9,6 +9,7 @@ struct DiagnosticsView: View {
                 Text(model.diagnosticsReport())
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
+                    .accessibilityIdentifier(A11yID.Diagnostics.report)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
@@ -16,11 +17,14 @@ struct DiagnosticsView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.diagnosticsReport(), forType: .string)
                 }
+                .accessibilityIdentifier(A11yID.Diagnostics.copyReport)
                 Button("Sync now") { model.syncNow() }
+                    .accessibilityIdentifier(A11yID.Diagnostics.syncNow)
                 Spacer()
                 ForEach(model.accounts) { a in
                     Button("Re-scan \(a.displayName)") { model.post(.resetChangeLog, to: a) }
                         .help("Makes Finder re-read everything from this account. Nothing is uploaded or deleted.")
+                        .accessibilityIdentifier(A11yID.Diagnostics.rescan(a.id))
                 }
             }
         }

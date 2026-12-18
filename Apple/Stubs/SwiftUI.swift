@@ -147,6 +147,7 @@ public struct Edge: Sendable {
 }
 public struct TextSelectability: Sendable { public static let enabled = TextSelectability() }
 public struct FormStyleConfiguration: Sendable { public static let grouped = FormStyleConfiguration() }
+public struct AccessibilityChildBehavior: Sendable { public static let ignore = AccessibilityChildBehavior(), contain = AccessibilityChildBehavior(), combine = AccessibilityChildBehavior() }
 public struct MenuBarExtraStyle: Sendable { public static let window = MenuBarExtraStyle(), menu = MenuBarExtraStyle() }
 
 extension View {
@@ -166,6 +167,8 @@ extension View {
     public func keyboardShortcut(_ shortcut: KeyboardShortcut) -> StubView { StubView() }
     public func help<S: StringProtocol>(_ text: S) -> StubView { StubView() }
     public func textSelection(_ selectability: TextSelectability) -> StubView { StubView() }
+    public func accessibilityIdentifier(_ identifier: String) -> StubView { StubView() }
+    public func accessibilityElement(children: AccessibilityChildBehavior = .ignore) -> StubView { StubView() }
     public func formStyle(_ style: FormStyleConfiguration) -> StubView { StubView() }
     public func tag<V: Hashable>(_ tag: V) -> StubView { StubView() }
 }

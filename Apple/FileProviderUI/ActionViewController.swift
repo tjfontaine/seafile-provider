@@ -104,12 +104,15 @@ struct SheetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.title).font(.headline)
-            if !model.message.isEmpty { Text(model.message).foregroundStyle(.secondary).textSelection(.enabled) }
+            Text(model.title).font(.headline).accessibilityIdentifier(A11yID.Action.title)
+            if !model.message.isEmpty {
+                Text(model.message).foregroundStyle(.secondary).textSelection(.enabled).accessibilityIdentifier(A11yID.Action.message)
+            }
             HStack {
                 Spacer()
                 // Escape closes it too: the sheet can never trap the person (finding 88)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(A11yID.Action.close)
             }
         }
         .padding(20)
