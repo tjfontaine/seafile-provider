@@ -171,8 +171,9 @@ public struct ModifyPlan: Sendable, Equatable {
     }
 
     public static let serverFields: ItemFields = [.contents, .filename, .parent, .contentModificationDate]
-    /// Fields kept on this Mac in the state store (review finding 46).
-    public static let localFields: ItemFields = [.tagData, .lastUsedDate, .favoriteRank]
+    /// Fields kept on this Mac in the state store (review finding 46). favoriteRank is not among them:
+    /// macOS has no item property to return it (Mac Catalyst only).
+    public static let localFields: ItemFields = [.tagData, .lastUsedDate]
     /// Whether this change sets any of the locally kept fields.
     public var setsLocalMetadata: Bool { !ignored.intersection(Self.localFields).isEmpty }
 

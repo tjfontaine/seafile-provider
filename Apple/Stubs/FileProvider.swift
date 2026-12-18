@@ -169,7 +169,7 @@ extension NSFileProviderItemProtocol {
     public var userInfo: [AnyHashable: Any]?? { nil }
     public var lastUsedDate: Date?? { nil }
     public var tagData: Data?? { nil }
-    public var favoriteRank: NSNumber?? { nil }
+    // favoriteRank: Mac Catalyst only (APPLE-DECLARATIONS.md), so not declared here
 }
 
 public protocol NSFileProviderEnumerationObserver: NSObjectProtocol {

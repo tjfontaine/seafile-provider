@@ -151,9 +151,9 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Se
     public var contentModificationDate: Date? { item.kind == .library ? nil : item.mtime }
     public var creationDate: Date? { nil }
     /// Kept on this Mac (Seafile has nowhere to store them), so what Finder sets reads back (finding 46).
+    /// `favoriteRank` has no item property on macOS (Mac Catalyst only): that field stays "handled".
     public var lastUsedDate: Date? { item.lastUsedDate }
     public var tagData: Data? { item.tagData }
-    public var favoriteRank: NSNumber? { item.favoriteRank.map { NSNumber(value: $0) } }
     public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
     /// macOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }

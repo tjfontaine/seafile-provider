@@ -88,8 +88,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)
-        let local = StateStore.LocalMetadata(tagData: flatten(itemTemplate.tagData), lastUsedDate: flatten(itemTemplate.lastUsedDate),
-                                             favoriteRank: flatten(itemTemplate.favoriteRank)?.int64Value)
+        let local = StateStore.LocalMetadata(tagData: flatten(itemTemplate.tagData), lastUsedDate: flatten(itemTemplate.lastUsedDate))
         // The system's URL is only valid during this call: stage our own copy first.
         let staged: String?
         do { staged = try url.map { try rt.staging.stage($0) } } catch {
@@ -134,8 +133,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let id = ItemID(item.itemIdentifier), name = item.filename, parent = ItemID(item.parentItemIdentifier)
         let changed = ItemFields(changedFields), base = version.contentVersion
         let mtime = flatten(item.contentModificationDate)
-        let local = StateStore.LocalMetadata(tagData: flatten(item.tagData), lastUsedDate: flatten(item.lastUsedDate),
-                                             favoriteRank: flatten(item.favoriteRank)?.int64Value)
+        let local = StateStore.LocalMetadata(tagData: flatten(item.tagData), lastUsedDate: flatten(item.lastUsedDate))
         let failOnConflict = Self.failOnConflict(options)
         // macOS 26: an app asked for this upload now (e.g. Save). We never batch uploads, so every upload
         // already goes out immediately; noted for the log only.
@@ -172,7 +170,6 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     var m = current.localMetadata
                     if changed.contains(.tagData) { m.tagData = local.tagData }
                     if changed.contains(.lastUsedDate) { m.lastUsedDate = local.lastUsedDate }
-                    if changed.contains(.favoriteRank) { m.favoriteRank = local.favoriteRank }
                     try await engine.setLocalMetadata(id, m)
                     current = await engine.item(id) ?? current
                 }
