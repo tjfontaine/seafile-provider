@@ -11,7 +11,7 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
     static func shared(accountID: String) -> BackgroundTransport {
         registry.with { r in
             if let t = r[accountID] { return t }
-            let t = BackgroundTransport(identifier: "org.example.seafile-provider.bg.\(accountID)")
+            let t = BackgroundTransport(identifier: "\(AppGroup.bundlePrefix).bg.\(AccountID.pathComponent(accountID))")
             r[accountID] = t
             return t
         }
@@ -52,7 +52,8 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
         config.timeoutIntervalForResource = 6 * 3600
-        return config
+        // nothing authenticated kept on disk (review finding 26)
+        return URLSessionTransport.secureConfiguration(config)
         #endif
     }
 
@@ -83,6 +84,12 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         pending.with { $0[dataTask.taskIdentifier]?.body.append(data) }
     }
 
+    /// Never follow a redirect with the request's credentials (review finding 18).
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let data = (try? Data(contentsOf: location)) ?? Data() // must be read before returning
         pending.with { $0[downloadTask.taskIdentifier]?.body = data }
@@ -94,7 +101,7 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         if let error {
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { p.continuation.resume(throwing: CancellationError()); return }
-            p.continuation.resume(throwing: SeafileError.transport(error.localizedDescription)); return
+            p.continuation.resume(throwing: SeafileError.transport(Redact.text(error.localizedDescription))); return
         }
         guard let h = task.response as? HTTPURLResponse else {
             p.continuation.resume(throwing: SeafileError.transport("not an HTTP response")); return

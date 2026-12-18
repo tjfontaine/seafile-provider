@@ -29,7 +29,7 @@ struct AccountSettings: View {
                 TextField("Alternate address", text: $alternate)
                 Button("Save") {
                     var a = account
-                    a.alternateURL = alternate.isEmpty ? nil : try? AccountConfig.normalize(alternate, allowInsecureHTTP: a.allowInsecureHTTP)
+                    a.alternateURL = alternate.isEmpty ? nil : try? AccountConfig.normalize(alternate, allowInsecureHTTP: a.allowInsecureHTTPAlternate)
                     model.update(a)
                 }
             }

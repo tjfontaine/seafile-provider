@@ -61,7 +61,13 @@ public final class SQLiteDB {
             case .null: sqlite3_bind_null(st, idx)
             case .int(let v): sqlite3_bind_int64(st, idx, v)
             case .double(let v): sqlite3_bind_double(st, idx, v)
-            case .text(let v): sqlite3_bind_text(st, idx, v, -1, Self.transient)
+            case .text(let v):
+                // explicit byte length: a NUL inside the text must not cut it short (review finding 20)
+                let bytes = Array(v.utf8)
+                _ = bytes.withUnsafeBufferPointer { b in
+                    b.baseAddress.map { p in p.withMemoryRebound(to: CChar.self, capacity: b.count) {
+                        sqlite3_bind_text(st, idx, $0, Int32(b.count), Self.transient) } } ?? sqlite3_bind_text(st, idx, "", 0, Self.transient)
+                }
             case .blob(let v): _ = v.withUnsafeBytes { sqlite3_bind_blob(st, idx, $0.baseAddress, Int32(v.count), Self.transient) }
             }
         }
@@ -75,7 +81,10 @@ public final class SQLiteDB {
                 switch sqlite3_column_type(st, c) {
                 case SQLITE_INTEGER: row.append(.int(sqlite3_column_int64(st, c)))
                 case SQLITE_FLOAT: row.append(.double(sqlite3_column_double(st, c)))
-                case SQLITE_TEXT: row.append(.text(String(cString: sqlite3_column_text(st, c))))
+                case SQLITE_TEXT:
+                    let n = Int(sqlite3_column_bytes(st, c))
+                    let p = sqlite3_column_text(st, c)
+                    row.append(.text(n == 0 || p == nil ? "" : String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)))
                 case SQLITE_BLOB:
                     let n = Int(sqlite3_column_bytes(st, c))
                     row.append(.blob(n == 0 ? Data() : Data(bytes: sqlite3_column_blob(st, c), count: n)))

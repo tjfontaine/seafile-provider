@@ -14,13 +14,31 @@ public enum AppCommand: Codable, Sendable, Equatable {
 
 public struct CommandInbox: Sendable {
     public let url: URL
-    public init(directory: URL, accountID: String) { url = directory.appendingPathComponent("commands-\(accountID).jsonl") }
+    public let seal: ConfigSeal?
+    public let acceptUnsealed: Bool
+    /// A sealed command older than this is refused (a copied line cannot be replayed later).
+    public static let replayWindow: TimeInterval = 24 * 3600
+
+    public init(directory: URL, accountID: String, seal: ConfigSeal? = nil, acceptUnsealed: Bool? = nil) {
+        url = directory.appendingPathComponent("commands-\(AccountID.pathComponent(accountID)).jsonl")
+        self.seal = seal
+        self.acceptUnsealed = acceptUnsealed ?? (seal == nil)
+    }
+
+    struct Signed: Codable { var t: Double; var c: AppCommand }
 
     /// Appends one command (one JSON object per line). Safe to call from several app threads at once:
     /// each line is written with a single append of less than PIPE_BUF.
-    public func post(_ c: AppCommand) throws {
+    public func post(_ c: AppCommand, now: Date = Date()) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var line = try JSONEncoder().encode(c); line.append(0x0A)
+        var line: Data
+        if let seal {
+            let payload = try JSONEncoder().encode(Signed(t: now.timeIntervalSince1970, c: c))
+            line = try JSONEncoder().encode(SealedEnvelope(payload: String(decoding: payload, as: UTF8.self), mac: seal.mac(payload)))
+        } else {
+            line = try JSONEncoder().encode(c)
+        }
+        line.append(0x0A)
         if !FileManager.default.fileExists(atPath: url.path) { _ = FileManager.default.createFile(atPath: url.path, contents: nil) }
         let h = try FileHandle(forWritingTo: url)
         defer { try? h.close() }
@@ -29,12 +47,24 @@ public struct CommandInbox: Sendable {
     }
 
     /// Takes every pending command: renames the inbox away first so posts during the drain land in a new file.
-    public func drain() -> [AppCommand] {
+    /// Lines that are not sealed with the shared key (once there is one), or are too old, are dropped.
+    public func drain(now: Date = Date()) -> [AppCommand] {
         let taken = url.appendingPathExtension("draining-\(UUID().uuidString)")
         guard (try? FileManager.default.moveItem(at: url, to: taken)) != nil else { return [] }
         defer { try? FileManager.default.removeItem(at: taken) }
         guard let data = try? Data(contentsOf: taken) else { return [] }
-        return data.split(separator: 0x0A).compactMap { try? JSONDecoder().decode(AppCommand.self, from: Data($0)) }
+        return data.split(separator: 0x0A).compactMap { decode(Data($0), now: now) }
+    }
+
+    func decode(_ line: Data, now: Date) -> AppCommand? {
+        if let env = try? JSONDecoder().decode(SealedEnvelope.self, from: line) {
+            let payload = Data(env.payload.utf8)
+            guard let seal, seal.verify(payload, mac: env.mac), let s = try? JSONDecoder().decode(Signed.self, from: payload),
+                  abs(now.timeIntervalSince1970 - s.t) <= Self.replayWindow else { return nil }
+            return s.c
+        }
+        guard acceptUnsealed else { return nil }
+        return try? JSONDecoder().decode(AppCommand.self, from: line)
     }
 }
 

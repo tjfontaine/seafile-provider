@@ -22,6 +22,7 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
                 let url = dir.appendingPathComponent(UUID().uuidString)
                 let (item, got) = try await rt.track { try await engine.fetchPartial(id, range: want, alignment: alignment, version: version, strictVersion: strict, to: url) }
                 let range = NSRange(location: Int(got.lowerBound), length: Int(got.upperBound - got.lowerBound))
+                Quarantine.mark(url)
                 done.value(url, FileProviderItem(item), range, [], nil)
             } catch {
                 done.value(nil, nil, NSRange(location: 0, length: 0), [], ProviderErrorMapping.nsError(error))
@@ -58,9 +59,10 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
 // MARK: Finder actions (declared in Info.plist under NSExtensionFileProviderActions)
 
 enum ActionID {
-    static let keepDownloaded = "org.example.seafile-provider.action.keep-downloaded"
-    static let allowRemovingDownload = "org.example.seafile-provider.action.allow-removing-download"
-    static let syncNow = "org.example.seafile-provider.action.sync-now"
+    // $(BUNDLE_PREFIX).action.* in Info.plist (review finding 52)
+    static var keepDownloaded: String { AppGroup.bundlePrefix + ".action.keep-downloaded" }
+    static var allowRemovingDownload: String { AppGroup.bundlePrefix + ".action.allow-removing-download" }
+    static var syncNow: String { AppGroup.bundlePrefix + ".action.sync-now" }
 }
 
 extension FileProviderExtension: NSFileProviderCustomAction {

@@ -86,7 +86,7 @@ public actor SyncEngine {
 
     func libraryItem(_ l: Library) -> ProviderItem {
         let id = ItemID.library(l.id)
-        return ProviderItem(id: id, parent: .root, filename: l.name, kind: .library, size: 0, mtime: Date(timeIntervalSince1970: 0),
+        return ProviderItem(id: id, parent: .root, filename: NameRules.libraryFilename(l.name, id: l.id.value), kind: .library, size: 0, mtime: Date(timeIntervalSince1970: 0),
                             contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(l.name)\u{0}\(l.permission)".utf8))),
                             readOnly: l.isReadOnly, pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil)
     }
@@ -415,7 +415,7 @@ public actor SyncEngine {
                 await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) landed despite \(error)")
                 return out
             }
-            e.lastError = String(describing: error); e.updated = Date()
+            e.lastError = Redact.error(error); e.updated = Date()
             if Self.isCancellation(error) { e.attempts -= 1 }
             let final = Self.isFinal(error)
             e.state = (e.attempts >= 5 || final) ? .failed : .pending

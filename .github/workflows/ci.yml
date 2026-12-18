@@ -24,7 +24,7 @@ jobs:
       SWIFT_VERSION: "6.4"
       DOCKER: docker
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: System libraries
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev curl
@@ -35,7 +35,9 @@ jobs:
           f="swift-$v-RELEASE-ubuntu26.04.tar.gz"
           curl -fsSLO "$base/$f" && curl -fsSLO "$base/$f.sig"
           curl -fsSL --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
-          gpg --batch --verify "$f.sig" "$f"
+          # the signature must be by the pinned Swift 6.x release signing key, not just any key in the file
+          fpr=52BB7E3DE28A71BE22EC05FFEF80A866B47A981F
+          gpg --batch --status-fd 1 --verify "$f.sig" "$f" | grep -E "^\[GNUPG:\] VALIDSIG .* $fpr\$"
           sudo mkdir -p /opt/swift && sudo tar -xzf "$f" -C /opt/swift --strip-components=1
           echo /opt/swift/usr/bin >> "$GITHUB_PATH"
           /opt/swift/usr/bin/swift --version
@@ -48,7 +50,7 @@ jobs:
       - name: Integration tests
         run: |
           eval "$(scratch/scratch.sh env)"
-          swift test --skip-build --filter 'ScratchIntegrationTests|EngineScratchTests'
+          swift test --skip-build --filter 'ScratchIntegrationTests|EngineScratchTests|ReviewScratchTests|SecurityScratchTests'
       - name: Seafile logs on failure
         if: failure()
         run: scratch/scratch.sh logs || true
@@ -62,9 +64,13 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
-      - name: Tools
-        run: brew install xcodegen
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Tools (XcodeGen, pinned by version and checksum)
+        run: |
+          curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: SeafileCore tests
         run: swift test
       - name: Generate project
@@ -75,13 +81,14 @@ jobs:
           xcodebuild build -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider \
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" > xcodebuild-build.log 2>&1
           rc=$?; set -e
-          tail -50 xcodebuild-build.log
+          # raw compiler output must not be read as workflow commands
+          stop=$(uuidgen); echo "::stop-commands::$stop"; tail -50 xcodebuild-build.log; echo "::$stop::"
           # Publish compiler errors as annotations (readable without a token on a public repo).
           grep -E ': (error|fatal error):|^error:|\*\* .* FAILED \*\*' xcodebuild-build.log | sed "s#$PWD/##" | sort -u > errs.txt || true
           if [ -s errs.txt ]; then
             n=$(wc -l < errs.txt)
             head -60 errs.txt | split -l 15 - chunk.
-            for c in chunk.*; do echo "::error title=xcodebuild build ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' "$c")"; done
+            for c in chunk.*; do echo "::error title=xcodebuild build ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' "$c")"; done
           fi
           exit $rc
       - name: Shared module tests (unsigned)
@@ -90,12 +97,13 @@ jobs:
           xcodebuild test -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider \
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" > xcodebuild-test.log 2>&1
           rc=$?; set -e
-          tail -50 xcodebuild-test.log
+          # raw compiler output must not be read as workflow commands
+          stop=$(uuidgen); echo "::stop-commands::$stop"; tail -50 xcodebuild-test.log; echo "::$stop::"
           # Publish compiler errors as annotations (readable without a token on a public repo).
           grep -E ': (error|fatal error):|^error:|\*\* .* FAILED \*\*' xcodebuild-test.log | sed "s#$PWD/##" | sort -u > errs.txt || true
           if [ -s errs.txt ]; then
             n=$(wc -l < errs.txt)
             head -60 errs.txt | split -l 15 - chunk.
-            for c in chunk.*; do echo "::error title=xcodebuild test ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' "$c")"; done
+            for c in chunk.*; do echo "::error title=xcodebuild test ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' "$c")"; done
           fi
           exit $rc

@@ -13,6 +13,8 @@
 	<key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
+	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
+	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-nonui</string>
@@ -22,19 +24,19 @@
 		<key>NSExtensionFileProviderActions</key>
 		<array>
 			<dict>
-				<key>NSExtensionFileProviderActionIdentifier</key><string>org.example.seafile-provider.action.keep-downloaded</string>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.keep-downloaded</string>
 				<key>NSExtensionFileProviderActionName</key><string>Keep Downloaded</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.pinned == NO ).@count &gt; 0</string>
 			</dict>
 			<dict>
-				<key>NSExtensionFileProviderActionIdentifier</key><string>org.example.seafile-provider.action.allow-removing-download</string>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.allow-removing-download</string>
 				<key>NSExtensionFileProviderActionName</key><string>Allow Removing Download</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.pinned == YES ).@count &gt; 0</string>
 			</dict>
 			<dict>
-				<key>NSExtensionFileProviderActionIdentifier</key><string>org.example.seafile-provider.action.sync-now</string>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.sync-now</string>
 				<key>NSExtensionFileProviderActionName</key><string>Sync Now</string>
 				<key>NSExtensionFileProviderActionActivationRule</key><string>TRUEPREDICATE</string>
 			</dict>

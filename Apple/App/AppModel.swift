@@ -12,6 +12,11 @@ final class AppModel {
     @ObservationIgnored let sso = SSOSession()
 
     init() {
+        if let problem = AppGroup.setupProblem {
+            lastError = problem // shown instead of running against a container the extension can't see (finding 51)
+            return
+        }
+        do { try AppGroup.prepareSeal() } catch { lastError = "Can't set up the shared keychain item: \(Redact.error(error))" }
         reload()
         refresher = Task { [weak self] in
             while !Task.isCancelled {
@@ -27,7 +32,7 @@ final class AppModel {
     }
 
     func reload() {
-        do { accounts = try AppGroup.accounts.load() } catch { lastError = "Can't read accounts: \(error)" }
+        do { accounts = try AppGroup.accounts.load() } catch { lastError = "Can't read accounts: \(Redact.error(error))" }
         readStatus()
     }
 
@@ -77,8 +82,8 @@ final class AppModel {
             client = try await flow.signIn(account, password: password)
         } else {
             let sso = self.sso
+            defer { sso.close() } // also when sign-in fails or is cancelled (review finding 25)
             client = try await flow.signInWithSSO(account) { url in await sso.open(url) }
-            sso.close()
         }
         clients[account.id] = client
         try AppGroup.accounts.upsert(account)
@@ -87,14 +92,16 @@ final class AppModel {
     }
 
     func signOut(_ account: AccountConfig) async {
-        try? SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account)
+        do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
+        catch { lastError = Redact.error(error) } // tells the person when the server could not revoke the token
         clients[account.id] = nil
         await DomainController.signal(account)
     }
 
     func remove(_ account: AccountConfig) async {
         _ = try? await DomainController.remove(account)
-        try? credentials.delete(account.credentialKey)
+        do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
+        catch { lastError = Redact.error(error) }
         try? AppGroup.accounts.remove(account.id)
         clients[account.id] = nil
         reload()
@@ -107,13 +114,13 @@ final class AppModel {
             try AppGroup.inbox(account.id).post(.setHiddenLibraries(account.hiddenLibraries.sorted()))
             reload()
             Task { await DomainController.signal(account) }
-        } catch { lastError = "\(error)" }
+        } catch { lastError = Redact.error(error) }
     }
 
     // MARK: actions
 
     func post(_ c: AppCommand, to account: AccountConfig) {
-        do { try AppGroup.inbox(account.id).post(c) } catch { lastError = "\(error)" }
+        do { try AppGroup.inbox(account.id).post(c) } catch { lastError = Redact.error(error) }
         Task { await DomainController.signal(account) }
     }
 
@@ -162,7 +169,7 @@ final class AppModel {
     func startImport(account: AccountConfig, library: Library, destination: String) {
         guard let folder = pendingImportFolder, let c = client(for: account.id) else { return }
         do { try imports.start(folder: folder, account: account, client: c, library: library, destination: destination) }
-        catch { lastError = "Can't import: \(error)" }
+        catch { lastError = "Can't import: \(Redact.error(error))" }
         pendingImportFolder = nil
     }
 

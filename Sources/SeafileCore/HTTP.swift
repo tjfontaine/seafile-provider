@@ -9,9 +9,17 @@ public struct HTTPRequest: Sendable {
     public var headers: [String: String]
     public var body: Data?
     public var timeout: TimeInterval
+    /// The most bytes of response body accepted; a longer answer fails with `SeafileError.corrupt` and,
+    /// with the client's own session, is cut off while it streams in (review finding 21).
+    public var maxResponseBytes: Int
 
-    public init(method: String = "GET", url: URL, headers: [String: String] = [:], body: Data? = nil, timeout: TimeInterval = 60) {
+    /// Big enough for the largest block (FileLayout.maxBlockSize) plus slack; listings ask for more.
+    public static let defaultMaxResponseBytes = 72 << 20
+
+    public init(method: String = "GET", url: URL, headers: [String: String] = [:], body: Data? = nil, timeout: TimeInterval = 60,
+                maxResponseBytes: Int = HTTPRequest.defaultMaxResponseBytes) {
         self.method = method; self.url = url; self.headers = headers; self.body = body; self.timeout = timeout
+        self.maxResponseBytes = maxResponseBytes
     }
 
     var isIdempotent: Bool { ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"].contains(method) }
@@ -33,18 +41,156 @@ public protocol HTTPTransport: Sendable {
 
 public struct URLSessionTransport: HTTPTransport {
     let session: URLSession
-    public init(session: URLSession = .shared) { self.session = session }
+    let streaming: StreamingDelegate?
+    /// The client's own session (no redirects, no cache, no cookies, response size enforced while it
+    /// streams in). A caller-supplied `session` gets the size check after the fact only.
+    public init() { session = Self.secureSession; streaming = Self.sharedDelegate }
+    public init(session: URLSession) { self.session = session; streaming = nil }
+
+    static let sharedDelegate = StreamingDelegate()
+
+    /// Ephemeral, with no URL cache and no cookie store, so authenticated responses are never written to
+    /// disk (review finding 26); redirects are refused and the 3xx answer is returned as it is, so the
+    /// token or a form password never follows a redirect to another host (review finding 18). Seafile's
+    /// API does not redirect.
+    public static let secureSession: URLSession =
+        URLSession(configuration: secureConfiguration(), delegate: sharedDelegate, delegateQueue: nil)
+
+    public static func secureConfiguration(_ base: URLSessionConfiguration = .ephemeral) -> URLSessionConfiguration {
+        let c = base
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        return c
+    }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         var r = URLRequest(url: request.url, timeoutInterval: request.timeout)
         r.httpMethod = request.method
         for (k, v) in request.headers { r.setValue(v, forHTTPHeaderField: k) }
         r.httpBody = request.body
-        let (data, resp) = try await session.data(for: r)
+        let data: Data, resp: URLResponse
+        if let streaming {
+            (data, resp) = try await streaming.run(session.dataTask(with: r), limit: request.maxResponseBytes)
+        } else {
+            (data, resp) = try await session.data(for: r)
+        }
+        guard data.count <= request.maxResponseBytes else { throw SeafileError.corrupt("response larger than \(request.maxResponseBytes) bytes") }
         guard let h = resp as? HTTPURLResponse else { throw SeafileError.transport("not an HTTP response") }
         var headers: [String: String] = [:]
         for (k, v) in h.allHeaderFields { headers[String(describing: k).lowercased()] = String(describing: v) }
         return HTTPResponse(status: h.statusCode, headers: headers, body: data)
+    }
+}
+
+/// Session delegate for the client's own session: collects each task's body up to its limit (cancelling
+/// the task past it), refuses every redirect (the 3xx response is handed back instead) and finishes the
+/// waiting caller when the task completes.
+public final class StreamingDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct Pending {
+        var data = Data()
+        var limit: Int
+        var response: URLResponse?
+        var continuation: CheckedContinuation<(Data, URLResponse), any Error>
+    }
+    private let lock = NSLock()
+    private var pending: [Int: Pending] = [:]
+
+    func run(_ task: URLSessionDataTask, limit: Int) async throws -> (Data, URLResponse) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<(Data, URLResponse), any Error>) in
+                lock.lock(); pending[task.taskIdentifier] = Pending(limit: limit, continuation: c); lock.unlock()
+                task.resume()
+            }
+        } onCancel: { task.cancel() }
+    }
+
+    private func take(_ id: Int) -> Pending? {
+        lock.lock(); defer { lock.unlock() }
+        return pending.removeValue(forKey: id)
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard var p = pending[dataTask.taskIdentifier] else { lock.unlock(); return }
+        if p.data.count + data.count > p.limit {
+            pending[dataTask.taskIdentifier] = nil
+            lock.unlock()
+            dataTask.cancel()
+            p.continuation.resume(throwing: SeafileError.corrupt("response larger than \(p.limit) bytes"))
+            return
+        }
+        p.data.append(data)
+        pending[dataTask.taskIdentifier] = p
+        lock.unlock()
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        guard let p = take(task.taskIdentifier) else { return }
+        if let error {
+            if (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled {
+                p.continuation.resume(throwing: CancellationError())
+            } else {
+                p.continuation.resume(throwing: error)
+            }
+            return
+        }
+        guard let r = task.response else { p.continuation.resume(throwing: SeafileError.transport("no response")); return }
+        p.continuation.resume(returning: (p.data, r))
+    }
+}
+
+/// Which origins a request may go to in the clear. https (and wss) always; plain http (and ws) only to a
+/// loopback host or to an origin the person allowed for that exact address. Applied to every request the
+/// client makes, including upload links the server hands back, so the token, the password and the
+/// token-bearing upload URLs never travel in the clear to a host nobody consented to (review finding 17).
+public struct OriginPolicy: Sendable, Equatable {
+    public var allowedInsecure: Set<String>
+    public init(allowedInsecure: Set<String> = []) { self.allowedInsecure = allowedInsecure }
+
+    /// "scheme://host:port", lowercased, with the scheme's default port filled in (ws counts as http).
+    public static func origin(_ url: URL) -> String? {
+        guard var scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        if scheme == "ws" { scheme = "http" }
+        if scheme == "wss" { scheme = "https" }
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://\(host):\(port)"
+    }
+
+    public static func isLoopback(_ host: String) -> Bool {
+        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return h == "localhost" || h == "::1" || h.hasPrefix("127.")
+    }
+
+    public func allows(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else { return false }
+        switch scheme {
+        case "https", "wss": return true
+        case "http", "ws": return Self.isLoopback(host) || Self.origin(url).map(allowedInsecure.contains) == true
+        default: return false
+        }
+    }
+
+    public func check(_ url: URL) throws {
+        guard allows(url) else { throw SeafileError.insecureTransport(url.host ?? "") }
+    }
+}
+
+/// A transport that refuses requests the origin policy does not allow, before anything is sent.
+public struct GuardedTransport: HTTPTransport {
+    public let inner: any HTTPTransport
+    public let policy: OriginPolicy
+    public init(_ inner: any HTTPTransport, policy: OriginPolicy) { self.inner = inner; self.policy = policy }
+    public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        try policy.check(request.url)
+        return try await inner.send(request)
     }
 }
 
@@ -60,6 +206,7 @@ public enum SeafileError: Error, Equatable, Sendable {
     case server(status: Int, body: String)
     case corrupt(String)                   // the server sent something that fails verification
     case libraryEncrypted                  // not supported: the client never syncs encrypted libraries
+    case insecureTransport(String)         // refused: plain http to a host the person did not allow (host)
 }
 
 /// Retries for idempotent requests on transport errors and transient statuses, with exponential backoff.
@@ -94,6 +241,8 @@ public struct RetryPolicy: Sendable {
                 return r
             } catch is CancellationError {
                 throw CancellationError()
+            } catch SeafileError.insecureTransport(let host) {
+                throw SeafileError.insecureTransport(host)
             } catch {
                 guard idempotent, attempt < maxAttempts else { throw error }
                 try await Task.sleep(for: delay(afterAttempt: attempt))

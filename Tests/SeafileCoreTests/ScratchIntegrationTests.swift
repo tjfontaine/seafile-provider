@@ -7,7 +7,14 @@ import Synchronization
 /// Skipped without SEAFILE_TEST_URL. Refuses anything but a 127.0.0.1 URL: never a server with real data.
 enum Scratch {
     static let env = ProcessInfo.processInfo.environment
-    static var enabled: Bool { env["SEAFILE_TEST_URL"]?.hasPrefix("http://127.0.0.1:") == true }
+    static var enabled: Bool { env["SEAFILE_TEST_URL"].map(isLocal) == true }
+
+    /// The host itself must be 127.0.0.1 (parsed, not a string prefix: "http://127.0.0.1:80@other.example"
+    /// starts the same way), with no user info and an explicit port.
+    static func isLocal(_ s: String) -> Bool {
+        guard let c = URLComponents(string: s) else { return false }
+        return c.scheme == "http" && c.host == "127.0.0.1" && c.user == nil && c.password == nil && c.port != nil
+    }
 
     static func client() async throws -> SeafileClient {
         let url = URL(string: env["SEAFILE_TEST_URL"]!)!

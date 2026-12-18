@@ -2129,3 +2129,35 @@ Conforms to / inherits from: NSObjectProtocol
   ```swift
   func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor
   ```
+
+## quarantineProperties
+
+`foundation/urlresourcevalues/quarantineproperties` · macOS 10.10+
+
+```swift
+var quarantineProperties: [String : Any]? { get set }
+```
+
+## kLSQuarantineAgentNameKey
+
+`coreservices/klsquarantineagentnamekey` · macOS 10.5+
+
+```swift
+let kLSQuarantineAgentNameKey: CFString
+```
+
+## kLSQuarantineTypeKey
+
+`coreservices/klsquarantinetypekey` · macOS 10.5+
+
+```swift
+let kLSQuarantineTypeKey: CFString
+```
+
+## kLSQuarantineTypeOtherDownload
+
+`coreservices/klsquarantinetypeotherdownload` · macOS 10.5+
+
+```swift
+let kLSQuarantineTypeOtherDownload: CFString
+```

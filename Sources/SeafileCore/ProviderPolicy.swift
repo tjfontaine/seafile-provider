@@ -47,6 +47,7 @@ public enum ProviderErrors {
                 if (500...599).contains(status) { return .serverUnreachable }
                 return .cannotSynchronize("HTTP \(status)")
             case .corrupt(let why): return .cannotSynchronize("server data failed verification: \(why)")
+            case .insecureTransport(let host): return .notAllowed("refused to send over plain http to \(host)")
             }
         case let e as ExecutorError:
             switch e {
@@ -58,7 +59,7 @@ public enum ProviderErrors {
         default:
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain { return .serverUnreachable }
-            return .cannotSynchronize(String(describing: error))
+            return .cannotSynchronize(Redact.error(error))
         }
     }
 
@@ -222,5 +223,34 @@ public enum NameRules {
         if name.utf8.count > 255 { return "longer than 255 bytes" }
         if name.contains("\0") { return "contains a NUL" }
         return nil
+    }
+
+    /// Checks for a name the server sent (a dirent or library name), stricter than for our own names:
+    /// control characters and bidirectional overrides are refused too, so a name cannot break paths,
+    /// truncate keys or pass itself off as another name in Finder ("invoice\u{202E}fdp.app").
+    /// nil if fine, otherwise why not (review finding 20).
+    public static func serverProblem(_ name: String) -> String? {
+        if let p = problem(name) { return p }
+        for u in name.unicodeScalars {
+            if u.value < 0x20 || (0x7F...0x9F).contains(u.value) { return "contains a control character" }
+            if (0x202A...0x202E).contains(u.value) || (0x2066...0x2069).contains(u.value) { return "contains a bidirectional override" }
+        }
+        return nil
+    }
+
+    /// A library's name as a top-level folder name: never empty, "." or "..", no "/", no control
+    /// characters or bidirectional overrides (they become U+FFFD).
+    public static func libraryFilename(_ name: String, id: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in name.unicodeScalars {
+            if u == "/" { out.append(":") }
+            else if u.value < 0x20 || (0x7F...0x9F).contains(u.value) || (0x202A...0x202E).contains(u.value)
+                        || (0x2066...0x2069).contains(u.value) { out.append("\u{FFFD}") }
+            else { out.append(u) }
+        }
+        var s = String(out)
+        if s.isEmpty || s == "." || s == ".." { s = "Library " + String(id.prefix(8)) }
+        while s.utf8.count > 255 { s.removeLast() }
+        return s
     }
 }

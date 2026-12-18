@@ -20,9 +20,19 @@ struct ImportJob: Codable, Identifiable, Sendable, Equatable {
 final class ImportController {
     var jobs: [ImportJob] = []
     private var running: [String: Task<Void, Never>] = [:]
-    private let file = AppGroup.container.appendingPathComponent("imports.json")
+    // The app's own container, not the shared one: the extension (or anything else writing the App Group)
+    // cannot swap a job's destination under its bookmark (review finding 22).
+    private let file = AppGroup.appPrivateDirectory.appendingPathComponent("imports.json")
 
     init() {
+        let old = AppGroup.container.appendingPathComponent("imports.json")
+        if !FileManager.default.fileExists(atPath: file.path), FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.moveItem(at: old, to: file)
+            let shared = AppGroup.container
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: shared.path)) ?? [] where f.hasPrefix("import-") && f.hasSuffix(".json") {
+                try? FileManager.default.moveItem(at: shared.appendingPathComponent(f), to: AppGroup.appPrivateDirectory.appendingPathComponent(f))
+            }
+        }
         if let d = try? Data(contentsOf: file), let j = try? JSONDecoder().decode([ImportJob].self, from: d) { jobs = j }
     }
 
@@ -63,7 +73,7 @@ final class ImportController {
         save()
     }
 
-    func manifest(_ id: String) -> URL { AppGroup.container.appendingPathComponent("import-\(id).json") }
+    func manifest(_ id: String) -> URL { AppGroup.appPrivateDirectory.appendingPathComponent("import-\(AccountID.pathComponent(id)).json") }
 
     private func run(_ job: ImportJob, client: SeafileClient) {
         let manifest = manifest(job.id)
@@ -90,7 +100,7 @@ final class ImportController {
             } catch is CancellationError {
                 return
             } catch {
-                self?.update(job.id) { $0.lastError = String(describing: error) }
+                self?.update(job.id) { $0.lastError = Redact.error(error) }
             }
         }
     }

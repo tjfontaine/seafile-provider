@@ -8,6 +8,10 @@ DEVELOPMENT_TEAM = $(TEAM_ID)
 // with a provisioning profile; the team-prefixed form needs none for local development.
 APP_GROUP_ID = $(TEAM_ID).$(BUNDLE_PREFIX)
 KEYCHAIN_GROUP_ID = $(TEAM_ID).$(BUNDLE_PREFIX).shared
+// YES only for a development build that cannot have the App Group: the app and extension then use a
+// private folder each and do not see each other's accounts or status. A signed build without its App
+// Group otherwise stops with a setup error rather than splitting its state.
+SEAFILE_ALLOW_CONTAINER_FALLBACK = NO
 
 // Optional, uncommitted (gitignored): your real TEAM_ID and BUNDLE_PREFIX. Overrides the values above.
 #include? "Signing.local.xcconfig"

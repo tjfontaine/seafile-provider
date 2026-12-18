@@ -3,7 +3,11 @@
 public struct KeychainCredentialStore: CredentialStore {
     public let service: String
     public let accessGroup: String?
-    public init(service: String = "org.example.seafile-provider", accessGroup: String? = AppGroup.keychainGroup) {
+    /// Items written before the service came from the bundle prefix (review finding 52) are read once
+    /// from here and moved.
+    static let legacyService = "org.example.seafile-provider"
+
+    public init(service: String = AppGroup.bundlePrefix, accessGroup: String? = AppGroup.keychainGroup) {
         self.service = service; self.accessGroup = accessGroup
     }
 
@@ -19,6 +23,16 @@ public struct KeychainCredentialStore: CredentialStore {
     }
 
     public func read(_ key: String) throws -> String? {
+        if let v = try readOnly(key) { return v }
+        guard service != Self.legacyService else { return nil }
+        let legacy = KeychainCredentialStore(service: Self.legacyService, accessGroup: accessGroup)
+        guard let v = try legacy.readOnly(key) else { return nil }
+        try write(key, v)
+        try? legacy.delete(key)
+        return v
+    }
+
+    func readOnly(_ key: String) throws -> String? {
         var q = base(key)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -32,7 +46,7 @@ public struct KeychainCredentialStore: CredentialStore {
     public func write(_ key: String, _ value: String) throws {
         let data = Data(value.utf8)
         let attrs: [String: Any] = [kSecValueData as String: data,
-                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
+                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] // never in a backup or on another Mac (finding 26)
         var st = SecItemUpdate(base(key) as CFDictionary, attrs as CFDictionary)
         if st == errSecItemNotFound {
             var add = base(key); add.merge(attrs) { $1 }

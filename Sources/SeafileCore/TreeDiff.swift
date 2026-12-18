@@ -44,8 +44,14 @@ public struct TreeDiff: Sendable {
         return pair(adds: adds, dels: dels, mods: mods)
     }
 
+    /// A directory's entries, without the ones whose names are unsafe to show (review finding 20):
+    /// such an entry is never added, so it is never seen at all. The same filter applies to both sides
+    /// of every diff, so it cannot turn into a delete either.
     private func dir(_ id: ObjectID) async throws -> Directory {
-        id.isEmpty ? Directory(entries: []) : try await source.directory(id)
+        guard !id.isEmpty else { return Directory(entries: []) }
+        let d = try await source.directory(id)
+        guard d.entries.contains(where: { NameRules.serverProblem($0.name) != nil }) else { return d }
+        return Directory(entries: d.entries.filter { NameRules.serverProblem($0.name) == nil })
     }
 
     private func walk(_ base: String, _ oldID: ObjectID, _ newID: ObjectID,

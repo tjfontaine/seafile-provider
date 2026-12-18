@@ -8,10 +8,12 @@ public enum ZlibError: Error, Equatable {
 
 /// zlib (RFC 1950) compression as Seafile stores fs objects (repo version 1).
 public enum Zlib {
-    /// Upper bound for one inflated object; a directory of 10^5 entries is ~15 MB of JSON.
-    public static let maxInflatedSize = 256 << 20
+    /// Upper bound for one inflated fs object. A directory of 10^5 entries is ~15 MB of JSON and a file
+    /// object of a 1 TB file in 1 MiB blocks ~45 MB, so 64 MiB bounds a hostile object without refusing
+    /// real ones (it was 256 MiB, per object, several in flight: review finding 21).
+    public static let maxInflatedSize = 64 << 20
 
-    public static func inflate(_ input: Data) throws -> Data {
+    public static func inflate(_ input: Data, limit: Int = maxInflatedSize) throws -> Data {
         var stream = z_stream()
         var rc = inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         guard rc == Z_OK else { throw ZlibError.failed(code: rc) }
@@ -30,7 +32,7 @@ public enum Zlib {
                 }
                 guard rc == Z_OK || rc == Z_STREAM_END else { throw ZlibError.failed(code: rc) }
                 out.append(contentsOf: chunk[0..<(chunk.count - Int(stream.avail_out))])
-                if out.count > maxInflatedSize { throw ZlibError.tooLarge }
+                if out.count > limit { throw ZlibError.tooLarge }
                 if rc == Z_OK && stream.avail_in == 0 && stream.avail_out != 0 {
                     throw ZlibError.failed(code: Z_BUF_ERROR) // truncated input
                 }

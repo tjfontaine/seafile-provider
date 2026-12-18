@@ -66,6 +66,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let fetched = try await rt.track {
                     try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
                 }
+                Quarantine.mark(url)
                 done.value(url, FileProviderItem(fetched), nil)
             } catch {
                 done.value(nil, nil, ProviderErrorMapping.nsError(error))

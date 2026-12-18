@@ -32,19 +32,56 @@ public actor Diagnostics {
         return Array(ring.filter { order.firstIndex(of: $0.level)! >= order.firstIndex(of: minimum)! }.suffix(n))
     }
 
-    /// Belt and braces: strip anything that looks like a token from messages.
-    static func redact(_ s: String) -> String {
+    /// Belt and braces: strip anything that looks like a secret from messages (see `Redact`).
+    static func redact(_ s: String) -> String { Redact.text(s) }
+}
+
+/// The one sanitiser for text that leaves the code: error descriptions, server bodies quoted in
+/// errors, log lines, status and import files. Removes account and sync tokens, passwords, JWTs and the
+/// tokens Seafile puts in upload, update and download link paths (review finding 19). Paths and names
+/// stay: they are what a person needs to see.
+public enum Redact {
+    static let marker = "<redacted>"
+
+    /// "key<sep>value" shapes: the value runs to the next quote, space, `&`, `,`, `;` or line end.
+    static let prefixes = [
+        "Token ", "Bearer ", "Basic ", "token=", "apiToken=", "password=", "passwd=", "jwt=", "sso_token=",
+        "Seafile-Repo-Token: ", "Seafile-Repo-Token\":\"",
+        "\"token\":\"", "\"token\": \"", "\"apiToken\":\"", "\"apiToken\": \"",
+        "\"password\":\"", "\"password\": \"", "jwt_token\":\"", "jwt_token\": \"",
+    ]
+
+    /// Link paths whose next component is a bearer token.
+    static let linkToken = try! NSRegularExpression(
+        pattern: #"/(?:seafhttp/(?:upload-api|update-api|upload-blks-api|upload-aj|update-aj|files|zip)|client-sso-link)/([^/?#\s"'&<>]+)"#)
+
+    public static func text(_ s: String) -> String {
         var out = s
-        for prefix in ["Token ", "Seafile-Repo-Token: ", "token=", "apiToken=", "\"token\":\"", "jwt_token\":\""] {
+        // link tokens first (they contain no spaces, so the prefix pass would not see them)
+        let ns = out as NSString
+        var pieces: [(NSRange, String)] = []
+        for m in linkToken.matches(in: out, range: NSRange(location: 0, length: ns.length)) where m.range(at: 1).location != NSNotFound {
+            pieces.append((m.range(at: 1), marker))
+        }
+        if !pieces.isEmpty {
+            let mutable = NSMutableString(string: out)
+            for (r, rep) in pieces.reversed() { mutable.replaceCharacters(in: r, with: rep) }
+            out = mutable as String
+        }
+        for prefix in prefixes {
             var from = out.startIndex
             while let r = out.range(of: prefix, range: from..<out.endIndex) {
-                let end = out[r.upperBound...].firstIndex(where: { " \"&,;\n".contains($0) }) ?? out.endIndex
-                out.replaceSubrange(r.upperBound..<end, with: "<redacted>")
-                from = out.index(r.upperBound, offsetBy: "<redacted>".count)
+                let end = out[r.upperBound...].firstIndex(where: { " \"'&,;\n\r)".contains($0) }) ?? out.endIndex
+                if out[r.upperBound..<end] == Substring(marker) || r.upperBound == end { from = end; continue }
+                out.replaceSubrange(r.upperBound..<end, with: marker)
+                from = out.index(r.upperBound, offsetBy: marker.count)
             }
         }
         return out
     }
+
+    /// An error as text a person (or a log) may see.
+    public static func error(_ e: any Error) -> String { text(String(describing: e)) }
 }
 
 /// Which way traffic goes, in words a person understands.

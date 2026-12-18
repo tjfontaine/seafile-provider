@@ -1,5 +1,33 @@
 import Foundation
 
+/// What Seafile needs to issue a token for this device alone (a "TokenV2"), as its desktop clients do.
+/// Without it `api2/auth-token/` answers with the account's one shared token, which every other client
+/// signed in the same way also holds: revoking it at sign-out would sign them all out (review finding 23).
+public struct DeviceInfo: Sendable, Equatable {
+    public var platform = "mac"           // one of Seafile's desktop platforms
+    public var deviceID: String           // 40 hex, stable per account on this Mac
+    public var deviceName: String
+    public var clientVersion = "0.1"
+    public var platformVersion = "macOS"
+
+    public init(accountID: String, deviceName: String) {
+        deviceID = SHA1.hex(SHA1.digest(Array("seafile-provider:\(accountID)".utf8)))
+        self.deviceName = deviceName.isEmpty ? "Mac" : deviceName
+    }
+
+    var formFields: [(String, String)] {
+        [("platform", platform), ("device_id", deviceID), ("device_name", deviceName),
+         ("client_version", clientVersion), ("platform_version", platformVersion)]
+    }
+
+    /// The same, as the query Seafile's SSO completion reads (`shib_` prefixed) to issue a device token.
+    public func ssoLink(_ url: URL) -> URL {
+        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        c.queryItems = (c.queryItems ?? []) + formFields.map { URLQueryItem(name: "shib_" + $0.0, value: $0.1) }
+        return c.url!
+    }
+}
+
 public struct ServerInfo: Sendable, Equatable {
     public var version: String
     public var features: [String]
@@ -29,8 +57,12 @@ public actor SeafileClient {
     private var syncTokens: [RepoID: String] = [:]
     public nonisolated let userAgent = "seafile-provider/0.1 (SeafileCore)"
 
-    public init(endpoints: EndpointSelector, transport: any HTTPTransport, accountToken: String? = nil, retry: RetryPolicy = .default) {
-        self.endpoints = endpoints; self.transport = transport; self.accountToken = accountToken; self.retry = retry
+    /// `policy`: which plain-http origins requests may go to (loopback and https always); every request,
+    /// including server-provided upload links, passes through it.
+    public init(endpoints: EndpointSelector, transport: any HTTPTransport, accountToken: String? = nil, retry: RetryPolicy = .default,
+                policy: OriginPolicy = OriginPolicy()) {
+        self.endpoints = endpoints; self.transport = GuardedTransport(transport, policy: policy)
+        self.accountToken = accountToken; self.retry = retry
     }
 
     public func setAccountToken(_ token: String?) { accountToken = token; syncTokens.removeAll() }
@@ -41,7 +73,8 @@ public actor SeafileClient {
 
     func send(_ path: String, method: String = "GET", query: [URLQueryItem] = [], auth: Auth = .account,
               headers: [String: String] = [:], body: Data? = nil, timeout: TimeInterval = 60,
-              idempotent: Bool? = nil) async throws -> HTTPResponse {
+              idempotent: Bool? = nil, maxResponseBytes: Int = HTTPRequest.defaultMaxResponseBytes,
+              redirectMeansDone: Bool = false) async throws -> HTTPResponse {
         var h = headers
         h["User-Agent"] = userAgent
         switch auth {
@@ -55,19 +88,26 @@ public actor SeafileClient {
         let base = try await endpoints.select()
         var comps = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query }
-        let req = HTTPRequest(method: method, url: comps.url!, headers: h, body: body, timeout: timeout)
+        let req = HTTPRequest(method: method, url: comps.url!, headers: h, body: body, timeout: timeout, maxResponseBytes: maxResponseBytes)
         let t = transport
         let r: HTTPResponse
         do {
             r = try await retry.run(idempotent: idempotent ?? req.isIdempotent) { try await t.send(req) }
         } catch is CancellationError {
             throw CancellationError()
+        } catch SeafileError.insecureTransport(let host) {
+            throw SeafileError.insecureTransport(host) // a refusal, not an outage: keep the endpoint
         } catch {
             await endpoints.invalidate() // the path may have changed: probe again next time
-            throw SeafileError.transport(String(describing: error))
+            throw SeafileError.transport(Redact.error(error))
         }
+        // backstop for transports that cannot cut a response off while it streams (fakes, background)
+        guard r.body.count <= maxResponseBytes else { throw SeafileError.corrupt("response larger than \(maxResponseBytes) bytes") }
         switch r.status {
         case 200..<300: return r
+        // Redirects are never followed (review finding 18). A few api2 writes (mkdir, rename) answer
+        // success with a 301 to the new item; those callers say so.
+        case 301, 302, 303 where redirectMeansDone: return r
         case 401: throw SeafileError.unauthorized
         case 403:
             if case .sync(let repo) = auth { syncTokens[repo] = nil }
@@ -75,7 +115,7 @@ public actor SeafileClient {
         case 404: throw SeafileError.notFound
         case 409, 412: throw SeafileError.conflict(serverFileID: nil)
         case 444: throw SeafileError.libraryDeleted // SEAF_HTTP_RES_REPO_DELETED
-        default: throw SeafileError.server(status: r.status, body: String(decoding: r.body.prefix(300), as: UTF8.self))
+        default: throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
         }
     }
 
@@ -94,8 +134,9 @@ public actor SeafileClient {
 
     /// Username/password sign-in (scratch tests; accounts without SSO). Returns and keeps the token.
     @discardableResult
-    public func signIn(username: String, password: String) async throws -> String {
+    public func signIn(username: String, password: String, device: DeviceInfo? = nil) async throws -> String {
         var f = URLComponents(); f.queryItems = [.init(name: "username", value: username), .init(name: "password", value: password)]
+        if let device { f.queryItems! += device.formFields.map { URLQueryItem(name: $0.0, value: $0.1) } }
         let body = Data((f.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         let r = try await send("api2/auth-token/", method: "POST", auth: .none,
                                headers: ["Content-Type": "application/x-www-form-urlencoded"], body: body)
@@ -104,17 +145,44 @@ public actor SeafileClient {
         return token
     }
 
+    /// Revokes the account token on the server (`api2/logout-device/`) and forgets it here.
+    /// Seafile offers no call that revokes the per-library sync tokens of a client other than its own
+    /// desktop daemon (review finding 23): those stay valid on the server.
+    public func signOut() async throws {
+        defer { setAccountToken(nil) }
+        _ = try await send("api2/logout-device/", method: "POST", idempotent: false)
+    }
+
     /// Client SSO, step 1: a link to open in the system browser (ASWebAuthenticationSession on the Mac).
     /// VERIFY-ON-SERVER: not yet exercised against a server with SSO configured (the test server has none).
     public func clientSSOLink() async throws -> (url: URL, pollToken: String) {
         let o = try json(try await send("api2/client-sso-link/", method: "POST", auth: .none, idempotent: false)) as? [String: Any]
         guard let s = o?["link"] as? String, let url = URL(string: s) else { throw SeafileError.corrupt("no sso link") }
-        return (url, url.lastPathComponent)
+        // The person signs in on the page this opens: it must be the server we are talking to, over https
+        // (or the plain http the person allowed for it), never a page the answer chose (review finding 25).
+        // Seafile builds the link from its configured SERVICE_URL; like upload links, it is put on the
+        // endpoint we chose, so the page opened is always this server, never a host the answer named.
+        let base = try await endpoints.select()
+        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        let b = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        c.scheme = b.scheme; c.host = b.host; c.port = b.port; c.user = nil; c.password = nil; c.query = nil; c.fragment = nil
+        guard let onBase = c.url, endpoints.policy.allows(onBase) else { throw SeafileError.corrupt("sso link not usable") }
+        let token = onBase.lastPathComponent
+        guard Self.isPollToken(token), onBase.path.hasSuffix("/client-sso/\(token)/") || onBase.path.hasSuffix("/client-sso/\(token)") else {
+            throw SeafileError.corrupt("sso link has no usable token")
+        }
+        return (onBase, token)
+    }
+
+    /// Seafile's poll tokens are short url-safe strings; anything else is not put into a request path.
+    static func isPollToken(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 128 && s.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" || $0 == "_" }
     }
 
     /// Client SSO, step 2: poll until the person finishes signing in; returns the account token when done.
     /// VERIFY-ON-SERVER (see above).
     public func pollClientSSO(_ pollToken: String) async throws -> String? {
+        guard Self.isPollToken(pollToken) else { throw SeafileError.corrupt("bad sso poll token") }
         let o = try json(try await send("api2/client-sso-link/\(pollToken)/", auth: .none)) as? [String: Any]
         guard (o?["status"] as? String) == "success", let t = o?["apiToken"] as? String else { return nil }
         setAccountToken(t)
@@ -145,6 +213,9 @@ public actor SeafileClient {
 
     // MARK: sync protocol reads
 
+    /// Cap for the big sync-protocol answers (fs-id-list, pack-fs): ~6 million ids, or a pack of objects.
+    static let maxListingBytes = 256 << 20
+
     public func headCommitID(_ repo: RepoID) async throws -> ObjectID {
         let o = try json(try await send("seafhttp/repo/\(repo.value)/commit/HEAD", auth: .sync(repo))) as? [String: Any]
         if (o?["is_corrupted"] as? NSNumber)?.intValue == 1 { throw SeafileError.corrupt("server reports library corrupted") }
@@ -172,7 +243,8 @@ public actor SeafileClient {
         var q = [URLQueryItem(name: "server-head", value: head.hex)]
         if let known { q.append(.init(name: "client-head", value: known.hex)) }
         if dirOnly { q.append(.init(name: "dir-only", value: "1")) }
-        let list = try json(try await send("seafhttp/repo/\(repo.value)/fs-id-list/", query: q, auth: .sync(repo), timeout: 300)) as? [String] ?? []
+        let list = try json(try await send("seafhttp/repo/\(repo.value)/fs-id-list/", query: q, auth: .sync(repo), timeout: 300,
+                                     maxResponseBytes: Self.maxListingBytes)) as? [String] ?? []
         return try list.map { guard let id = ObjectID($0) else { throw SeafileError.corrupt("bad fs id") }; return id }
     }
 
@@ -183,7 +255,8 @@ public actor SeafileClient {
         while !todo.isEmpty {
             let ask = Array(todo.prefix(batch))
             let body = try JSONSerialization.data(withJSONObject: ask.map(\.hex))
-            let r = try await send("seafhttp/repo/\(repo.value)/pack-fs/", method: "POST", auth: .sync(repo), body: body, idempotent: true)
+            let r = try await send("seafhttp/repo/\(repo.value)/pack-fs/", method: "POST", auth: .sync(repo), body: body, idempotent: true,
+                                 maxResponseBytes: Self.maxListingBytes)
             let objs = try PackFS.parse(r.body)
             guard !objs.isEmpty else { throw SeafileError.corrupt("empty pack-fs answer") }
             let asked = Set(ask)

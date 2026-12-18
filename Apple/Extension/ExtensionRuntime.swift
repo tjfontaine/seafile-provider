@@ -6,7 +6,7 @@ actor ExtensionRuntime {
     let displayName: String
     let accountID: String
     let staging: StagingArea
-    let log = Logger(subsystem: "org.example.seafile-provider", category: "extension")
+    let log = Logger(subsystem: AppGroup.bundlePrefix, category: "extension")
 
     private var engineTask: Task<SyncEngine, any Error>?
     private var watcher: ChangeWatcher?
@@ -50,8 +50,7 @@ actor ExtensionRuntime {
         guard let token = try KeychainCredentialStore().read(account.credentialKey) else { throw SeafileError.unauthorized }
         let foreground = URLSessionTransport()
         let transport = RoutingTransport(primary: foreground, bulk: BackgroundTransport.shared(accountID: accountID))
-        let client = SeafileClient(endpoints: EndpointSelector(candidates: account.endpoints, transport: transport),
-                                   transport: transport, accountToken: token)
+        let client = account.makeClient(transport: transport, token: token)
         let store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path)
         let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName)
         await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
@@ -103,14 +102,14 @@ actor ExtensionRuntime {
     }
 
     func signalWorkingSet() async {
-        do { try await signalManager() } catch { log.error("signal failed: \(String(describing: error), privacy: .public)") }
+        do { try await signalManager() } catch { log.error("signal failed: \(Redact.error(error), privacy: .private)") }
     }
 
     func setPush(_ on: Bool) { pushConnected = on }
     func noteSynced() { lastSync = Date(); online = true }
     func noteError(_ e: any Error) {
         if ProviderErrors.classify(e) == .serverUnreachable { online = false }
-        log.error("\(String(describing: e), privacy: .public)")
+        log.error("\(Redact.error(e), privacy: .private)")
     }
 
     /// Wraps one system request: counts it as active for the status line and records reachability.

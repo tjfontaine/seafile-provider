@@ -16,6 +16,8 @@
 	<key>LSUIElement</key><true/>
 	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
+	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
+	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
 	<!-- Finder: Services > Import into Seafile (folders). VERIFY-ON-MAC: NSSendFileTypes on macOS 27. -->
 	<key>NSServices</key>
 	<array>

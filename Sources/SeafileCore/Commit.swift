@@ -17,7 +17,7 @@ public struct Commit: Hashable, Sendable {
 
     public static func parse(_ data: Data) throws -> Commit {
         // Commits are plain JSON on the wire; some stores keep them zlib-compressed.
-        let json = (try? Zlib.inflate(data)) ?? data
+        let json = (try? Zlib.inflate(data, limit: 1 << 20)) ?? data
         guard let o = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
             throw FSObjectError.badJSON("commit is not a JSON object")
         }

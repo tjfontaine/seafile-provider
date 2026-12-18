@@ -59,6 +59,7 @@ public let kSecAttrAccount: CFString = "acct"
 public let kSecAttrAccessGroup: CFString = "agrp"
 public let kSecAttrAccessible: CFString = "pdmn"
 public let kSecAttrAccessibleAfterFirstUnlock: CFString = "ck"
+public let kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFString = "cku"
 public let kSecUseDataProtectionKeychain: CFString = "nleg"
 public let kSecValueData: CFString = "v_Data"
 public let kSecReturnData: CFString = "r_Data"
@@ -69,7 +70,15 @@ public func SecItemAdd(_ attributes: CFDictionary, _ result: UnsafeMutablePointe
 public func SecItemUpdate(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus { stub() }
 public func SecItemDelete(_ query: CFDictionary) -> OSStatus { stub() }
 
+// MARK: CoreServices (Launch Services quarantine keys)
+
+public let kLSQuarantineAgentNameKey: CFString = "LSQuarantineAgentName"
+public let kLSQuarantineTypeKey: CFString = "LSQuarantineType"
+public let kLSQuarantineTypeOtherDownload: CFString = "LSQuarantineTypeOtherDownload"
+
 // MARK: Foundation bits that exist only on Apple platforms
+
+// URLResourceValues.quarantineProperties: swift-corelibs-foundation declares it too (no stub needed).
 
 extension URL {
     public struct BookmarkCreationOptionsStub: OptionSet, Sendable {

@@ -5,8 +5,8 @@
 /// VERIFY-ON-MAC: whether NSWorkspace.open works from this extension (fallback: show the link).
 final class ActionViewController: FPUIActionExtensionViewController {
     enum Action {
-        static let openInBrowser = "org.example.seafile-provider.action.open-in-browser"
-        static let explainCopy = "org.example.seafile-provider.action.explain-copy"
+        static var openInBrowser: String { AppGroup.bundlePrefix + ".action.open-in-browser" }
+        static var explainCopy: String { AppGroup.bundlePrefix + ".action.explain-copy" }
     }
 
     override func prepare(forAction actionIdentifier: String, itemIdentifiers: [NSFileProviderItemIdentifier]) {

@@ -3,33 +3,46 @@ import Foundation
 /// Chooses which base URL to use: the account's primary URL first, the optional alternate URL (for example
 /// a VPN-only name) as the fallback. Both are probed at once with
 /// `GET /api2/ping/`; the most preferred one that answers in time wins. The choice is kept until a
-/// request fails at the transport level (or the network path changes), then probed again.
+/// request fails at the transport level (or the network path changes), then probed again. A fallback
+/// choice is kept only for `preferPrimaryAfter`; then the primary is probed again, so one blip does not
+/// pin the account to the fallback route for good. A candidate the origin policy refuses (plain http
+/// the person did not allow for that address) is never probed or chosen (review finding 17).
 public actor EndpointSelector {
     public let candidates: [URL]
     let transport: any HTTPTransport
     let probeTimeout: TimeInterval
+    let policy: OriginPolicy
+    let preferPrimaryAfter: Duration
     private var chosen: URL?
+    private var chosenAt: ContinuousClock.Instant?
     /// Milliseconds each candidate took to answer the last probe (nil = no answer).
     public private(set) var lastProbe: [URL: Int?] = [:]
 
-    public init(candidates: [URL], transport: any HTTPTransport, probeTimeout: TimeInterval = 3) {
+    public init(candidates: [URL], transport: any HTTPTransport, probeTimeout: TimeInterval = 3,
+                policy: OriginPolicy = OriginPolicy(), preferPrimaryAfter: Duration = .seconds(120)) {
         precondition(!candidates.isEmpty)
         self.candidates = candidates
         self.transport = transport
         self.probeTimeout = probeTimeout
+        self.policy = policy
+        self.preferPrimaryAfter = preferPrimaryAfter
     }
 
     public var current: URL? { chosen }
 
     /// Forget the choice (call on a transport failure or an NWPathMonitor path change).
-    public func invalidate() { chosen = nil }
+    public func invalidate() { chosen = nil; chosenAt = nil }
 
     public func select() async throws -> URL {
-        if let chosen { return chosen }
-        let t = transport, timeout = probeTimeout
+        if let chosen {
+            let onFallback = chosen != candidates[0]
+            if !onFallback || chosenAt.map({ ContinuousClock.now - $0 < preferPrimaryAfter }) == true { return chosen }
+        }
+        let t = transport, timeout = probeTimeout, policy = policy
         let ok = await withTaskGroup(of: (Int, Bool, Int).self) { group in
             for (i, base) in candidates.enumerated() {
                 group.addTask {
+                    guard policy.allows(base) else { return (i, false, 0) }
                     let start = ContinuousClock.now
                     let req = HTTPRequest(url: base.appending(path: "api2/ping/"), timeout: timeout)
                     guard let r = try? await t.send(req) else { return (i, false, 0) }
@@ -49,8 +62,12 @@ public actor EndpointSelector {
             }
             return results
         }
-        guard let i = ok.firstIndex(of: true) else { throw SeafileError.unreachable(candidates.compactMap(\.host)) }
+        guard let i = ok.firstIndex(of: true) else {
+            if let only = candidates.first, candidates.allSatisfy({ !policy.allows($0) }) { throw SeafileError.insecureTransport(only.host ?? "") }
+            throw SeafileError.unreachable(candidates.compactMap(\.host))
+        }
         chosen = candidates[i]
+        chosenAt = ContinuousClock.now
         return candidates[i]
     }
 }

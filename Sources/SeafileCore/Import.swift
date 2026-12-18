@@ -116,7 +116,7 @@ public actor ImportRunner {
             } catch is CancellationError {
                 saveManifest(); throw CancellationError()
             } catch {
-                failures[f.relativePath] = String(describing: error)
+                failures[f.relativePath] = Redact.error(error)
                 p.failed += 1
             }
         }

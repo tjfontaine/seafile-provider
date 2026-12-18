@@ -41,13 +41,14 @@ extension SeafileClient {
 
     public func makeDirectory(_ repo: RepoID, path: String) async throws {
         _ = try await send("api2/repos/\(repo.value)/dir/", method: "POST", query: [.init(name: "p", value: path)],
-                           headers: Self.formHeaders, body: form([("operation", "mkdir")]), idempotent: false)
+                           headers: Self.formHeaders, body: form([("operation", "mkdir")]), idempotent: false, redirectMeansDone: true)
     }
 
     public func rename(_ repo: RepoID, path: String, to newName: String, isDirectory: Bool) async throws {
         _ = try await send("api2/repos/\(repo.value)/\(isDirectory ? "dir" : "file")/", method: "POST",
                            query: [.init(name: "p", value: path)], headers: Self.formHeaders,
-                           body: form([("operation", "rename"), ("newname", newName)]), idempotent: false)
+                           body: form([("operation", "rename"), ("newname", newName)]), idempotent: false,
+                           redirectMeansDone: true)
     }
 
     /// Moves one file or folder to another folder (same or another library), keeping its name.
@@ -182,7 +183,7 @@ extension SeafileClient {
         let r = try await transport.send(HTTPRequest(method: "POST", url: c.url!, headers: ["Content-Type": ct, "User-Agent": userAgent], body: body, timeout: 600))
         guard (200..<300).contains(r.status) else {
             if r.status == 409 || r.status == 412 { throw SeafileError.conflict(serverFileID: nil) }
-            throw SeafileError.server(status: r.status, body: String(decoding: r.body.prefix(300), as: UTF8.self))
+            throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
         }
         let o = try? JSONSerialization.jsonObject(with: r.body, options: [.fragmentsAllowed])
         if let d = o as? [String: Any], let id = (d["id"] as? String).flatMap(ObjectID.init) { return (id, d["name"] as? String) }

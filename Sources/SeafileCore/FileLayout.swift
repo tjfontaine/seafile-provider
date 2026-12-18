@@ -8,13 +8,25 @@ public struct FileLayout: Sendable, Equatable {
     /// Cumulative end offset of each block (exclusive).
     public let ends: [Int64]
 
-    public enum LayoutError: Error, Equatable { case countMismatch, sizeMismatch(expected: Int64, actual: Int64) }
+    public enum LayoutError: Error, Equatable { case countMismatch, sizeMismatch(expected: Int64, actual: Int64), badBlockSize(Int64) }
+
+    /// The largest block size accepted from the server. Seafile's blocks are 8 MiB or smaller by default
+    /// (`fixed_block_size` and the client's CDC limit); this leaves room for a server configured larger
+    /// while keeping one block read bounded (review finding 21).
+    public static let maxBlockSize: Int64 = 64 << 20
 
     public init(file: FileObject, blockSizes: [Int64]) throws {
         guard blockSizes.count == file.blockIDs.count else { throw LayoutError.countMismatch }
         var off: Int64 = 0
         var ends: [Int64] = []
-        for s in blockSizes { off += s; ends.append(off) }
+        ends.reserveCapacity(blockSizes.count)
+        for s in blockSizes {
+            // server-supplied: never trust it to be positive, bounded or to sum without overflow
+            guard s > 0, s <= Self.maxBlockSize else { throw LayoutError.badBlockSize(s) }
+            let (sum, over) = off.addingReportingOverflow(s)
+            guard !over else { throw LayoutError.badBlockSize(s) }
+            off = sum; ends.append(off)
+        }
         guard off == file.size else { throw LayoutError.sizeMismatch(expected: file.size, actual: off) }
         blockIDs = file.blockIDs
         self.ends = ends

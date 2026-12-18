@@ -120,7 +120,8 @@ import Synchronization
         #expect(try creds.read(a.credentialKey) == "tok")
         #expect(opened.value == 1)
         #expect(try flow.restore(a) != nil)
-        try flow.signOut(a)
+        // the fake server has no logout-device: signed out here, and told so (review finding 23)
+        await #expect(throws: SignInFlow.SignOutIncomplete.self) { try await flow.signOut(a) }
         #expect(try flow.restore(a) == nil)
     }
 

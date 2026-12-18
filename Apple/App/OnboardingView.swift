@@ -10,6 +10,7 @@ struct OnboardingView: View {
     @State private var password = ""
     @State private var deviceName = Host.current().localizedName ?? "Mac"
     @State private var allowHTTP = false
+    @State private var allowHTTPAlternate = false
     @State private var summary: SignInFlow.ServerSummary?
     @State private var busy = false
     @State private var problem: String?
@@ -19,7 +20,10 @@ struct OnboardingView: View {
             Section("Server") {
                 TextField("Address", text: $server, prompt: Text("seafile.example.org"))
                 TextField("Alternate address (optional)", text: $alternate, prompt: Text("e.g. a name that works over your VPN"))
-                Toggle("Allow plain http (not recommended)", isOn: $allowHTTP)
+                Toggle("Allow plain http for the address (not recommended)", isOn: $allowHTTP)
+                if !alternate.isEmpty {
+                    Toggle("Allow plain http for the alternate address (not recommended)", isOn: $allowHTTPAlternate)
+                }
                 Button("Check server") { Task { await check() } }.disabled(server.isEmpty || busy)
                 if let s = summary {
                     Text("Seafile \(s.version) · reachable at \(s.reachable.compactMap(\.host).joined(separator: ", "))")
@@ -50,9 +54,10 @@ struct OnboardingView: View {
 
     func account() throws -> AccountConfig {
         let p = try AccountConfig.normalize(server, allowInsecureHTTP: allowHTTP)
-        let a = alternate.isEmpty ? nil : try AccountConfig.normalize(alternate, allowInsecureHTTP: allowHTTP)
+        let a = alternate.isEmpty ? nil : try AccountConfig.normalize(alternate, allowInsecureHTTP: allowHTTPAlternate)
         let acct = AccountConfig(displayName: name, primaryURL: p, alternateURL: a, username: username,
-                                 deviceName: deviceName, allowInsecureHTTP: allowHTTP)
+                                 deviceName: deviceName, allowInsecureHTTP: allowHTTP,
+                                 allowInsecureHTTPAlternate: a != nil && allowHTTPAlternate)
         try acct.validate()
         return acct
     }
@@ -61,7 +66,7 @@ struct OnboardingView: View {
         busy = true; problem = nil
         defer { busy = false }
         do { summary = try await model.inspect(try account()) }
-        catch { problem = "Can't reach that server: \(error)"; summary = nil }
+        catch { problem = "Can't reach that server: \(Redact.error(error))"; summary = nil }
     }
 
     func signIn(sso: Bool) async {
@@ -72,7 +77,7 @@ struct OnboardingView: View {
             password = ""
             dismissWindow(id: WindowID.onboarding)
         } catch {
-            problem = "Sign-in failed: \(error)"
+            problem = "Sign-in failed: \(Redact.error(error))"
         }
     }
 }

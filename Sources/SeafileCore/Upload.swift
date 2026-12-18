@@ -147,7 +147,7 @@ extension SeafileClient {
         case 200..<300: return r
         case 409, 412: throw SeafileError.conflict(serverFileID: Self.conflictFileID(r))
         case 403: throw SeafileError.forbidden
-        default: throw SeafileError.server(status: r.status, body: String(decoding: r.body.prefix(300), as: UTF8.self))
+        default: throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
         }
     }
 

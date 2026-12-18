@@ -9,7 +9,8 @@ stored), pack-<n>.bin, block-maps/<fileid>.json, manifest.json.
 import hashlib, io, json, os, random, sys, urllib.parse, urllib.request, uuid
 
 BASE = os.environ['SEAFILE_TEST_URL'].rstrip('/')
-if not BASE.startswith('http://127.0.0.1'):
+_u = urllib.parse.urlsplit(BASE)
+if _u.scheme != 'http' or _u.hostname != '127.0.0.1' or _u.username or _u.password or not _u.port:
     sys.exit('refusing: fixtures are captured from the local scratch instance only')
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Tests', 'SeafileCoreTests', 'Fixtures')
 

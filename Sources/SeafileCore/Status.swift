@@ -103,7 +103,7 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
 /// The status file in the shared container: written atomically by the extension, read by the app.
 public struct StatusFile: Sendable {
     public let url: URL
-    public init(directory: URL, accountID: String) { url = directory.appendingPathComponent("status-\(accountID).json") }
+    public init(directory: URL, accountID: String) { url = directory.appendingPathComponent("status-\(AccountID.pathComponent(accountID)).json") }
 
     public func write(_ s: StatusSnapshot) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
