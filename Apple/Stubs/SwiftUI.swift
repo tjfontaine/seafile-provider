@@ -161,6 +161,7 @@ extension View {
                       idealHeight: CGFloat? = nil, maxHeight: CGFloat? = nil, alignment: Alignment = .center) -> StubView { StubView() }
     public func disabled(_ disabled: Bool) -> StubView { StubView() }
     public func onAppear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
+    public func fixedSize(horizontal: Bool, vertical: Bool) -> StubView { StubView() }
     public func onChange<V: Equatable>(of value: V, initial: Bool = false, _ action: @escaping (V, V) -> Void) -> StubView { StubView() }
     public func task(priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
     public func task<T: Equatable>(id value: T, priority: TaskPriority = .userInitiated, _ action: @escaping @MainActor @Sendable () async -> Void) -> StubView { StubView() }
@@ -223,6 +224,17 @@ public struct EnvironmentValues {
 
 @MainActor open class NSHostingView<Content: View>: NSView {
     public init(rootView: Content) { stub() }
+    open var sizingOptions: NSHostingSizingOptions { get { stub() } set { stub() } }
+}
+
+public struct NSHostingSizingOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let minSize = Self(rawValue: 1 << 0)
+    public static let intrinsicContentSize = Self(rawValue: 1 << 1)
+    public static let maxSize = Self(rawValue: 1 << 2)
+    public static let preferredContentSize = Self(rawValue: 1 << 3)
+    public static let standardBounds: Self = [.minSize, .intrinsicContentSize, .maxSize]
 }
 
 // MARK: scenes and apps

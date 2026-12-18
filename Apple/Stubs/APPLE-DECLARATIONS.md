@@ -2468,3 +2468,72 @@ struct AccessibilityChildBehavior
 nonisolated func onChange<V>(of value: V, initial: Bool = false, _ action: @escaping (V, V) -> Void) -> some View where V : Equatable
 
 ```
+
+## fixedSize(horizontal:vertical:)
+
+`swiftui/view/fixedsize(horizontal:vertical:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func fixedSize(horizontal: Bool, vertical: Bool) -> some View
+
+```
+
+## sizingOptions
+
+`swiftui/nshostingview/sizingoptions` · macOS 13.0+
+
+```swift
+@MainActor @preconcurrency var sizingOptions: NSHostingSizingOptions { get set }
+```
+
+## NSHostingSizingOptions
+
+`swiftui/nshostingsizingoptions` · macOS 13.0+
+
+Conforms to / inherits from: Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct NSHostingSizingOptions
+```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/intrinsiccontentsize`
+
+  ```swift
+  static let intrinsicContentSize: NSHostingSizingOptions
+  ```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/maxsize`
+
+  ```swift
+  static let maxSize: NSHostingSizingOptions
+  ```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/minsize`
+
+  ```swift
+  static let minSize: NSHostingSizingOptions
+  ```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/preferredcontentsize`
+
+  ```swift
+  static let preferredContentSize: NSHostingSizingOptions
+  ```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/standardbounds`
+
+  ```swift
+  static let standardBounds: NSHostingSizingOptions
+  ```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: Int)
+  ```
+
+- macOS 13.0+ · `swiftui/nshostingsizingoptions/rawvalue`
+
+  ```swift
+  let rawValue: Int
+  ```

@@ -58,3 +58,6 @@ swiftui/view/accessibilityidentifier(_:)
 swiftui/view/accessibilityelement(children:)
 swiftui/accessibilitychildbehavior
 swiftui/view/onchange(of:initial:_:)-4psgg
+swiftui/view/fixedsize(horizontal:vertical:)
+swiftui/nshostingview/sizingoptions
+swiftui/nshostingsizingoptions

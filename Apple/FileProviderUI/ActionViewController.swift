@@ -14,12 +14,14 @@ final class ActionViewController: FPUIActionExtensionViewController {
         static var explainCopy: String { AppGroup.bundlePrefix + ".action.explain-copy" }
     }
 
-    static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "actions")
+    nonisolated static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "actions")
     let model = SheetModel()
 
     override func loadView() {
         let host = NSHostingView(rootView: SheetView(model: model, close: { [weak self] in self?.close() }))
         host.frame = NSRect(x: 0, y: 0, width: 420, height: 180)
+        // the sheet follows the content's height: a long message wraps instead of being cut (finding 95)
+        host.sizingOptions = [.preferredContentSize]
         view = host
     }
 
@@ -40,22 +42,21 @@ final class ActionViewController: FPUIActionExtensionViewController {
         switch actionIdentifier {
         case Action.openInBrowser:
             model.show("Opening in Seafile…", "", failed: false, working: true)
+            // the id's shape, never its value (finding 94: Finder hands this extension the system's ids)
+            if let raw = itemIdentifiers.first?.rawValue {
+                Self.log.info("action: item id \(ActionIdentifier.shape(raw), privacy: .public)")
+                Self.log.debug("action: item id value \(raw, privacy: .private)")
+            }
             let account: AccountConfig?
             do { account = try AppGroup.extensionAccounts.account(accountID) } catch {
                 Self.log.error("action: accounts unreadable: \(Redact.code(error), privacy: .public)")
                 account = nil
             }
             Self.log.info("action: account \(account == nil ? "not found" : "loaded", privacy: .public)")
-            let db = AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path
-            switch ActionLink.webURL(server: account?.primaryURL, stateDB: db, id: ids.first) {
-            case .success(let url):
-                let opened = NSWorkspace.shared.open(url)
-                Self.log.info("action: link built, browser \(opened ? "opened" : "did not open", privacy: .public)")
-                if opened { extensionContext.completeRequest() }
-                else { model.show("Couldn't open the browser", url.absoluteString, failed: true) } // the link, to copy
-            case .failure(let f):
-                Self.log.error("action: no link: \(f.rawValue, privacy: .public)")
-                model.show("Can't open this item", Self.message(f), failed: true)
+            let first = itemIdentifiers.first
+            Task { @MainActor in
+                let id = await Self.ourID(first, domain: accountID)
+                self.openInBrowser(account: account, accountID: accountID, id: id)
             }
         case Action.explainCopy:
             let look = AppGroup.status(accountID).read()?.needsALook.first { $0.itemID == ids.first?.raw }
@@ -68,12 +69,62 @@ final class ActionViewController: FPUIActionExtensionViewController {
         }
     }
 
+    /// Our item id for what Finder handed us (finding 94). Ours and the root are used as they are. A
+    /// system id ("__fp/fs/docID(…)") is mapped back through the system: its user-visible URL
+    /// (getUserVisibleURL on the domain's manager), then that URL's identifier
+    /// (identifierForUserVisibleFile), which is the one our enumeration gave. Each step is logged publicly.
+    /// VERIFY-ON-MAC (handoff VERIFY 50).
+    nonisolated static func ourID(_ given: NSFileProviderItemIdentifier?, domain: String) async -> ItemID? {
+        guard let given else { return nil }
+        switch ActionIdentifier.classify(given.rawValue) {
+        case .ours(let id): return id
+        case .root: return .root
+        case .system, .unknown:
+            let domains = (try? await NSFileProviderManager.domains()) ?? []
+            guard let d = domains.first(where: { $0.identifier.rawValue == domain }), let m = NSFileProviderManager(for: d) else {
+                log.error("action: map id: no manager for the domain")
+                return ItemID(given)
+            }
+            let url: URL
+            do { url = try await m.getUserVisibleURL(for: given) } catch {
+                log.error("action: map id: getUserVisibleURL failed: \(Redact.code(error), privacy: .public)")
+                return ItemID(given)
+            }
+            do {
+                let (mapped, mappedDomain) = try await NSFileProviderManager.identifierForUserVisibleFile(at: url)
+                let same = mappedDomain.rawValue == domain
+                log.info("action: map id: \(ActionIdentifier.shape(mapped.rawValue), privacy: .public), same domain \(same, privacy: .public)")
+                return same ? ItemID(mapped) : ItemID(given)
+            } catch {
+                log.error("action: map id: identifierForUserVisibleFile failed: \(Redact.code(error), privacy: .public)")
+                return ItemID(given)
+            }
+        }
+    }
+
+    func openInBrowser(account: AccountConfig?, accountID: String, id: ItemID?) {
+        let db = AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path
+        var code: Int32?
+        switch ActionLink.webURL(server: account?.primaryURL, stateDB: db, id: id, dbCode: &code) {
+        case .success(let url):
+            let opened = NSWorkspace.shared.open(url)
+            Self.log.info("action: link built, browser \(opened ? "opened" : "did not open", privacy: .public)")
+            if opened { extensionContext.completeRequest() }
+            else { model.show("Couldn't open the browser", url.absoluteString, failed: true) } // the link, to copy
+        case .failure(let f):
+            Self.log.error("action: no link: \(f.rawValue, privacy: .public)\(code.map { " (sqlite \($0))" } ?? "", privacy: .public)")
+            model.show("Can't open this item", Self.message(f), failed: true)
+        }
+    }
+
     static func message(_ f: ActionLink.Failure) -> String {
         switch f {
         case .noItem: "No item was selected."
         case .noAccount: "The Seafile account for this folder couldn't be read. Open the Seafile menu bar app and try again."
         case .noState, .notFound: "Its location isn't known yet. Open the folder in Finder, wait for it to sync, and try again."
         case .noURL: "Its web address couldn't be made."
+        case .dbError: "Seafile's list of items couldn't be read. Try again; if it keeps failing, open Diagnostics in the Seafile menu."
+        case .systemID: "Finder didn't say which item this is. Try again from the item itself."
         }
     }
 
@@ -104,9 +155,12 @@ struct SheetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.title).font(.headline).accessibilityIdentifier(A11yID.Action.title)
+            Text(model.title).font(.headline).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(A11yID.Action.title)
             if !model.message.isEmpty {
-                Text(model.message).foregroundStyle(.secondary).textSelection(.enabled).accessibilityIdentifier(A11yID.Action.message)
+                // wraps onto as many lines as it needs (finding 95: "…wait fo…")
+                Text(model.message).foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(A11yID.Action.message)
             }
             HStack {
                 Spacer()

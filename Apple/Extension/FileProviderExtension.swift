@@ -21,6 +21,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
     }
 
+    /// The system finished a re-import (reimportItems, or the domain's own; finding 96). Held signals fire
+    /// once now. Logged publicly with how long the hold had been on.
+    func importDidFinish() async {
+        let s = runtime.workingSetSignal
+        let held = await s.isHeld
+        await s.release()
+        Logger(subsystem: AppGroup.bundlePrefix, category: "extension").info("import did finish (signals were held: \(held, privacy: .public))")
+    }
+
     func invalidate() {
         let rt = runtime
         Task { await rt.invalidate() }
@@ -90,6 +99,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)
+        // a re-import is running: no working-set signals until importDidFinish (finding 96)
+        if mayExist { let s = runtime.workingSetSignal; Task { await s.hold() } }
         let local = StateStore.LocalMetadata(tagData: flatten(itemTemplate.tagData), lastUsedDate: flatten(itemTemplate.lastUsedDate))
         // The system's URL is only valid during this call: stage our own copy first.
         let staged: String?

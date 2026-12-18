@@ -188,12 +188,21 @@ public actor SignalDebouncer {
     let delay: Duration
     let fire: @Sendable () async -> Void
     private var pending = false
+    /// While the system re-imports the domain (createItem with mayAlreadyExist, until importDidFinish),
+    /// signals are held and fire once at the end (finding 96). A hold ends by itself after `maxHold`.
+    private var heldUntil: ContinuousClock.Instant?
+    private var missed = false
+    public static let maxHold: Duration = .seconds(300)
 
     public init(delay: Duration = .milliseconds(500), fire: @escaping @Sendable () async -> Void) {
         self.delay = delay; self.fire = fire
     }
 
     public func signal() {
+        if let until = heldUntil {
+            if ContinuousClock.now < until { missed = true; return }
+            heldUntil = nil
+        }
         guard !pending else { return }
         pending = true
         Task {
@@ -205,6 +214,17 @@ public actor SignalDebouncer {
     private func flush() async {
         pending = false
         await fire()
+    }
+
+    public var isHeld: Bool { heldUntil.map { ContinuousClock.now < $0 } ?? false }
+
+    /// Holds signals (each call extends the hold to `for` from now).
+    public func hold(for d: Duration = SignalDebouncer.maxHold) { heldUntil = .now + d }
+
+    /// Ends the hold; one signal fires if any came in during it.
+    public func release() {
+        heldUntil = nil
+        if missed { missed = false; signal() }
     }
 
     /// Signals from synchronous code.

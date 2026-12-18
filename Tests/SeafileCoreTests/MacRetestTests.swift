@@ -521,3 +521,57 @@ extension MacRetestTests {
         #expect(DomainNaming.named([typed], reserved: ["scratch"]).first?.displayName == "Seafile – other.example.net")
     }
 }
+
+// MARK: 94-96 (Mac VERIFY 39-43 on 3362777)
+
+extension MacRetestTests {
+    /// Finding 94: the action sheet is handed the system's ids ("__fp/fs/docID(…)"), not ours; they are
+    /// recognised (and mapped through the system on the Mac), logged by shape only, and never read as
+    /// "not found". A query that fails is dbError with its SQLite code, not notFound.
+    @Test func f94_actionSheetIdentifiers() throws {
+        #expect(ActionIdentifier.classify("__fp/fs/docID(6595461)") == .system(docID: "6595461"))
+        #expect(ActionIdentifier.classify("__fp/other") == .system(docID: nil))
+        #expect(ActionIdentifier.classify("lib:\(repo.value)") == .ours(.library(repo)))
+        #expect(ActionIdentifier.classify("i:abc") == .ours(ItemID(raw: "i:abc")))
+        #expect(ActionIdentifier.classify("NSFileProviderRootContainerItemIdentifier") == .root)
+        #expect(ActionIdentifier.classify("something") == .unknown)
+        let shape = ActionIdentifier.shape("__fp/fs/docID(6595461)")
+        #expect(shape == "len 22, starts '__fp', prefix no, system-docID")
+        #expect(!shape.contains("6595461"))
+        #expect(ActionIdentifier.shape("lib:\(repo.value)").hasSuffix("prefix yes, ours"))
+
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let server = URL(string: "https://seafile.example")!
+        var code: Int32?
+        let fp = ItemID(raw: "__fp/fs/docID(6595461)")
+        #expect(ActionLink.webURL(server: server, stateDB: dir.appendingPathComponent("none.db").path, id: fp, dbCode: &code) == .failure(.systemID))
+        // a database without the items table: the query fails, which is not "not found"
+        let path = dir.appendingPathComponent("odd.db").path
+        do { let db = try SQLiteDB(path: path); _ = try db.query("CREATE TABLE other (x)") }
+        #expect(ActionLink.webURL(server: server, stateDB: path, id: ItemID(raw: "i:abc"), dbCode: &code) == .failure(.dbError))
+        #expect(code == 1) // SQLITE_ERROR: no such table
+    }
+
+    /// Finding 96: while the system re-imports the domain, working-set signals are held and fire once
+    /// at importDidFinish; nothing fires during the hold.
+    @Test func f96_signalsHeldDuringReimport() async throws {
+        let fired = Mutex(0)
+        let d = SignalDebouncer(delay: .milliseconds(10)) { fired.withLock { $0 += 1 } }
+        await d.hold()
+        #expect(await d.isHeld)
+        await d.signal(); await d.signal()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(fired.withLock { $0 } == 0)
+        await d.release()
+        #expect(await LifecycleFixTests.waitFor { fired.withLock { $0 } == 1 })
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(fired.withLock { $0 } == 1)
+        // a hold ends by itself
+        await d.hold(for: .milliseconds(1))
+        try await Task.sleep(for: .milliseconds(5))
+        await d.signal()
+        #expect(await LifecycleFixTests.waitFor { fired.withLock { $0 } == 2 })
+    }
+}

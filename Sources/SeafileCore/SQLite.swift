@@ -52,6 +52,8 @@ public final class SQLiteDB {
     }
 
     private var errmsg: String { String(cString: sqlite3_errmsg(db)) }
+    /// The extended result code of the last failed call (logged publicly; finding 94).
+    public var lastErrorCode: Int32 { sqlite3_extended_errcode(db) }
 
     public func exec(_ sql: String) throws {
         var err: UnsafeMutablePointer<CChar>?

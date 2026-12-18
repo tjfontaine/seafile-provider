@@ -245,10 +245,23 @@ public enum WebLinks {
 /// from the extension's database opened read-only (the actions process never creates, migrates or writes
 /// it). Each way it can fail has a name that is safe to log publicly.
 public enum ActionLink {
-    public enum Failure: String, Error, Sendable { case noItem, noAccount, noState, notFound, noURL }
+    /// `dbError`: the database opened but a query failed (finding 94: `try?` read that as notFound);
+    /// `systemID`: the sheet was handed the system's id and could not map it to ours.
+    public enum Failure: String, Error, Sendable { case noItem, noAccount, noState, notFound, noURL, dbError, systemID }
+
+    /// The SQLite result code of the last `dbError`, for the public log (`code`).
+    public static func webURL(server: URL?, stateDB: String, id: ItemID?, dbCode: inout Int32?) -> Result<URL, Failure> {
+        guard let id else { return .failure(.noItem) }
+        if case .system = ActionIdentifier.classify(id.raw) { return .failure(.systemID) }
+        return webURL(server: server, stateDB: stateDB, id: id, code: &dbCode)
+    }
 
     public static func webURL(server: URL?, stateDB: String, id: ItemID?) -> Result<URL, Failure> {
-        guard let id else { return .failure(.noItem) }
+        var code: Int32?
+        return webURL(server: server, stateDB: stateDB, id: id, dbCode: &code)
+    }
+
+    static func webURL(server: URL?, stateDB: String, id: ItemID, code: inout Int32?) -> Result<URL, Failure> {
         guard let server else { return .failure(.noAccount) }
         let db: SQLiteDB
         do { db = try SQLiteDB(path: stateDB, readOnly: true) } catch {
@@ -263,8 +276,12 @@ public enum ActionLink {
         if let r = id.libraryRepo {
             repo = r; path = "/"; kind = .library
         } else {
-            guard let row = try? db.query("SELECT repo,path,mode FROM items WHERE id=?", [.text(id.raw)]).first,
-                  let r = row[0].text.flatMap(RepoID.init), let p = row[1].text else { return .failure(.notFound) }
+            let rows: [SQLiteDB.Row]
+            do { rows = try db.query("SELECT repo,path,mode FROM items WHERE id=?", [.text(id.raw)]) } catch {
+                code = db.lastErrorCode
+                return .failure(.dbError)
+            }
+            guard let row = rows.first, let r = row[0].text.flatMap(RepoID.init), let p = row[1].text else { return .failure(.notFound) }
             repo = r; path = p
             kind = ((row[2].int ?? 0) & 0o170000) == 0o040000 ? .folder : .file
         }
@@ -338,5 +355,46 @@ public enum NameRules {
         if s.isEmpty || s == "." || s == ".." { s = "Library " + String(id.prefix(8)) }
         while s.utf8.count > 255 { s.removeLast() }
         return s
+    }
+}
+
+/// What identifier the Finder action sheet was handed (finding 94). In a replicated domain the
+/// FileProviderUI extension receives the system's own ids ("__fp/fs/docID(<n>)", Apple Developer Forums
+/// thread 798024: the only id Finder has), not the ones our enumeration produced ("i:…", "lib:…"). The
+/// sheet maps those back through the system (getUserVisibleURL, then identifierForUserVisibleFile).
+public enum ActionIdentifier {
+    public enum Form: Equatable, Sendable {
+        case ours(ItemID)            // "i:…", "lib:…"
+        case root                    // the domain's root
+        case system(docID: String?)  // "__fp/…" (the document id when it has one)
+        case unknown
+    }
+
+    public static func classify(_ raw: String) -> Form {
+        if raw == ItemID.root.raw || raw == "NSFileProviderRootContainerItemIdentifier" { return .root }
+        if raw.hasPrefix("i:") || raw.hasPrefix("lib:") { return .ours(ItemID(raw: raw)) }
+        if raw.hasPrefix("__fp/") {
+            // "__fp/fs/docID(6595461)"
+            if let open = raw.range(of: "docID("), let close = raw[open.upperBound...].firstIndex(of: ")") {
+                let n = String(raw[open.upperBound..<close])
+                return .system(docID: n.allSatisfy(\.isNumber) && !n.isEmpty ? n : nil)
+            }
+            return .system(docID: nil)
+        }
+        return .unknown
+    }
+
+    /// Public in logs: the length, the first 4 characters, whether it has a "x:" prefix, and the form.
+    /// Never the whole value (ours carry no names, but the system's may change).
+    public static func shape(_ raw: String) -> String {
+        let form: String
+        switch classify(raw) {
+        case .ours: form = "ours"
+        case .root: form = "root"
+        case .system(let d): form = d == nil ? "system" : "system-docID"
+        case .unknown: form = "unknown"
+        }
+        let colon = raw.prefix(5).contains(":")
+        return "len \(raw.count), starts '\(raw.prefix(4))', prefix \(colon ? "yes" : "no"), \(form)"
     }
 }

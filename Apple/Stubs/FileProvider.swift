@@ -52,6 +52,7 @@ open class NSFileProviderManager: NSObject {
     open func signalEnumerator(for containerItemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
     open func signalErrorResolved(_ error: any Error) async throws { stub() }
     open func getUserVisibleURL(for itemIdentifier: NSFileProviderItemIdentifier) async throws -> URL { stub() }
+    open class func identifierForUserVisibleFile(at url: URL) async throws -> (NSFileProviderItemIdentifier, NSFileProviderDomainIdentifier) { stub() }
     open func temporaryDirectoryURL() throws -> URL { stub() }
     open func reimportItems(below itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
     open func enumeratorForPendingItems() -> any NSFileProviderPendingSetEnumerator { stub() }
