@@ -31,6 +31,7 @@ import Testing
             A11yID.Action.title, A11yID.Action.message, A11yID.Action.close,
             // findings 89-91: Add account, the pre-filled sign-in, the signed-out account's Sign in button
             A11yID.Menu.addAccount, A11yID.Settings.addAccount, A11yID.Settings.signIn(a), A11yID.Onboarding.signInAgain(a),
+            A11yID.Onboarding.signInAgainOffer,
         ]
     }
 

@@ -385,47 +385,74 @@ extension MacRetestTests {
                       username: user, deviceName: "Test Mac")
     }
 
-    /// Finding 89: every account's domain gets a name no other account has: "Seafile – <host>", and
-    /// "Seafile – <user>@<host>" for both once a host appears twice. A typed name is kept; the old
-    /// default "Seafile" counts as automatic.
-    @Test func f89_eachDomainGetsADistinctName() {
+    /// Findings 89, 97: a new account gets a name no other location has: "Seafile – <host>", or
+    /// "Seafile – <user> on <host>" when the host is already used (one @ at most: the user's own); the port
+    /// only when it is not the default.
+    @Test func f89_f97_newAccountsGetDistinctNames() {
         let a = Self.account("https://files.example.org", "ann@example.org", name: "Seafile")
-        #expect(DomainNaming.named([a]).map(\.displayName) == ["Seafile – files.example.org"])
         let b = Self.account("https://files.example.org", "bob@example.org")
-        let c = Self.account("https://other.example.net:8443", "ann@example.org")
-        let named = DomainNaming.named([a, b, c]).map(\.displayName)
-        #expect(named == ["Seafile – ann@example.org@files.example.org", "Seafile – bob@example.org@files.example.org",
-                          "Seafile – other.example.net:8443"])
-        #expect(Set(named).count == 3)
-        // the second account on a host renames the first (automatic) one; a typed name is never renamed
-        #expect(DomainNaming.renamed([a, b]).map(\.id) == [a.id, b.id])
-        let typed = Self.account("https://files.example.org", "ann@example.org", name: "Work files")
-        #expect(DomainNaming.named([typed, b]).map(\.displayName) == ["Work files", "Seafile – bob@example.org@files.example.org"])
-        // a typed name another account already has falls back to the automatic one
-        let dup = Self.account("https://other.example.net", "carl@example.org", name: "work FILES")
-        #expect(DomainNaming.named([typed, dup]).last?.displayName == "Seafile – other.example.net")
+        #expect(DomainNaming.nameForNew(b, among: []) == .success("Seafile – files.example.org"))
+        #expect(DomainNaming.nameForNew(b, among: [a]) == .success("Seafile – bob@example.org on files.example.org"))
+        let local = Self.account("http://127.0.0.1:8090", "user2@example.invalid")
+        #expect(DomainNaming.nameForNew(local, among: []) == .success("Seafile – 127.0.0.1:8090"))
+        let std = Self.account("https://files.example.org:443", "carl@example.org")
+        #expect(DomainNaming.nameForNew(std, among: []) == .success("Seafile – files.example.org"))
+        // the automatic name never collides: a number is added
+        let taken: Set<String> = ["Seafile – files.example.org", "Seafile – bob@example.org on files.example.org"]
+        #expect(DomainNaming.nameForNew(b, among: [], reserved: taken) == .success("Seafile – bob@example.org on files.example.org (2)"))
+        #expect(DomainNaming.nameForNew(b, among: [a]).map { $0.filter { $0 == "@" }.count } == .success(1))
     }
 
-    /// Finding 90: signing in again to the same server and user re-uses the stored account (its id, so
-    /// its domain and token slot; its name and hidden libraries) and never adds a second one; another user
-    /// on the same server is a new account, even typed into a form pre-filled with the stored one's id.
-    @Test func f90_reauthMapsToTheExistingAccount() {
-        var stored = Self.account("https://files.example.org", "Ann@Example.org", name: "Seafile – files.example.org",
-                                  alternate: "https://vpn.example.org")
-        stored.hiddenLibraries = ["lib1"]
-        let typed = Self.account("https://FILES.example.org/", " ann@example.org ")
-        let (again, isNew) = AccountMatch.resolve(typed, among: [stored])
-        #expect(!isNew)
-        #expect(again.id == stored.id && again.credentialKey == stored.credentialKey)
-        #expect(again.displayName == stored.displayName && again.hiddenLibraries == ["lib1"])
-        // through the alternate address: the same account
-        #expect(AccountMatch.existing(for: Self.account("https://vpn.example.org", "ann@example.org"), among: [stored])?.id == stored.id)
-        // another user: new account; a pre-filled id of the stored account is replaced
+    /// Finding 98: adding an account never renames an existing one, even one with the generic "Seafile".
+    @Test func f98_addingAnAccountNeverRenamesAnother() {
+        let first = Self.account("https://files.example.org", "ann@example.org", name: "Seafile")
+        let second = Self.account("https://files.example.org", "bob@example.org")
+        guard case .success(let added) = AddAccount.check(second, among: [first], isSignedOut: { _ in false }) else {
+            Issue.record("the second account must be accepted"); return
+        }
+        #expect(added.displayName != first.displayName)
+        #expect(first.displayName == "Seafile")
+        // names follow the registered domains (the app never disagrees with Finder)
+        var drifted = first; drifted.displayName = "Collide"
+        #expect(DomainNaming.followRegistered([drifted], registered: [first.id: "Seafile"]).map(\.displayName) == ["Seafile"])
+        #expect(DomainNaming.followRegistered([first], registered: [first.id: "Seafile"]).isEmpty)
+    }
+
+    /// Finding 99: Add account for a server and user already in Seafile changes nothing and says so;
+    /// a signed-out one is offered Sign In Again. Finding 90: the match ignores case, spaces and which
+    /// address was typed. A pre-filled id never makes a different user overwrite a stored account.
+    @Test func f99_addingAnExistingAccountChangesNothing() {
+        let stored = Self.account("https://files.example.org", "Ann@Example.org", name: "Seafile", alternate: "https://vpn.example.org")
+        var typed = Self.account("https://FILES.example.org/", " ann@example.org ", name: "Collide")
+        #expect(AddAccount.check(typed, among: [stored], isSignedOut: { _ in false })
+                == .failure(.alreadyAdded(name: "Seafile", accountID: stored.id, signedOut: false)))
+        #expect(AddAccount.check(typed, among: [stored], isSignedOut: { _ in true })
+                == .failure(.alreadyAdded(name: "Seafile", accountID: stored.id, signedOut: true)))
+        #expect(AddAccount.Problem.alreadyAdded(name: "Seafile", accountID: stored.id, signedOut: false).description
+                == "This account is already in Seafile as “Seafile”.")
+        typed = Self.account("https://vpn.example.org", "ann@example.org")
+        #expect(AccountMatch.existing(for: typed, among: [stored])?.id == stored.id)
         let other = Self.account("https://files.example.org", "bob@example.org", id: stored.id)
-        let (made, otherIsNew) = AccountMatch.resolve(other, among: [stored])
-        #expect(otherIsNew && made.id != stored.id)
-        // another server: new account
-        #expect(AccountMatch.resolve(Self.account("https://elsewhere.example.org", "ann@example.org"), among: [stored]).isNew)
+        guard case .success(let made) = AddAccount.check(other, among: [stored], isSignedOut: { _ in false }) else {
+            Issue.record("another user is a new account"); return
+        }
+        #expect(made.id != stored.id)
+    }
+
+    /// Finding 93b: a typed name that is taken, by an account, a registered domain or a CloudStorage
+    /// folder, is refused with a message, never replaced by another name.
+    @Test func f93b_takenTypedNameIsRefused() {
+        let stored = Self.account("https://files.example.org", "ann@example.org", name: "Collide")
+        let new = Self.account("https://other.example.net", "user3@example.org", name: "collide")
+        #expect(AddAccount.check(new, among: [stored], isSignedOut: { _ in false }) == .failure(.nameTaken("collide")))
+        let fresh = Self.account("https://other.example.net", "user3@example.org", name: "Scratch")
+        #expect(AddAccount.check(fresh, among: [], reserved: ["Scratch"], isSignedOut: { _ in false }) == .failure(.nameTaken("Scratch")))
+        let folders = DomainNaming.namesFromFolders(["Seafile-Collide", "OneDrive-Personal", "Seafile-Seafile"])
+        #expect(folders == ["Collide", "Seafile"])
+        let byFolder = Self.account("https://other.example.net", "user3@example.org", name: "Collide")
+        #expect(AddAccount.check(byFolder, among: [], reserved: folders, isSignedOut: { _ in false }) == .failure(.nameTaken("Collide")))
+        #expect(AddAccount.Problem.nameTaken("Collide").description.contains("Choose another name"))
+        #expect(AddAccount.check(fresh, among: [stored], reserved: folders, isSignedOut: { _ in false }).map(\.displayName) == .success("Scratch"))
     }
 
     /// Finding 91: after a 401 the keychain could not fix, the state is "Signed out", never "Up to date",
@@ -491,13 +518,10 @@ extension MacRetestTests {
         let first = Self.account("https://files.example.org", "ann@example.org", name: "Seafile – files.example.org")
         try store.save([first])
         var second = Self.account("https://files.example.org", "bob@example.org")
-        let all = DomainNaming.named([first, second])
-        second = all[1]
-        let renames = DomainNaming.renamed([first, second]).filter { $0.id != second.id }
-        #expect(renames.map(\.id) == [first.id])
+        second.displayName = try DomainNaming.nameForNew(second, among: [first]).get()
         let undone = Mutex(false)
         do {
-            try await NewAccount.commit(second, renames: renames, store: store,
+            try await NewAccount.commit(second, store: store,
                                         addDomain: { _ in throw NSError(domain: NSCocoaErrorDomain, code: 516) },
                                         undoSignIn: { undone.withLock { $0 = true } })
             Issue.record("a failed add must throw")
@@ -505,20 +529,13 @@ extension MacRetestTests {
             #expect(f.step == .addDomain)
             #expect(f.description.contains("a Finder location with this name already exists"))
         }
-        #expect(try store.load() == [first]) // no ghost, the first account's name restored
+        #expect(try store.load() == [first]) // no ghost account
         #expect(undone.withLock { $0 })
 
-        try await NewAccount.commit(second, renames: renames, store: store, addDomain: { _ in }, undoSignIn: { Issue.record("no undo") })
+        try await NewAccount.commit(second, store: store, addDomain: { _ in }, undoSignIn: { Issue.record("no undo") })
         #expect(try store.load().map(\.id) == [first.id, second.id])
         #expect(Set(try store.load().map(\.displayName)).count == 2)
 
-        // a name in use is never given again: by an account (typed duplicate) or by a registered domain
-        let dup = Self.account("https://other.example.net", "carl@example.org", name: "Seafile")
-        let legacy = Self.account("https://files.example.org", "ann@example.org", name: "Seafile")
-        #expect(DomainNaming.named([legacy, dup], reserved: ["Seafile – other.example.net"]).last?.displayName
-                == "Seafile – other.example.net (2)")
-        let typed = Self.account("https://other.example.net", "carl@example.org", name: "Scratch")
-        #expect(DomainNaming.named([typed], reserved: ["scratch"]).first?.displayName == "Seafile – other.example.net")
     }
 }
 

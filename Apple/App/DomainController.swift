@@ -38,6 +38,11 @@ enum DomainController {
     /// `accounts` is nil when the accounts file could not be read: then nothing is removed.
     static func reconcile(_ accounts: [AccountConfig]?) async {
         guard let have = try? await NSFileProviderManager.domains() else { return }
+        // the app's name follows the registered domain's (finding 99): Finder's name and folder are the truth
+        for a in DomainNaming.followRegistered(accounts ?? [], registered: Dictionary(have.map { ($0.identifier.rawValue, $0.displayName) }, uniquingKeysWith: { a, _ in a })) {
+            do { try AppGroup.accounts.upsert(a); log.info("reconcile: account name follows its domain") }
+            catch { log.error("reconcile: name not saved: \(Redact.code(error), privacy: .public)") }
+        }
         let plan = DomainReconcile.plan(registered: Set(have.map(\.identifier.rawValue)), accounts: accounts)
         for a in accounts ?? [] where plan.add.contains(a.id) { try? await add(a) }
         for d in have where plan.remove.contains(d.identifier.rawValue) {
@@ -135,18 +140,6 @@ enum DomainController {
     static func registeredNames(excluding ids: Set<String>) async -> Set<String> {
         guard let all = try? await NSFileProviderManager.domains() else { return [] }
         return Set(all.filter { !ids.contains($0.identifier.rawValue) }.map(\.displayName))
-    }
-
-    /// Gives a registered domain a new name (finding 89): `add` again with the same identifier. Apple does
-    /// not say whether that renames a registered domain; it is never removed for a name (removing loses
-    /// the person's "on" switch in System Settings and re-downloads). VERIFY-ON-MAC (handoff VERIFY 45).
-    static func rename(_ account: AccountConfig) async {
-        do {
-            try await add(account)
-            log.info("rename: domain added again with its new name")
-        } catch {
-            log.error("rename: add failed: \(Redact.code(error), privacy: .public)")
-        }
     }
 
     /// Items not on the server yet, as the system sees them (its pending set; Apple:

@@ -84,6 +84,8 @@ public enum A11yID {
         public static let problem = "\(prefix).problem"
         /// The "Sign in again to <name>" heading when signing in again to a stored account (finding 90).
         public static func signInAgain(_ accountID: String) -> String { "\(prefix).signInAgain.\(accountID)" }
+        /// Add account found this server and user signed out: the button that switches to signing in again (finding 99).
+        public static let signInAgainOffer = "\(prefix).signInAgainOffer"
         public static func notice(step: String) -> String { "\(prefix).notice.\(step)" }
         public static func noticeButton(step: String) -> String { "\(notice(step: step)).button" }
     }

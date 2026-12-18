@@ -18,6 +18,8 @@ struct OnboardingView: View {
     @State private var added: AccountConfig?
     /// The account being signed in again (finding 90); nil for a new account.
     @State private var again: AccountConfig?
+    /// Add account found a signed-out account for this server and user (finding 99).
+    @State private var offerSignInAgain: String?
 
     var body: some View {
         Form {
@@ -91,7 +93,14 @@ struct OnboardingView: View {
                 }
             }
             if busy { ProgressView().accessibilityIdentifier(A11yID.Onboarding.busy) }
-            if let problem { Text(problem).foregroundStyle(.red).accessibilityIdentifier(A11yID.Onboarding.problem) }
+            if let problem {
+                Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(A11yID.Onboarding.problem)
+            }
+            if let id = offerSignInAgain, let a = model.accounts.first(where: { $0.id == id }) {
+                Button("Sign In Again") { offerSignInAgain = nil; model.showSignIn(a) }
+                    .accessibilityIdentifier(A11yID.Onboarding.signInAgainOffer)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 460)
@@ -106,7 +115,7 @@ struct OnboardingView: View {
     func prefill(_ a: AccountConfig?) {
         guard a?.id != again?.id || a == nil else { return }
         again = a
-        summary = nil; added = nil; problem = nil; password = ""
+        summary = nil; added = nil; problem = nil; password = ""; offerSignInAgain = nil
         guard let a else { server = ""; alternate = ""; username = ""; name = ""; return }
         server = a.primaryURL.absoluteString
         alternate = a.alternateURL?.absoluteString ?? ""
@@ -144,6 +153,10 @@ struct OnboardingView: View {
             let saved = try await model.finishSignIn(a, password: sso ? nil : password, again: again)
             password = ""
             added = saved // stay open: the domain starts off until it is turned on in System Settings (finding 73)
+        } catch let p as AddAccount.Problem {
+            // nothing was signed in or saved (findings 99, 93b); the form stays open
+            problem = p.description
+            if case .alreadyAdded(_, let id, true) = p { offerSignInAgain = id }
         } catch let f as OnboardingFailure {
             problem = f.description
         } catch {

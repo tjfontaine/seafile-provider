@@ -3,14 +3,21 @@ import Foundation
 // Mac bring-up findings 89-92: account names, signing in again, the signed-out state, and counts in
 // words. Decisions only; the app and the extension apply them.
 
-/// The name each account's domain shows in Finder (finding 89). Every account had "Seafile", so two
-/// accounts could not be told apart. A name the person typed is kept when no other account has it; the
-/// automatic name is "Seafile – <host>", or "Seafile – <user>@<host>" when another account uses the
-/// same host.
+/// The name each account's domain shows in Finder (findings 89, 97, 98, 93b). Every account had "Seafile",
+/// so two accounts could not be told apart.
+/// - A new account gets a name no other account, registered domain or CloudStorage folder has: the name
+///   the person typed, or the automatic "Seafile – <host>" ("Seafile – <user> on <host>" when that host
+///   is already used; the port only when it is not the default).
+/// - A typed name that is taken is refused with a message, never silently replaced (93b).
+/// - An existing account's name is never changed by adding another (98): renaming a domain moves its
+///   folder under ~/Library/CloudStorage, which breaks paths, aliases and scripts.
 public enum DomainNaming {
     public static let prefix = "Seafile – "
-    /// The name every account had before finding 89, and the onboarding field's old default.
+    /// The name every account had before finding 89.
     public static let legacyDefault = "Seafile"
+    /// Finder's folder for a domain is ~/Library/CloudStorage/<this prefix><displayName> (seen on the Mac:
+    /// "Seafile-Seafile", "Seafile-Collide").
+    public static let folderPrefix = "Seafile-"
 
     /// The server's host as people know it: lowercased, with the port when it is not the default.
     public static func host(_ a: AccountConfig) -> String {
@@ -20,50 +27,50 @@ public enum DomainNaming {
         return (scheme == "https" && p == 443) || (scheme == "http" && p == 80) ? h : "\(h):\(p)"
     }
 
-    /// A name we made (or the old default), as opposed to one the person typed: only these are renamed.
-    public static func isAutomatic(_ name: String) -> Bool {
-        let n = name.trimmingCharacters(in: .whitespaces)
-        return n.isEmpty || n == legacyDefault || n.hasPrefix(prefix)
+    /// Display names taken by CloudStorage folders (their names, as listed in ~/Library/CloudStorage).
+    public static func namesFromFolders(_ folders: [String]) -> Set<String> {
+        Set(folders.filter { $0.hasPrefix(folderPrefix) }.map { String($0.dropFirst(folderPrefix.count)) })
     }
 
-    /// The automatic name for `a` among `accounts` (`a` itself may be in the list or not).
-    public static func automaticName(for a: AccountConfig, among accounts: [AccountConfig]) -> String {
+    public enum Taken: Error, Equatable, Sendable, CustomStringConvertible {
+        /// The typed name is used by an account, a registered domain or a CloudStorage folder.
+        case name(String)
+        public var description: String {
+            switch self {
+            case .name(let n): "“\(n)” is already the name of a Seafile location on this Mac. Choose another name in “Name in Finder”."
+            }
+        }
+    }
+
+    /// The name for a new account `a` (its `displayName` is what was typed; empty for automatic).
+    /// `accounts` are the stored ones; `reserved` are names of registered domains and CloudStorage folders.
+    /// Names compare case-insensitively.
+    public static func nameForNew(_ a: AccountConfig, among accounts: [AccountConfig], reserved: Set<String> = []) -> Result<String, Taken> {
+        let taken = Set(reserved.map { $0.lowercased() }).union(accounts.filter { $0.id != a.id }.map { $0.displayName.lowercased() })
+        let typed = a.displayName.trimmingCharacters(in: .whitespaces)
+        if !typed.isEmpty { return taken.contains(typed.lowercased()) ? .failure(.name(typed)) : .success(typed) }
         let h = host(a)
         let sameHost = accounts.contains { $0.id != a.id && host($0) == h }
-        return prefix + (sameHost ? "\(a.username)@\(h)" : h)
+        let short = prefix + h, long = prefix + "\(a.username) on \(h)"
+        let base = sameHost || taken.contains(short.lowercased()) ? long : short
+        var name = base, n = 2
+        while taken.contains(name.lowercased()) { name = "\(base) (\(n))"; n += 1 }
+        return .success(name)
     }
 
-    /// Every account with the name it should have, in list order: a name the person typed is kept unless
-    /// an earlier account already has it; otherwise the automatic name, made unique against the earlier
-    /// ones (a number is added if needed). Automatic names follow the whole list: a second account on a
-    /// host turns both into user@host.
-    /// `reserved`: names in use outside the list, e.g. a registered domain with no account (finding 93: a
-    /// name already in use makes the domain add fail with "a file with the same name already exists").
-    public static func named(_ accounts: [AccountConfig], reserved: Set<String> = []) -> [AccountConfig] {
-        var out: [AccountConfig] = []
-        let reserved = Set(reserved.map { $0.lowercased() })
-        for var a in accounts {
-            let taken = reserved.union(out.map { $0.displayName.lowercased() })
-            let typed = a.displayName.trimmingCharacters(in: .whitespaces)
-            if !isAutomatic(typed), !taken.contains(typed.lowercased()) { a.displayName = typed; out.append(a); continue }
-            let base = automaticName(for: a, among: accounts)
-            var name = base, n = 2
-            while taken.contains(name.lowercased()) { name = "\(base) (\(n))"; n += 1 }
-            a.displayName = name
-            out.append(a)
+    /// The registered domain's name is what Finder shows and where its folder is: a stored account whose
+    /// name differs takes the domain's (finding 99: the app said "Collide", Finder the old name). Returns
+    /// the accounts to save.
+    public static func followRegistered(_ accounts: [AccountConfig], registered: [String: String]) -> [AccountConfig] {
+        accounts.compactMap { a in
+            guard let d = registered[a.id], !d.isEmpty, d != a.displayName else { return nil }
+            var b = a; b.displayName = d; return b
         }
-        return out
-    }
-
-    /// The accounts whose name `named` changes (to save, and to give their domain the new name).
-    public static func renamed(_ accounts: [AccountConfig], reserved: Set<String> = []) -> [AccountConfig] {
-        zip(accounts, named(accounts, reserved: reserved)).compactMap { old, new in old.displayName == new.displayName ? nil : new }
     }
 }
 
-/// Signing in again (finding 90): the same server and user is the same account. Re-using its id keeps
-/// its domain (the id is the domain identifier), its token slot (`token:<id>`, so the new token replaces
-/// the old one) and its device id on the server; a second account or domain is never made for it.
+/// The same server and user is the same account (findings 90, 99). Its id is the domain identifier and
+/// names its token slot (`token:<id>`).
 public enum AccountMatch {
     /// Host and port of a URL as compared (scheme-insensitive: an http and an https address of the same
     /// host are the same server).
@@ -84,25 +91,37 @@ public enum AccountMatch {
             a.username.trimmingCharacters(in: .whitespaces).lowercased() == user && !hosts.isDisjoint(with: a.endpoints.map(key))
         }
     }
+}
 
-    /// What to save for a sign-in: the existing account updated with what was typed (addresses, http
-    /// consent, device name), keeping its id, name and hidden libraries; or the candidate as a new
-    /// account. `isNew` is false when an account was re-used.
-    public static func resolve(_ candidate: AccountConfig, among accounts: [AccountConfig]) -> (account: AccountConfig, isNew: Bool) {
-        guard var a = existing(for: candidate, among: accounts) else {
-            // another server or user typed into a pre-filled form: a new account, never the stored one's id
-            var fresh = candidate
-            if accounts.contains(where: { $0.id == candidate.id }) { fresh.id = UUID().uuidString.lowercased() }
-            return (fresh, true)
+/// "Add account…" (findings 99, 93b), decided before anything is signed in or saved.
+public enum AddAccount {
+    public enum Problem: Error, Equatable, Sendable, CustomStringConvertible {
+        /// The server and user are already an account: nothing changes. `signedOut` offers Sign In Again.
+        case alreadyAdded(name: String, accountID: String, signedOut: Bool)
+        case nameTaken(String)
+
+        public var description: String {
+            switch self {
+            case .alreadyAdded(let name, _, let signedOut):
+                signedOut ? "This account is already in Seafile as “\(name)”, and it is signed out. Choose Sign In Again to sign in to it."
+                          : "This account is already in Seafile as “\(name)”."
+            case .nameTaken(let n): DomainNaming.Taken.name(n).description
+            }
         }
-        a.primaryURL = candidate.primaryURL
-        a.alternateURL = candidate.alternateURL
-        a.allowInsecureHTTP = candidate.allowInsecureHTTP
-        a.allowInsecureHTTPAlternate = candidate.allowInsecureHTTPAlternate
-        a.deviceName = candidate.deviceName.isEmpty ? a.deviceName : candidate.deviceName
-        let typed = candidate.displayName.trimmingCharacters(in: .whitespaces)
-        if !DomainNaming.isAutomatic(typed) { a.displayName = typed }
-        return (a, false)
+    }
+
+    /// The account to sign in and add: a fresh id (never a stored one's) and a name no location has.
+    public static func check(_ candidate: AccountConfig, among accounts: [AccountConfig], reserved: Set<String> = [],
+                             isSignedOut: (AccountConfig) -> Bool) -> Result<AccountConfig, Problem> {
+        if let a = AccountMatch.existing(for: candidate, among: accounts) {
+            return .failure(.alreadyAdded(name: a.displayName, accountID: a.id, signedOut: isSignedOut(a)))
+        }
+        var c = candidate
+        if accounts.contains(where: { $0.id == c.id }) { c.id = UUID().uuidString.lowercased() }
+        switch DomainNaming.nameForNew(c, among: accounts, reserved: reserved) {
+        case .success(let n): c.displayName = n; return .success(c)
+        case .failure(.name(let n)): return .failure(.nameTaken(n))
+        }
     }
 }
 
@@ -163,16 +182,15 @@ public enum Wording {
 
 /// Saving a new account and adding its domain as one step (finding 93). Before, the account was saved and
 /// then the domain added; a failed add left an account with no domain ("could not be added to Finder").
-/// Now a failed add puts the account list back as it was (the new account gone, renamed ones restored),
+/// Now a failed add puts the account list back as it was (the new account gone),
 /// runs `undoSignIn` (the app revokes the new token and removes it from the keychain), and throws.
 public enum NewAccount {
-    public static func commit(_ account: AccountConfig, renames: [AccountConfig], store: AccountStore,
+    public static func commit(_ account: AccountConfig, store: AccountStore,
                               addDomain: @Sendable (AccountConfig) async throws -> Void,
                               undoSignIn: @Sendable () async -> Void) async throws {
         let before = try store.load()
         do {
             try store.upsert(account)
-            for r in renames { try store.upsert(r) }
         } catch {
             try? store.save(before)
             await undoSignIn()

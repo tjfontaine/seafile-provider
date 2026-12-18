@@ -41,6 +41,7 @@ final class AppModel {
             guard let self else { return }
             await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
             await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()) // older domains (finding 82)
+            self.reload() // names may have followed their domains (finding 99)
             self.imports.resumeUnfinished { self.client(for: $0) }
             do { try LoginItem.apply() } catch { self.lastError = "\(error)" } // on by default (finding 72)
             await self.checkSetup()
@@ -154,6 +155,14 @@ final class AppModel {
         try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).inspect(account)
     }
 
+    /// Folder names in ~/Library/CloudStorage (finding 93b: a leftover folder makes a domain add fail with
+    /// 516). Empty when it can't be read.
+    static func cloudStorageFolders() -> [String] {
+        // the real home, not the sandbox container's
+        let home = URL(fileURLWithPath: getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory())
+        return (try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("Library/CloudStorage").path)) ?? []
+    }
+
     /// Opens the onboarding window: for `account`, pre-filled to sign in again (finding 90); for nil, a
     /// new account (finding 89).
     func showSignIn(_ account: AccountConfig?) {
@@ -172,21 +181,23 @@ final class AppModel {
     @discardableResult
     func finishSignIn(_ typed: AccountConfig, password: String?, again: AccountConfig? = nil) async throws -> AccountConfig {
         var account: AccountConfig
-        var isNew: Bool
+        let isNew: Bool
         if let again {
+            // signing in again keeps the account's name, id, domain and token slot (findings 90, 98)
             account = again
             account.alternateURL = typed.alternateURL
             account.allowInsecureHTTPAlternate = typed.allowInsecureHTTPAlternate
             isNew = false
         } else {
-            (account, isNew) = AccountMatch.resolve(typed, among: accounts)
-        }
-        var renames: [AccountConfig] = []
-        if isNew {
-            let all = accounts + [account]
-            let reserved = await DomainController.registeredNames(excluding: Set(all.map(\.id)))
-            account = DomainNaming.named(all, reserved: reserved).last ?? account
-            renames = DomainNaming.renamed(all, reserved: reserved).filter { $0.id != account.id }
+            // Add account: an existing server and user changes nothing (99); a taken name is refused,
+            // never replaced (93b). Decided before any sign-in.
+            let reserved = await DomainController.registeredNames(excluding: Set(accounts.map(\.id)))
+                .union(DomainNaming.namesFromFolders(Self.cloudStorageFolders()))
+            switch AddAccount.check(typed, among: accounts, reserved: reserved, isSignedOut: { self.isSignedOut($0) }) {
+            case .success(let a): account = a
+            case .failure(let p): throw p
+            }
+            isNew = true
         }
         let flow = SignInFlow(transport: URLSessionTransport(), credentials: credentials)
         let client: SeafileClient
@@ -204,12 +215,10 @@ final class AppModel {
         if isNew {
             // saved and added as one step: a failed add keeps no account and no token (finding 93)
             let saved = account
-            try await NewAccount.commit(account, renames: renames, store: AppGroup.accounts,
+            try await NewAccount.commit(account, store: AppGroup.accounts,
                                         addDomain: { try await DomainController.add($0) },
                                         undoSignIn: { try? await flow.signOut(saved) })
             clients[account.id] = client
-            // a second account on a host: the first one's automatic name becomes user@host too (finding 89)
-            for r in renames { await DomainController.rename(r) }
             reload()
         } else {
             clients[account.id] = client
