@@ -145,7 +145,7 @@ public struct OperationExecutor: Sendable {
         public var recursive = true
         public var knownSubtree: [String: String]?
         /// The library treats names that differ only in case as one (the fork, 245): a name held in another
-        /// case is taken.
+        /// case is taken. For a move into another library, the target library's setting.
         public var caseInsensitive = false
         /// Uploads over one chunk go through the fork's upload session (245): which one to continue, and
         /// where to record a new one. Nil: no sessions (block path or chunked update-api).
@@ -208,15 +208,22 @@ public struct OperationExecutor: Sendable {
             return .done(path: finalPath, entry: mine)
 
         case .createDirectory:
-            if let d = try await client.dirent(e.repo, path: e.path, ignoringCase: ctx.caseInsensitive) {
-                if d.isDirectory { return .done(path: Self.join(dir, d.name), entry: d) } // already there: merge into it
-                // a file holds the name: make ours alongside with a keep-both name
-                let copy = Self.join(dir, try await freeName(e.repo, dir: dir, for: name))
+            // what holds the name already: a folder is merged into, a file gets ours alongside (keep both)
+            func existing(ignoringCase: Bool) async throws -> WriteOutcome? {
+                guard let d = try await client.dirent(e.repo, path: e.path, ignoringCase: ignoringCase) else { return nil }
+                if d.isDirectory { return .done(path: Self.join(dir, d.name), entry: d) }
+                let copy = Self.join(dir, try await freeName(e.repo, dir: dir, for: name, ignoringCase: ignoringCase))
                 try await client.makeDirectory(e.repo, path: copy)
                 return .keptBoth(serverEntry: d, copyPath: copy, copyEntry: try await client.dirent(e.repo, path: copy))
             }
+            if let done = try await existing(ignoringCase: ctx.caseInsensitive) { return done }
             try await ensureFolders(e.repo, dir)
-            try await client.makeDirectory(e.repo, path: e.path)
+            do { try await client.makeDirectory(e.repo, path: e.path) } catch SeafileError.nameCollision(let held) {
+                // the fork refused a case twin (finding 245): one made since we looked, or a library set to
+                // ignore case since we last asked. The same as finding it before: merge or keep both.
+                if let done = try await existing(ignoringCase: true) { return done }
+                throw SeafileError.nameCollision(existing: held)
+            }
             return .done(path: e.path, entry: try await client.dirent(e.repo, path: e.path))
 
         case .modify:
@@ -226,7 +233,7 @@ public struct OperationExecutor: Sendable {
             return try await move(e, ctx)
 
         case .moveAcross:
-            return try await moveAcross(e)
+            return try await moveAcross(e, ctx)
 
         case .delete:
             guard let current = try await client.dirent(e.repo, path: e.path) else {
@@ -390,15 +397,17 @@ public struct OperationExecutor: Sendable {
     /// A move into another library (review findings 42, 63): Seafile's sync-batch-move lands it under its
     /// own name in the target folder, then a rename gives it the new name. Each step is checked on the
     /// server first, so a re-run after a crash picks up where the last one stopped.
-    func moveAcross(_ e: JournalEntry) async throws -> WriteOutcome {
+    /// `ctx.caseInsensitive` is the target library's setting: a name held there in another case is taken.
+    func moveAcross(_ e: JournalEntry, _ ctx: Context = Context()) async throws -> WriteOutcome {
         guard let target = e.targetPath, let tRepo = e.targetRepo else { throw SeafileError.corrupt("move without a target") }
-        let (_, name) = Self.split(e.path)
+        let (sdir, name) = Self.split(e.path)
         let (tdir, tname) = Self.split(target)
         let landed = Self.join(tdir, name)
+        let ci = ctx.caseInsensitive
         if let src = try await client.dirent(e.repo, path: e.path) {
             if !src.isDirectory, let b = e.baseFileID, src.id != b { throw SeafileError.conflict(serverFileID: src.id) }
-            if try await client.dirent(tRepo, path: target) != nil { throw ExecutorError.targetExists }
-            if nfc(tname) != nfc(name), try await client.dirent(tRepo, path: landed) != nil { throw ExecutorError.targetExists }
+            if try await client.dirent(tRepo, path: target, ignoringCase: ci) != nil { throw ExecutorError.targetExists }
+            if nfc(tname) != nfc(name), try await client.dirent(tRepo, path: landed, ignoringCase: ci) != nil { throw ExecutorError.targetExists }
             do {
                 try await client.move(e.repo, path: e.path, toRepo: tRepo, toDir: tdir, expectedID: expected(src, e))
             } catch SeafileError.preconditionFailed(let now) {
@@ -412,7 +421,13 @@ public struct OperationExecutor: Sendable {
         }
         if tname != name {
             guard let l = try await client.dirent(tRepo, path: landed) else { throw SeafileError.notFound }
-            try await client.rename(tRepo, path: landed, to: tname, isDirectory: l.isDirectory)
+            do { try await client.rename(tRepo, path: landed, to: tname, isDirectory: l.isDirectory) }
+            catch SeafileError.nameCollision(let held) {
+                // a case twin of the new name in the target (finding 245): as a refused rename, nothing
+                // changes, so the item goes back where it was rather than wait in the target under its old name
+                try await client.move(tRepo, path: landed, toRepo: e.repo, toDir: sdir)
+                throw SeafileError.nameCollision(existing: held)
+            }
         }
         guard let done = try await client.dirent(tRepo, path: target) else { throw SeafileError.corrupt("moved item not found at \(target)") }
         return .done(path: Self.landed(target, done), entry: done)
@@ -478,14 +493,26 @@ public struct OperationExecutor: Sendable {
             if let p = await ctx.relocate?(), nfc(p) != nfc(e.path) { throw ExecutorError.moved(to: p) } // 190b
             throw SeafileError.notFound
         }
+        // A case twin refused (finding 245), as a refused rename leaves everything as it was: the parked
+        // item goes back to its own name and folder, then the refusal is reported.
+        func unpark(_ held: String?) async throws -> Never {
+            if at == dstPark { try await client.move(e.repo, path: dstPark, toRepo: e.repo, toDir: dir); at = srcPark }
+            try await client.rename(e.repo, path: srcPark, to: name, isDirectory: isDir)
+            throw SeafileError.nameCollision(existing: held)
+        }
         if at == srcPark && tdir != dir {
             if tdir != "/", try await client.dirent(e.repo, path: tdir) == nil { throw SeafileError.notFound }
-            try await client.move(e.repo, path: srcPark, toRepo: e.repo, toDir: tdir)
+            do { try await client.move(e.repo, path: srcPark, toRepo: e.repo, toDir: tdir) }
+            catch SeafileError.nameCollision(let held) { try await unpark(held) }
             at = dstPark
             guard try await client.dirent(e.repo, path: dstPark) != nil else { throw SeafileError.corrupt("moved item not found at \(dstPark)") }
         }
-        if try await client.dirent(e.repo, path: target, ignoringCase: ctx.caseInsensitive) != nil { throw SeafileError.conflict(serverFileID: nil) }
-        try await client.rename(e.repo, path: at, to: tname, isDirectory: isDir)
+        if let t = try await client.dirent(e.repo, path: target, ignoringCase: ctx.caseInsensitive) {
+            if nfc(t.name) != nfc(tname) { try await unpark(t.name) } // only the case differs
+            throw SeafileError.conflict(serverFileID: nil)
+        }
+        do { try await client.rename(e.repo, path: at, to: tname, isDirectory: isDir) }
+        catch SeafileError.nameCollision(let held) { try await unpark(held) }
         let done = try await client.dirent(e.repo, path: target)
         if let done, !done.isDirectory, let b = e.baseFileID, done.id != b {
             throw ExecutorError.resultMismatch("moved item at \(target) is \(done.id), expected \(b)")
@@ -493,9 +520,12 @@ public struct OperationExecutor: Sendable {
         return .done(path: Self.landed(target, done), entry: done)
     }
 
-    func freeName(_ repo: RepoID, dir: String, for name: String) async throws -> String {
-        let taken = Set(try await client.listDirectory(repo, path: dir).map { nfc($0.name) })
-        return namer.copyName(for: name, taken: { taken.contains(nfc($0)) })
+    /// `ignoringCase`: free after folding, as a case-insensitive library compares names (245).
+    func freeName(_ repo: RepoID, dir: String, for name: String, ignoringCase: Bool = false) async throws -> String {
+        let key: @Sendable (String) -> String = { ignoringCase ? NameRules.caseKey($0) : nfc($0) }
+        let names = try await client.listDirectory(repo, path: dir).map(\.name)
+        let taken = Set(names.map(key))
+        return namer.copyName(for: name, taken: { taken.contains(key($0)) })
     }
 
     public enum Recovery: Sendable, Equatable {

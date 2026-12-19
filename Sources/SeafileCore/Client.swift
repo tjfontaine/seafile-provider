@@ -58,6 +58,9 @@ public struct Library: Sendable, Equatable {
     /// v2.1 answers). Nil when the server gave none: the engine then uses the time it first saw the library,
     /// never the epoch (review finding 77).
     public var mtime: Int64? = nil
+    /// The fork's per-library case setting as the library list carries it (finding 245); nil when the
+    /// list says nothing (stock, or an older fork), and then repo info is asked.
+    public var caseInsensitiveNames: Bool? = nil
     public var isReadOnly: Bool { permission != "rw" }
 
     /// The library's time from one entry of a library list, whichever form the endpoint uses.
@@ -298,7 +301,8 @@ public actor SeafileClient {
             return Library(id: id, name: o["name"] as? String ?? "", type: o["type"] as? String ?? "repo",
                            permission: o["permission"] as? String ?? "r", encrypted: enc,
                            headCommitID: (o["head_commit_id"] as? String).flatMap(ObjectID.init),
-                           version: (o["version"] as? NSNumber)?.intValue ?? 1, mtime: Library.decodeMtime(o))
+                           version: (o["version"] as? NSNumber)?.intValue ?? 1, mtime: Library.decodeMtime(o),
+                           caseInsensitiveNames: o["case_insensitive_names"] as? Bool)
         }
     }
 

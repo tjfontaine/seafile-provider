@@ -341,8 +341,22 @@ public enum NameRules {
         name.unicodeScalars.contains { (0x1F300...0x1FAD6).contains($0.value) }
     }
     /// Names a case-insensitive library holds as one: NFC of the case-folded name, as the fork compares
-    /// them (an approximation of full Unicode folding; the server stays the judge).
-    public static func caseKey(_ name: String) -> String { nfc(nfc(name).folding(options: [.caseInsensitive], locale: nil)) }
+    /// them (full Unicode folding, no Turkish tailoring; the server stays the judge). Cherokee letters
+    /// are left as they are: the fork's three folds (glib, x/text, Seahub) keep U+13A0... and U+AB70...
+    /// apart, where Foundation would fold them together (the fork's case_fold_vectors.json).
+    public static func caseKey(_ name: String) -> String {
+        let s = nfc(name)
+        guard s.unicodeScalars.contains(where: isCherokee) else { return nfc(s.folding(options: [.caseInsensitive], locale: nil)) }
+        var out = "", run = "", runIsCherokee = false
+        func flush() { out += runIsCherokee ? run : run.folding(options: [.caseInsensitive], locale: nil); run = "" }
+        for u in s.unicodeScalars {
+            if isCherokee(u) != runIsCherokee, !run.isEmpty { flush() }
+            runIsCherokee = isCherokee(u); run.unicodeScalars.append(u)
+        }
+        flush()
+        return nfc(out)
+    }
+    static func isCherokee(_ u: Unicode.Scalar) -> Bool { (0x13A0...0x13FD).contains(u.value) || (0xAB70...0xABBF).contains(u.value) }
     public static let emojiRefusal = "This server doesn't accept emoji in names yet. Rename it without them."
 
     /// Checks for a name the server sent (a dirent or library name), stricter than for our own names:

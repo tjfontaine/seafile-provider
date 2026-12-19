@@ -25,7 +25,8 @@ scratch/scratch.sh down        # delete containers, volumes and the env file
 
 `scratch.sh up --notify` also runs Seafile's notification server (remembered until `up --no-notify`), which
 enables the push test. A test of the optional version-checked update (see ARCHITECTURE.md) runs only with
-`SEAFILE_TEST_EXPECTED_FILE_ID=1` against a fileserver that has it.
+`SEAFILE_TEST_EXPECTED_FILE_ID=1` against a fileserver that has it; `scratch.sh env` exports it when the fork is
+selected.
 
 `DOCKER="docker"` overrides the default `sudo docker` if your user can talk to Docker directly.
 
@@ -54,7 +55,8 @@ over the pinned `seafile-mc` image (`fork/make-overlay.sh`, checked against a pi
 
 `up --throttle` puts a TCP proxy (toxiproxy) in front of the published port and limits uploads (client to server)
 to `SCRATCH_UPLOAD_KBPS` KB/s, default 256, so a 20 MB upload takes over a minute: long enough to cancel, delete
-or quit during it. Downloads are not limited. Works with either instance; remembered until `up --no-throttle`.
+or quit during it. Downloads are not limited. Remembered per instance until `up --no-throttle`: `up --fork
+--throttle` slows the fork and leaves the stock instance as it was.
 `SCRATCH_UPLOAD_KBPS=64 scratch/scratch.sh up` changes the rate. (nginx's `limit_rate` limits only responses, so
 it can't slow an upload.)
 

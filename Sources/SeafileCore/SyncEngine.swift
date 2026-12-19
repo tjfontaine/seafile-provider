@@ -328,6 +328,8 @@ public actor SyncEngine {
         let seen = Int64(Date().timeIntervalSince1970)
         for i in fresh.indices where fresh[i].mtime == nil { fresh[i].mtime = old[fresh[i].id]?.mtime ?? seen }
         var now = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // the fork's lists carry each library's case setting (245): no repo-info call per library
+        for l in fresh { if let on = l.caseInsensitiveNames { caseFolding[l.id] = (on, .now) } }
         // A library missing once may be a server hiccup (a share being re-synced, a partial answer): it is
         // kept until it is missing twice in a row (review finding 12), the first and last at least
         // `libraryGoneAfter` apart (238: two refreshes a second apart during one hiccup removed it).
@@ -807,8 +809,9 @@ public actor SyncEngine {
         catch { await diagnostics.log(.warning, "write", "could not record the upload session: \(Redact.error(error))") }
     }
 
-    /// Whether a library ignores case in names (the fork's per-library setting, 245), from repo info at
-    /// most every 10 minutes; false when it can't be read.
+    /// Whether a library ignores case in names (the fork's per-library setting, 245): from the library
+    /// list when it carries the flag, else from repo info, at most every 10 minutes; false when it can't
+    /// be read.
     func caseInsensitive(_ repo: RepoID) async -> Bool {
         if let c = caseFolding[repo], ContinuousClock.now - c.at < Self.fileIDRecheck { return c.on }
         let on = (try? await client.caseInsensitiveNames(repo)) ?? caseFolding[repo]?.on ?? false
@@ -830,6 +833,9 @@ public actor SyncEngine {
         }
         if [.move, .createDirectory].contains(e.kind), executor.features.caseInsensitiveNames {
             c.caseInsensitive = await caseInsensitive(e.repo)
+        }
+        if e.kind == .moveAcross, executor.features.caseInsensitiveNames, let t = e.targetRepo {
+            c.caseInsensitive = await caseInsensitive(t) // the destination library's setting decides
         }
         if e.kind == .delete, map.record(e.itemID)?.entry.isDirectory == true, let r = map.record(e.itemID) {
             var known: [String: String] = [:]

@@ -338,12 +338,16 @@ fallback. Contract: the fork's client contract (seafile-server fork, branch hous
   offset; it is cleared at commit, and a spent session (file changed, name taken) is deleted. A create
   whose name is taken falls back to the block path, which keeps both. Large creates no longer take the
   block path (188) on such a server; stock servers still do.
-- **case-insensitive-names**: per library (`case_insensitive_names` in repo info, cached 10 minutes). Moves
-  and new folders look the target up ignoring case (NFC of the folded name): a rename onto a name held in
-  another case is refused (Finder's name-taken), a new folder merges into the one there, and a case-only
-  rename of the item itself is allowed. A server `409 name_collision` maps to Finder's name-taken and the
-  Needs a look reason `nameCollision`. (Without the lookup, Seahub picked "Name (1)" and the client recorded
-  the name it asked for.)
+- **case-insensitive-names**: per library (`case_insensitive_names` in each library-list entry, else repo
+  info, cached 10 minutes; for a move into another library, the target's). Moves and new folders look the
+  target up ignoring case (NFC of the folded name, matching the fork's fold vectors, Cherokee left apart): a
+  rename or move onto a name held in another case is refused (Finder's name-taken), a new folder merges into
+  the one there, and a case-only rename of the item itself is allowed. A server `409 name_collision` maps to
+  Finder's name-taken and the Needs a look reason `nameCollision`. When the server refuses first (a twin made
+  since the look): a new folder is handled as if the twin had been seen (merge, or keep both), and a move
+  puts the item back where it was (out of its parking name, back to the source folder or library) before
+  reporting the refusal, as a refused rename leaves things. (Without the lookup, Seahub picked "Name (1)" and
+  the client recorded the name it asked for.)
 - **non-bmp-names**: a new folder, rename or move to a name with emoji (U+1F300...U+1FAD6, the range
   upstream Seahub refuses there; uploads are not checked) is refused locally with a sentence unless the
   server lists it; with it they go through as any other name.

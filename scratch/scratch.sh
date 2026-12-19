@@ -10,21 +10,25 @@
 #   --fork-tag <tag>            with --fork: build the fork at <tag> from fork/pins/<tag>.env ("default" = 0010);
 #                               remembered, one image per tag
 #   --throttle / --no-throttle  limit uploads to SCRATCH_UPLOAD_KBPS KB/s (default 256) so one stays in
-#                               flight long enough to cancel (compose.throttle.yaml)
+#                               flight long enough to cancel (compose.throttle.yaml); remembered per instance,
+#                               so it applies to the stock or fork instance selected with it
+# env with --fork also exports SEAFILE_TEST_EXPECTED_FILE_ID=1 (the fork has the expected_file_id extension).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 envdir=$HOME/.config/seafile-scratch
 cmd=${1:-}; [ $# -gt 0 ] && shift
+throttle=  # on/off from this command line, applied once the instance is known
 while [ $# -gt 0 ]; do
   opt=$1; shift
   case "$opt" in
   --fork-tag) mkdir -p "$envdir"; t=${1:?--fork-tag needs a tag}; shift
     if [ "$t" = default ]; then rm -f "$envdir/fork-tag"
     else [ -f "$here/fork/pins/$t.env" ] || { echo "no pins for $t in fork/pins" >&2; exit 2; }; echo "$t" > "$envdir/fork-tag"; fi ;;
-  --notify|--fork|--throttle) mkdir -p "$envdir"; touch "$envdir/${opt#--}" ;;
+  --notify|--fork) mkdir -p "$envdir"; touch "$envdir/${opt#--}" ;;
+  --throttle) throttle=on ;;
   --no-notify) rm -f "$envdir/notify" ;;
   --stock) rm -f "$envdir/fork" ;;
-  --no-throttle) rm -f "$envdir/throttle" ;;
+  --no-throttle) throttle=off ;;
   *) echo "unknown option $opt" >&2; exit 2 ;;
   esac
 done
@@ -38,8 +42,13 @@ if [ -f "$envdir/fork" ]; then
 else
   envf=$envdir/env; port=8090; project=()
 fi
+# the throttle flag is per instance (throttle-stock, throttle-fork); an older shared "throttle" applied
+# to both, so it becomes both
+if [ -f "$envdir/fork" ]; then tflag=$envdir/throttle-fork; else tflag=$envdir/throttle-stock; fi
+if [ -f "$envdir/throttle" ]; then touch "$envdir/throttle-stock" "$envdir/throttle-fork"; rm -f "$envdir/throttle"; fi
+case "$throttle" in on) mkdir -p "$envdir"; touch "$tflag" ;; off) rm -f "$tflag" ;; esac
 [ -f "$envdir/notify" ] && files+=(-f "$here/compose.notification.yaml")
-[ -f "$envdir/throttle" ] && files+=(-f "$here/compose.throttle.yaml")
+[ -f "$tflag" ] && files+=(-f "$here/compose.throttle.yaml")
 dc() { ${DOCKER:-sudo docker} compose ${project[@]+"${project[@]}"} --env-file "$envf" ${pins[@]+"${pins[@]}"} "${files[@]}" "$@"; }
 rnd() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-32}"; }
 case "$cmd" in
@@ -59,7 +68,7 @@ EOT
   [ -f "$envdir/fork" ] && dc build seafile  # first time: builds the fork fileserver and overlay (a few minutes)
   dc up -d --remove-orphans
   . "$envf"
-  if [ -f "$envdir/throttle" ]; then
+  if [ -f "$tflag" ]; then
     SCRATCH_UPLOAD_KBPS=${SCRATCH_UPLOAD_KBPS:-256} dc run --rm throttle-setup
   fi
   for _ in $(seq 1 90); do
@@ -75,7 +84,8 @@ EOT
 stop) dc stop ;;  # keep data and secrets; "up" starts it again
 down) dc down -v; rm -f "$envf" ;;
 env) . "$envf"; echo "export SEAFILE_TEST_URL=http://127.0.0.1:$SCRATCH_PORT SEAFILE_TEST_USER=$SEAFILE_ADMIN_EMAIL SEAFILE_TEST_PASSWORD=$SEAFILE_ADMIN_PASSWORD"
-     [ -f "$envdir/notify" ] && echo "export SEAFILE_TEST_NOTIFICATION=1"; true ;;
+     [ -f "$envdir/notify" ] && echo "export SEAFILE_TEST_NOTIFICATION=1"
+     [ -f "$envdir/fork" ] && echo "export SEAFILE_TEST_EXPECTED_FILE_ID=1"; true ;;
 logs) dc logs --tail 100 seafile; [ -f "$envdir/notify" ] && dc logs --tail 50 notification-server; true ;;
 *) echo "usage: $0 up [--notify|--no-notify] [--fork|--stock] [--fork-tag <tag>|default] [--throttle|--no-throttle]|stop|down|env|logs" >&2; exit 2 ;;
 esac
