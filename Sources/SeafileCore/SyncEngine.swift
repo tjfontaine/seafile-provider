@@ -80,7 +80,7 @@ public actor SyncEngine {
     private var recovery: Task<Void, Never>?
     /// Saves to the store, one after another in the order their changes were taken (review finding 37).
     private var persistTail: Task<Void, Never>?
-    private var shutDown = false
+    private(set) var shutDown = false
     /// Tags, last-used dates and favourite ranks the system set (review finding 46).
     private var localMeta: [ItemID: StateStore.LocalMetadata] = [:]
     /// Open conflicts' copies (KeptCopies.key), refreshed whenever conflicts change (finding 130).
@@ -91,6 +91,10 @@ public actor SyncEngine {
     var trashed: [ItemID: TrashRecord] = [:]
     /// What is inside trashed folders, as last listed (finding 171), by identifier.
     var trashKids: [ItemID: TrashChild] = [:]
+    /// Whether the server has stable file ids, and when that was checked (finding 186).
+    var fileIDSupport: (on: Bool, at: ContinuousClock.Instant)?
+    /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
+    var relisting: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
     public var changeLogKeep: Int64 = 100_000
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
@@ -210,7 +214,10 @@ public actor SyncEngine {
     /// once, and bring the whole library in behind it (review finding 39). The full sync keeps the ids
     /// given here (same paths) and drops what this listing showed but the tree no longer has.
     func listFirst(_ repo: RepoID, path: String) async throws {
-        let list = try await client.listDirectory(repo, path: path)
+        let withIDs = await fileIDOn()
+        let entries = withIDs ? try await client.listEntries(repo, path: path) : nil
+        let list: [Dirent]
+        if let entries { list = entries.map(\.dirent) } else { list = try await client.listDirectory(repo, path: path) }
         let base = path == "/" ? "" : path
         let names = Set(list.map { nfc($0.name) })
         var changes = list.map { TreeChange.added(path: base + "/" + $0.name, entry: $0) }
@@ -219,6 +226,7 @@ public actor SyncEngine {
             changes.append(.deleted(path: c.path, entry: Dirent(id: ObjectID(c.entry.id) ?? .empty, mode: c.entry.mode, mtime: c.entry.mtime, name: c.name)))
         }
         let u = map.apply(changes, repo: repo)
+        if let entries { await learnListed(repo, folder: path, entries) }
         try await persist()
         if !u.updated.isEmpty || !u.deleted.isEmpty { onChange?() }
         if syncing[repo] == nil { Task { _ = try? await self.sync(repo) } }
@@ -370,6 +378,8 @@ public actor SyncEngine {
         let listedBefore = known == nil ? Set(map.records(inLibrary: repo).map(\.id)) : []
         let feed = ChangeFeed(client: client, repo: repo, source: source(repo))
         let steps = try await feed.changes(since: known, to: head)
+        // the server's id log for the same span, where it has one (finding 186)
+        let guide = known == nil ? nil : await readFileIDLog(repo)
         // what Finder's Trash shows from this library: restored on the server (or by Put Back), it comes
         // back under the same identifiers, and leaves the trash (finding 170)
         let restoring = Dictionary(trashed.values.filter { $0.repo == repo && map.record($0.id) == nil }.map { (nfc($0.path), $0) },
@@ -380,8 +390,10 @@ public actor SyncEngine {
         // the library may have been removed while we listened to the server: its records stay gone (37)
         guard libraries[repo] != nil, !shutDown else { return 0 }
         var n = 0
+        var dropIDs: [ServerFileID] = []
         for s in steps {
-            let u = map.apply(s.changes, repo: repo, reuse: restoring.isEmpty ? { _, _ in nil } : { p, e in Self.reusedID(p, e, restoring, kids: restoringKids) })
+            let (changes, learn) = await pairWithServer(s, repo: repo, known: known, head: head, guide: guide)
+            let u = map.apply(changes, repo: repo, reuse: restoring.isEmpty ? { _, _ in nil } : { p, e in Self.reusedID(p, e, restoring, kids: restoringKids) })
             n += u.updated.count + u.deleted.count
             for c in u.conflicts {
                 // a server change hit an item with a pending local change: the pending write keeps both
@@ -399,6 +411,7 @@ public actor SyncEngine {
                     if let r = o.rowID { try await store.setConflictCopy(rowID: r, copyPath: p); await conflictsChanged() }
                 }
             }
+            await learnServerIDs(learn, repo: repo, drops: &dropIDs)
         }
         guard libraries[repo] != nil else { map.removeLibrary(repo); return 0 }
         for t in restoring.values where map.record(t.id) != nil {
@@ -422,6 +435,8 @@ public actor SyncEngine {
         }
         try await persist()
         try await store.setAnchor(repo, head)
+        if guide != nil || !dropIDs.isEmpty { try? await store.dropServerIDs(dropIDs) }
+        await advanceFileIDCursor(repo, head: head, guide: guide)
         await diagnostics.log(.info, "sync", "\(lib.name): \(n) change(s) to \(head.hex.prefix(8))")
         if n > 0 { onChange?() }
         return n

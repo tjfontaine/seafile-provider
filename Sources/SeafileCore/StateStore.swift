@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 6
+    public static let schemaVersion: Int64 = 7
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -38,7 +38,11 @@ public actor StateStore {
         CREATE TABLE IF NOT EXISTS trashed(item_id TEXT PRIMARY KEY, repo TEXT NOT NULL, path TEXT NOT NULL,
             is_dir INTEGER NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, fs_id TEXT, commit_id TEXT,
             trashed_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS server_ids(item_id TEXT PRIMARY KEY, repo TEXT NOT NULL, uuid TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS server_ids_uuid ON server_ids(uuid);
         """)
+        // v7: server_ids, the fork's stable ids for items (finding 186; the table above, created if missing).
+        // Kept apart from items so learning an id never puts an item in the change log.
         // v6: trashed, items moved to Finder's Trash (finding 151; the table above, created if missing)
         // v2: items.path_key (NFC of path) with UNIQUE(repo, path_key): one id per path, whatever the
         // normalization of the server's bytes (review finding 3; the identity map keeps the same invariant).
@@ -240,7 +244,45 @@ public actor StateStore {
     }
     public func setAnchor(_ repo: RepoID, _ commit: ObjectID?) throws {
         if let commit { try db.query("INSERT OR REPLACE INTO anchors VALUES(?, ?)", [.text(repo.value), .text(commit.hex)]) }
-        else { try db.query("DELETE FROM anchors WHERE repo=?", [.text(repo.value)]) }
+        else {
+            try db.query("DELETE FROM anchors WHERE repo=?", [.text(repo.value)])
+            try setMeta(Self.fileIDCursorKey(repo), nil) // the id log's place goes with the tree's
+        }
+    }
+
+    // MARK: server file ids (finding 186)
+
+    static func fileIDCursorKey(_ repo: RepoID) -> String { "fileid.cursor." + repo.value }
+
+    /// Where this library's id log was read up to, and the commit the server had processed then.
+    public func fileIDCursor(_ repo: RepoID) throws -> (cursor: String, at: ObjectID?)? {
+        guard let v = try meta(Self.fileIDCursorKey(repo)) else { return nil }
+        let parts = v.split(separator: " ", maxSplits: 1).map(String.init)
+        return (parts[0], parts.count > 1 ? ObjectID(parts[1]) : nil)
+    }
+    public func setFileIDCursor(_ repo: RepoID, _ cursor: String?, at: ObjectID?) throws {
+        try setMeta(Self.fileIDCursorKey(repo), cursor.map { $0 + " " + (at?.hex ?? "-") })
+    }
+
+    public func serverID(_ id: ItemID) throws -> ServerFileID? {
+        try db.query("SELECT uuid FROM server_ids WHERE item_id=?", [.text(id.raw)]).first?[0].text.flatMap(ServerFileID.init)
+    }
+    /// Records ids learned from the log or a listing. An id moves to the item that has it now.
+    public func setServerIDs(_ ids: [(ItemID, RepoID, ServerFileID)]) throws {
+        guard !ids.isEmpty else { return }
+        try db.transaction {
+            for (item, repo, u) in ids {
+                try db.query("DELETE FROM server_ids WHERE uuid=? AND item_id<>?", [.text(u.raw), .text(item.raw)])
+                try db.query("INSERT OR REPLACE INTO server_ids VALUES(?,?,?)", [.text(item.raw), .text(repo.value), .text(u.raw)])
+            }
+        }
+    }
+    /// Forgets ids the server replaced (superseded), and ids of items no longer recorded.
+    public func dropServerIDs(_ ids: [ServerFileID]) throws {
+        try db.transaction {
+            for u in ids { try db.query("DELETE FROM server_ids WHERE uuid=?", [.text(u.raw)]) }
+            try db.exec("DELETE FROM server_ids WHERE item_id NOT IN (SELECT id FROM items)")
+        }
     }
 
     // MARK: journal

@@ -87,6 +87,44 @@ for the same file; identifiers are local to a domain.
 Tests: unit tests per rule, a 60-seed property test (applying the diff to the old tree gives the new tree), a
 40-seed history test, and end-to-end renames against a real server.
 
+### Server file ids (finding 186)
+
+A server running the house fork of Seahub and seafevents gives every file and folder a stable id and a
+per-library log of id-level changes ("file-id" in server-info, `file_id_version` 1). When it does:
+
+- **The tree diff stays the authority on content.** Paths, kinds, fs ids (`contentVersion`) and folder
+  contents still come from fs objects. The log has no fs ids for moves and nothing for folder contents, so it
+  cannot replace the diff or build the working set; it decides identity only.
+- **The log decides who is who** (`FileIDPairing`). For each commit step, the log entries with that commit id
+  are walked backwards from every path the diff adds: a covering move maps the path to where it was, an add
+  makes it new. Where the log has evidence, it wins: a file renamed and edited in one commit, a folder moved
+  while its contents changed, and items moved out of a moved folder keep their identifiers; two files the
+  diff paired only because their content was equal are split. Where the log says nothing about a path (a
+  name the server keeps no id for, a commit it has not processed), the diff's own answer stands, so the
+  worst case is today's behaviour. Changes inside a paired folder that is gone are deleted (rule 4 holds:
+  edits under it go through the modified path and still conflict with local edits).
+- **A diff across many commits** (long gap, merge) uses the whole log only when it covers exactly the
+  synced span (taken at our anchor, processed up to our head). Otherwise, and after `reset_required` or a
+  `reset` entry (the server prunes the log after 90 days, or lost history), the client asks the server
+  where each deleted item with a known id is now (`GET file-ids/<uuid>/`, at most 32 per step) and pairs
+  those. The tree itself needs no re-listing: the fs-object diff is complete whatever the log knows.
+- **Ids are recorded, never invented.** They are learned from the log (add, move, modify) and from first
+  listings, and stored apart from items (`server_ids`), so learning one never reports a change to the
+  system. A `null` id is left empty and the folder is listed again after 2, 8 and 30 s; a superseded id is
+  dropped. The cursor is stored per library with the commit the server had processed, and only moves on
+  once the log has caught up with what was applied (commits already applied are ignored when read again).
+- **Stock servers:** server-info has no "file-id", so no log is read, no id is looked up and nothing is
+  stored; the pairing is exactly as before. A 404 from the log turns the feature off until the next check
+  (every 10 minutes).
+
+**Migration: map, don't re-register.** Our identifiers stay `i:<uuid>` and the server id is an attribute of
+the item. A library that was synced before the server had ids keeps every identifier; its log starts at the
+next sync, and ids are learned as items change or folders are listed. The alternative, deriving identifiers
+from server ids and bumping DomainFormat to remove and re-add the domain, would re-fetch every downloaded
+file (the format 6 lesson: pinned content comes back by download), needs the preserved-folder handling, and
+cannot cover items we create (they adopt the identifier the system gives them before any server id exists).
+The two Macs still mint different identifiers; identifiers stay local to a domain.
+
 ## Sync flow
 
 1. **Change detection.** `ChangeWatcher` listens to Seafile's notification server over a websocket when the

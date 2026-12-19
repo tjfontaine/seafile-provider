@@ -133,7 +133,7 @@ func pong(_ r: HTTPRequest) -> HTTPResponse? {
         let server = ObjectID(String(repeating: "e", count: 40))!
         let t = FakeTransport { r in
             if let p = pong(r) { return p }
-            if r.url.rawPath.hasSuffix("/file/detail/") { return HTTPResponse(status: 200, body: Data(#"{"id":"\#(server.hex)"}"#.utf8)) }
+            if r.url.rawPath.hasSuffix("/file/") { return HTTPResponse(status: 200, body: Data(#"{"obj_id":"\#(server.hex)"}"#.utf8)) }
             Issue.record("unexpected request \(r.url)")
             return HTTPResponse(status: 500)
         }

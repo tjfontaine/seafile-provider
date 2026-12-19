@@ -21,6 +21,8 @@ public struct ChangeFeed: Sendable {
         public var from: ObjectID?   // commit id (nil = from nothing: first enumeration)
         public var to: ObjectID
         public var changes: [TreeChange]
+        /// One diff across several commits (a long gap or a merge), not one commit's change.
+        public var direct = false
     }
 
     public func changes(since known: ObjectID?, to head: ObjectID) async throws -> [Step] {
@@ -42,7 +44,7 @@ public struct ChangeFeed: Sendable {
         if linear && cur.secondParentID != nil { linear = false }
         let knownCommit = try await client.commit(repo, known)
         guard linear else {
-            return [Step(from: known, to: head, changes: try await TreeDiff(source: source).diff(old: knownCommit.rootID, new: headCommit.rootID))]
+            return [Step(from: known, to: head, changes: try await TreeDiff(source: source).diff(old: knownCommit.rootID, new: headCommit.rootID), direct: true)]
         }
         var steps: [Step] = []
         var prev = knownCommit

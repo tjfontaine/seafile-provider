@@ -64,7 +64,7 @@ import Testing
         let t = FakeTransport { r in
             if let p = pong(r) { return p }
             let path = r.url.rawPath
-            if path.hasSuffix("/file/detail/") { return HTTPResponse(status: 404) }
+            if path.hasSuffix("/file/") { return HTTPResponse(status: 404) }
             if path.hasSuffix("/upload-link/") { return HTTPResponse(status: 200, body: Data(#""https://seafile.example.org/seafhttp/upload-api/u1""#.utf8)) }
             if path.hasSuffix("/file-uploaded-bytes/") { return HTTPResponse(status: 200, body: Data(#"{"uploadedBytes":6291456}"#.utf8)) }
             throw Down() // the block path is not scripted here; the scratch test runs it for real
@@ -108,5 +108,22 @@ struct Review2ScratchTests {
             throw error
         }
         try await c.deleteLibrary(repo)
+    }
+
+    // 243 (found during 186): a file whose name is outside the Basic Multilingual Plane can be edited.
+    @Test func f243_emojiNamedFileCanBeEdited() async throws {
+        try await EngineScratchTests.withEngine("r2-243") { env in
+            let name = "\u{1F600} notes.txt"
+            let made = try await env.engine.create(in: env.lib, name: name, isDirectory: false,
+                                                   stagedFile: try EngineScratchTests.stage(env, Data("one\n".utf8)), mtime: nil)
+            let v2 = Data("two, longer\n".utf8)
+            let edited = try await env.engine.modifyContents(made.id, baseContentVersion: made.contentVersion,
+                                                             stagedFile: try EngineScratchTests.stage(env, v2), mtime: nil)
+            #expect(edited.id == made.id && edited.contentVersion != made.contentVersion)
+            let back = try await EngineScratchTests.fetch(env, made.id)
+            #expect(back == v2)
+            let id = try await env.client.fileID(env.repo, path: "/" + name)
+            #expect(id != nil)
+        }
     }
 }

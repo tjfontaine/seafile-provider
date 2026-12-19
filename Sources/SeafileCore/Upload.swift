@@ -93,11 +93,13 @@ public struct UploadOptions: Sendable {
 }
 
 extension SeafileClient {
-    /// The fs object id of the file at `path` now, or nil when there is none.
+    /// The fs object id of the file at `path` now, or nil when there is none. From the v2.1 file
+    /// endpoint: api2's file/detail answers 500 for names outside the Basic Multilingual Plane (most
+    /// emoji), on stock servers too, which made every edit of such a file fail (finding 243).
     public func fileID(_ repo: RepoID, path: String) async throws -> ObjectID? {
         do {
-            let o = try json(try await send("api2/repos/\(repo.value)/file/detail/", query: [.init(name: "p", value: path)])) as? [String: Any]
-            return (o?["id"] as? String).flatMap(ObjectID.init)
+            let o = try json(try await send("api/v2.1/repos/\(repo.value)/file/", query: [.init(name: "p", value: path)])) as? [String: Any]
+            return (o?["obj_id"] as? String).flatMap(ObjectID.init)
         } catch SeafileError.notFound { return nil }
     }
 

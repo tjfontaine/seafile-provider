@@ -426,7 +426,7 @@ import Testing
             biggest.withLock { $0 = max($0, r.body?.count ?? 0) }
             let path = r.url.rawPath
             // an update: chunked (creates this size go by blocks since finding 188, each block at most 8 MiB)
-            if path.hasSuffix("/file/detail/") { return HTTPResponse(status: 200, body: Data(#"{"id":"\#(String(repeating: "d", count: 40))"}"#.utf8)) }
+            if path.hasSuffix("/file/") { return HTTPResponse(status: 200, body: Data(#"{"obj_id":"\#(String(repeating: "d", count: 40))"}"#.utf8)) }
             if path.hasSuffix("/update-link/") { return HTTPResponse(status: 200, body: Data(#""https://seafile.example.org/seafhttp/update-api/u1""#.utf8)) }
             if path.contains("/update-api/") {
                 return HTTPResponse(status: 200, body: Data(#"[{"name":"big.bin","id":"\#(String(repeating: "e", count: 40))","size":41943040}]"#.utf8))
