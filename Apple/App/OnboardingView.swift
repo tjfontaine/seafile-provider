@@ -274,7 +274,11 @@ struct OnboardingView: View {
             summary = nil
             AppModel.log.error("server check: \(Redact.code(error), privacy: .public)")
             if !allowHTTP && OnboardingText.offerPlainHTTP(typed: server, error: error) { offerPlainHTTP = true }
-            problem = Problem(place: .server, message: SignInProblem.message(error, host: serverHost))
+            // a host on the local network may be refused by macOS Local Network privacy (270): say where to allow it
+            let host = serverHost
+            let local = await Task.detached { LocalNetwork.mayBeLocal(host) }.value
+            if local { AppModel.log.notice("server check: the host may be on the local network; Local Network hint shown") }
+            problem = Problem(place: .server, message: SignInProblem.message(error, host: host, mayBeLocal: local))
         }
     }
 

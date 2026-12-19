@@ -22,6 +22,9 @@
 			<key>CFBundleURLSchemes</key><array><string>seafile-provider</string></array>
 		</dict>
 	</array>
+	<!-- macOS Local Network privacy (finding 270, TN3179): a server on the LAN needs it; the extension shares
+	     the app's permission, and the key goes in the app's Info.plist, not the extension's -->
+	<key>NSLocalNetworkUsageDescription</key><string>Seafile connects to your Seafile server on your local network.</string>
 	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
 	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
