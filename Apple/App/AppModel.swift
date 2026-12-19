@@ -479,7 +479,7 @@ final class AppModel {
         }
     }
 
-    /// Libraries for the import picker (writable only) or for Settings (everything but encrypted ones).
+    /// Libraries for the import picker (writable only) or for Settings (all, encrypted ones too: 248).
     func libraries(for account: AccountConfig, writableOnly: Bool = true) async -> [Library] {
         (try? await loadLibraries(for: account, writableOnly: writableOnly)) ?? []
     }
@@ -489,8 +489,7 @@ final class AppModel {
     /// Throws when signed out (NotSignedIn) or when the list can't be read (finding 120 shows each).
     func loadLibraries(for account: AccountConfig, writableOnly: Bool) async throws -> [Library] {
         guard let c = client(for: account.id) else { throw NotSignedIn() }
-        return try await c.libraries().filter { !$0.encrypted && (!writableOnly || !$0.isReadOnly) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return Library.choices(try await c.libraries(), writableOnly: writableOnly)
     }
 
     /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.

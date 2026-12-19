@@ -160,6 +160,15 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    deletes before it finishes (the system then asks again by the create's template identifier: a create
    into the Trash, or a delete) is stopped wherever it runs, its upload session deleted on the server, and
    closed as not sent; one the server already finished is deleted as asked (246).
+   A failure a retry can't fix (quota, read-only, a name refused, too large) is final at once: one row in
+   Needs a look. When the server has room again, the extension tells the system its insufficientQuota is
+   resolved, since the system waits for that before it retries (247).
+6. **Packages.** The system hands a package (.rtfd, .band, a Photos library) over as one document. Its
+   contents URL is the package directory, with no items for what is inside, and fetchContents may answer
+   with a directory (Apple DTS). The server keeps a package as a folder with its files. A create makes
+   the folder (or a keep-both copy) and sends the tree. A re-run sends only what is missing, and a
+   create never replaces or removes anything. An edit sends the changed files against the versions it
+   replaces and moves the gone ones to the library trash. A fetch rebuilds the tree in a directory (250).
 
 ## App and extension
 

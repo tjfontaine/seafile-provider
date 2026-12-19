@@ -103,6 +103,8 @@ public actor SyncEngine {
     var running: [String: Task<WriteOutcome, any Error>] = [:]
     /// Cancelled creates being settled now (one settlement each).
     var settling: Set<String> = []
+    /// Writes refused for quota whose recovery was already reported (finding 247): reported once.
+    var quotaReported: Set<String> = []
     /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
     var relisting: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
@@ -1001,6 +1003,9 @@ public actor SyncEngine {
         switch error {
         case ExecutorError.serverVersionConflict, ExecutorError.directoryNotEmpty: return true
         case SeafileError.forbidden: return true
+        // what a retry can't fix (quota, read-only, a name refused, too large) fails at once, into Needs
+        // a look (finding 247: quota stayed pending, each system retry a new create, never a row)
+        case _ where !WriteFailure.of(error).retryHelps: return true
         default: return false
         }
     }
@@ -1323,6 +1328,15 @@ public actor SyncEngine {
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
         let r = try record(id)
         try checkWritable(r.repo)
+        if r.entry.isDirectory, PackageTree.isPackage(stagedFile) {
+            // a package edited (TextEdit saving an .rtfd): its tree goes to the folder, what it no longer
+            // has to the library trash (finding 250)
+            let e = JournalEntry(kind: .modifyPackage, itemID: id, repo: r.repo, path: r.path, stagedFile: stagedFile)
+            try await begin(e)
+            journaled = true
+            _ = try await run(e, mtime: mtime, progress: progress)
+            return try item(id).orThrow(EngineError.noSuchItem(id))
+        }
         guard !r.entry.isDirectory, let base = ObjectID(r.entry.id) else { throw EngineError.notAllowed("not a file") }
         if let b = baseContentVersion, b != r.contentVersion {
             // the system edited an older version than the one we know: the base check keeps both
@@ -1500,6 +1514,24 @@ public actor SyncEngine {
             if Task.isCancelled || shutDown { return }
             do { try await resume(e) } catch { await diagnostics.log(.error, "recover", "\(e.kind.rawValue) \(e.path): \(error)") }
         }
+    }
+
+    /// Whether writes refused for quota can go now (finding 247): the server has room for the smallest of
+    /// them, or no quota. True once per refused write, for the extension to tell the system the
+    /// insufficientQuota it was given is resolved (Apple: signalErrorResolved), so it retries them; it
+    /// waits for that signal and never retried after space was freed.
+    public func quotaRecovered() async -> Bool {
+        guard let open = try? await store.journal(states: [.failed, .pending]) else { return false }
+        let blocked = open.filter { $0.failReason == .quota && !quotaReported.contains($0.opID) }
+        guard !blocked.isEmpty else { return false }
+        let left: Int64?
+        do { left = try await client.spaceLeft() } catch { return false }
+        let sizes = blocked.map { e in e.stagedFile.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value } ?? 0 }
+        if let left, left < sizes.min() ?? 0 { return false }
+        quotaReported.formUnion(blocked.map(\.opID))
+        await diagnostics.log(.info, "write", "space on the server again for \(blocked.count) write(s) refused for quota",
+                              public: "space on the server again for \(blocked.count) write(s) refused for quota")
+        return true
     }
 
     /// Retries one failed write (Needs a look: Try again); nothing else is touched (review finding 5).

@@ -56,6 +56,14 @@ actor ExtensionRuntime {
         try? await m?.signalEnumerator(for: .trashContainer)
     }
 
+    /// Tells the system an error it was given is resolved, so it retries what failed with it (Apple:
+    /// signalErrorResolved). Logged publicly.
+    nonisolated func signalResolved(_ error: NSError) async {
+        let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+        do { try await m?.signalErrorResolved(error); AppGroup.log.notice("error resolved signalled: \(error.code, privacy: .public)") }
+        catch { AppGroup.log.error("signalErrorResolved failed: \(Redact.code(error), privacy: .public)") }
+    }
+
     /// Where fetched contents are written before the system takes them (same volume as the domain).
     nonisolated func temporaryDirectory() -> URL {
         let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
@@ -190,6 +198,8 @@ actor ExtensionRuntime {
                 }
                 // a library opened since (its first sync gave it an anchor) is watched from now on (207)
                 await w.setRepos(await engine.watchedLibraries())
+                // space again after a quota refusal: the system waits to be told before it retries (247)
+                if await engine.quotaRecovered() { await self.signalResolved(NSFileProviderError(.insufficientQuota) as NSError) }
                 await self.writeStatus(engine)
                 try? await Task.sleep(for: .seconds(15))
             }

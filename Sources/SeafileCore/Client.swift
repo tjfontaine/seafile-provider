@@ -63,6 +63,15 @@ public struct Library: Sendable, Equatable {
     public var caseInsensitiveNames: Bool? = nil
     public var isReadOnly: Bool { permission != "rw" }
 
+    /// The libraries a list in the app offers, by name. Import (writableOnly): libraries files can be
+    /// copied into, never encrypted ones. Settings › Show in Finder: every library, encrypted ones too, so
+    /// they can be hidden (finding 248, Mac VERIFY 134: they were left out, and their Needs a look row
+    /// could not be hidden).
+    public static func choices(_ all: [Library], writableOnly: Bool) -> [Library] {
+        all.filter { !writableOnly || (!$0.encrypted && !$0.isReadOnly) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     /// The library's time from one entry of a library list, whichever form the endpoint uses.
     public static func decodeMtime(_ o: [String: Any]) -> Int64? {
         if let n = o["mtime"] as? NSNumber, n.int64Value > 0 { return n.int64Value }
@@ -291,6 +300,14 @@ public actor SeafileClient {
         guard (o?["status"] as? String) == "success", let t = o?["apiToken"] as? String else { return nil }
         setAccountToken(t)
         return t
+    }
+
+    /// Bytes the account may still store (`api2/account/info/`); nil when it has no quota (total < 0).
+    public func spaceLeft() async throws -> Int64? {
+        let o = try json(try await send("api2/account/info/")) as? [String: Any] ?? [:]
+        let total = (o["total"] as? NSNumber)?.int64Value ?? -2
+        let usage = (o["usage"] as? NSNumber)?.int64Value ?? 0
+        return total < 0 ? nil : max(0, total - usage)
     }
 
     public func libraries() async throws -> [Library] {

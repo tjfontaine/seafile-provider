@@ -84,10 +84,18 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let t = Task {
             do {
                 let engine = try await rt.ready()
-                guard let item = await engine.item(id), item.kind == .file else { throw EngineError.noSuchItem(id) }
-                progress.totalUnitCount = max(item.size, 1)
+                guard let item = await engine.item(id) else { throw EngineError.noSuchItem(id) }
                 let dir = rt.temporaryDirectory()
                 let url = dir.appendingPathComponent(UUID().uuidString)
+                if item.kind == .folder {
+                    // only a package is fetched as a whole: its tree, rebuilt in a directory (finding 250;
+                    // Apple DTS: a directory URL is a supported package handoff)
+                    let fetched = try await rt.track { try await engine.fetchPackage(id, to: url, progress: { n in progress.completedUnitCount += n }) }
+                    rt.log.notice("package fetched: \(id.raw, privacy: .public)")
+                    done.value(url, FileProviderItem(fetched), nil); return
+                }
+                guard item.kind == .file else { throw EngineError.noSuchItem(id) }
+                progress.totalUnitCount = max(item.size, 1)
                 let fetched = try await rt.track {
                     try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
                 }
@@ -111,6 +119,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         // public.directory, not public.folder: a package (.rtfd, Pages, .band, a Photos or iMovie library)
         // is a directory that is not a folder, and comes without contents like any directory (finding 198)
         let isFolder = type?.conforms(to: .directory) ?? false
+        // a package comes as a document: with its directory as contents (finding 250), logged publicly
+        if isFolder, url != nil { runtime.log.notice("create: package \(type?.identifier ?? "?", privacy: .public) with contents") }
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)

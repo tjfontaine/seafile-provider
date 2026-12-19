@@ -3,7 +3,7 @@ import Foundation
 /// One write, recorded before it is sent (ARCHITECTURE.md, D3). After a crash, a dropped connection or a killed
 /// extension, `OperationExecutor.recover` asks the server what actually happened; nothing is retried blind.
 public struct JournalEntry: Sendable, Equatable {
-    public enum Kind: String, Sendable { case createFile, createDirectory, modify, move, delete, moveAcross }
+    public enum Kind: String, Sendable { case createFile, createDirectory, modify, move, delete, moveAcross, modifyPackage }
     public enum State: String, Sendable, CaseIterable { case pending, sent, done, conflict, failed, cancelled }
 
     public var opID: String
@@ -30,7 +30,7 @@ public struct JournalEntry: Sendable, Equatable {
     public var failReason: WriteFailure?
     /// The fork's upload session this write is sending through (finding 245), so a retry continues it.
     public var uploadSession: String?
-    public var isDirectory: Bool { kind == .createDirectory || (kind != .createFile && kind != .modify && stagedFile == nil && baseFileID == nil) }
+    public var isDirectory: Bool { kind == .createDirectory || kind == .modifyPackage || (kind != .createFile && kind != .modify && stagedFile == nil && baseFileID == nil) }
 
     public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, targetRepo: RepoID? = nil,
                 baseFileID: ObjectID? = nil, stagedFile: String? = nil, expectedFileID: ObjectID? = nil, now: Date = Date()) {
@@ -206,6 +206,14 @@ public struct OperationExecutor: Sendable {
             let mine = Self.entry(r, mtime: ctx.mtime)
             if r.keptBoth { return .keptBoth(serverEntry: try await client.dirent(e.repo, path: e.path), copyPath: finalPath, copyEntry: mine) }
             return .done(path: finalPath, entry: mine)
+
+        case .createDirectory where PackageTree.isPackage(e.stagedFile):
+            return try await createPackage(e, ctx, local: URL(fileURLWithPath: e.stagedFile!)) // 250
+
+        case .modifyPackage:
+            guard let d = try await client.dirent(e.repo, path: e.path), d.isDirectory, let staged = e.stagedFile else { throw SeafileError.notFound }
+            let p = Self.join(dir, d.name)
+            return .done(path: p, entry: try await putPackage(e.repo, path: p, local: URL(fileURLWithPath: staged), prune: true))
 
         case .createDirectory:
             // what holds the name already: a folder is merged into, a file gets ours alongside (keep both)
@@ -552,8 +560,12 @@ public struct OperationExecutor: Sendable {
             }
             return .retry
         case .createDirectory:
+            // a package's folder may be there with only part of its tree: re-run, which sends the rest (250)
+            if PackageTree.isPackage(e.stagedFile) { return .retry }
             if let d = try await client.dirent(e.repo, path: e.path), d.isDirectory { return .alreadyDone(.done(path: e.path, entry: d)) }
             return .retry
+        case .modifyPackage:
+            return .retry // idempotent: what already matches is not sent again
         case .modify:
             let d = try await client.dirent(e.repo, path: e.path)
             if let d, let exp = e.expectedFileID, d.id == exp {

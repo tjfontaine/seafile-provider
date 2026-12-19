@@ -179,9 +179,11 @@ extension SyncEngine {
                               journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)))
     }
 
-    /// "Can't upload N items: <reason>" when every open write has failed at least twice and none runs now.
+    /// "Can't upload N items: <reason>" when every open write has failed at least twice, or for good, and
+    /// none runs now.
     static func stuckMessage(_ open: [JournalEntry], running: Set<String>) -> String? {
-        guard !open.isEmpty, open.allSatisfy({ $0.attempts >= 2 && $0.lastError != nil && !running.contains($0.opID) }) else { return nil }
+        // a write that failed for good (quota, read-only...: finding 247) counts at its first attempt
+        guard !open.isEmpty, open.allSatisfy({ ($0.attempts >= 2 || $0.state == .failed) && $0.lastError != nil && !running.contains($0.opID) }) else { return nil }
         let reasons = Set(open.map { $0.failReason ?? .other })
         let why: String
         switch reasons.count == 1 ? reasons.first! : .other {
@@ -348,9 +350,13 @@ public struct JournalSummary: Codable, Sendable, Equatable {
         for e in entries {
             out.append("    \(e.kind) \(e.state) attempts \(e.attempts)\(e.reason.map { " reason \($0)" } ?? "")\(e.lastError.map { ": \($0)" } ?? "")")
         }
-        if !recent.isEmpty { out.append("  recent warnings and errors:") }
+        // always there, so its absence is never a question (finding 249, Mac VERIFY 138); the report may be
+        // shared, so a line shows its public form, or only its level and category (messages name files)
+        out.append(recent.isEmpty ? "  recent warnings and errors: none since the extension started" : "  recent warnings and errors:")
         let f = ISO8601DateFormatter()
-        for r in recent { out.append("    \(f.string(from: r.time)) \(r.level.rawValue) \(r.category): \(r.message)") }
+        for r in recent {
+            out.append("    \(f.string(from: r.time)) \(r.level.rawValue) \(r.category): \(r.publicText ?? "(details withheld: they name files)")")
+        }
         return out
     }
 }
