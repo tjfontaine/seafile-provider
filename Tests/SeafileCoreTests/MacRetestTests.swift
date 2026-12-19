@@ -118,7 +118,9 @@ import Testing
         let reader = Task { for await e in stream { got.withLock { $0.append(e) } } }
         try await Task.sleep(for: .milliseconds(200)) // the first attempt finds no library and naps
         await w.setRepos([repo])
-        #expect(await LifecycleFixTests.waitFor({ got.withLock { $0.contains(.changed(repo)) } }, within: .seconds(2)))
+        // well before pushRetry (300 s); the suite's 15 s bound, as CI runners stall (a 2 s bound failed on
+        // a Linux runner for 4df3e6b with nothing in the watcher changed)
+        #expect(await LifecycleFixTests.waitFor({ got.withLock { $0.contains(.changed(repo)) } }))
         await w.stop()
         reader.cancel()
     }
