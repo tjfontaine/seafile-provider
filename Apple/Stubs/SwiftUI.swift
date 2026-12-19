@@ -385,8 +385,10 @@ public struct Settings<Content: View>: Scene {
     public init(@ViewBuilder content: () -> Content) {}
     public var body: Never { return stub() }
 }
+public struct WindowResizability: Sendable { public static let contentMinSize = WindowResizability(), contentSize = WindowResizability(), automatic = WindowResizability() }
 extension Scene {
     public func menuBarExtraStyle(_ style: MenuBarExtraStyle) -> StubScene { StubScene() }
+    public func windowResizability(_ resizability: WindowResizability) -> StubScene { StubScene() }
 }
 
 @MainActor public protocol App {

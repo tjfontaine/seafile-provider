@@ -53,7 +53,7 @@ import Testing
             #expect(MacBringUpTests.item(kind).capabilities.contains(.trash))
         }
         #expect(DomainFormat.current >= 4)
-        #expect(DomainFormat.plan(registered: true, stored: 3, escalated: false, registeredSyncsTrash: true, pending: 7).steps.first == .rescan)
+        // the plan for format 3 domains is now format 6's re-registration (finding 181, MacRetestTests.f82)
         let dc = try Self.src("App/DomainController.swift")
         #expect(MacBatchTests.slice(dc, from: "case .rescan:", to: "log.notice").contains("post(.resetChangeLog)"))
         let ext = try Self.src("Extension/FileProviderExtension.swift")

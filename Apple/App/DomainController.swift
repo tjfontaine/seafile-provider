@@ -76,7 +76,7 @@ enum DomainController {
                                          registeredSyncsTrash: registered?.supportsSyncingTrash, pending: pending)
             // notice, not info: info isn't kept, so the Mac saw no upgrade line at all (finding 160)
             log.notice("domain upgrade: account \(a.id, privacy: .public) stored=\(stored.map(String.init) ?? "none", privacy: .public) current=\(DomainFormat.current) registered=\(registered != nil) syncsTrash=\(registered.map { String($0.supportsSyncingTrash) } ?? "unknown", privacy: .public) plan=\(plan.steps.map(\.rawValue).joined(separator: ","), privacy: .public) deferred=\(plan.deferred)")
-            if plan.deferred { log.notice("domain upgrade: re-import deferred, \(pending.map(String.init) ?? "unknown", privacy: .public) items not on the server yet") }
+            if plan.deferred { log.notice("domain upgrade: removeAndAdd deferred for \(a.id, privacy: .public), \(pending.map(String.init) ?? "unknown", privacy: .public) items not on the server yet; tried again at the next launch") }
             var ok = !plan.deferred
             for step in plan.steps {
                 do {
@@ -84,9 +84,19 @@ enum DomainController {
                     case .reAdd: try await add(a)
                     case .reimport: try await reimport(a)
                     case .removeAndAdd:
-                        _ = try await remove(a)
-                        try await add(a)
+                        guard let registered else { break }
+                        // the same identifier and name as registered: its folder keeps its path (181)
+                        let again = DomainFormat.reRegistration(registeredID: registered.identifier.rawValue, registeredName: registered.displayName, account: a)
+                        log.notice("domain upgrade: removeAndAdd \(again.id, privacy: .public) as \(again.name, privacy: .public)")
+                        let kept = try await NSFileProviderManager.remove(registered, mode: .preserveDirtyUserData)
+                        // nothing pending was checked first, so normally the system keeps nothing; a folder
+                        // it did keep is left where it is and named here
+                        log.notice("domain upgrade: removeAndAdd removed, preserved=\(kept == nil ? "none" : "kept", privacy: .public) \(kept?.path ?? "", privacy: .private)")
+                        let d = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(rawValue: again.id), displayName: again.name)
+                        configure(d)
+                        try await NSFileProviderManager.add(d)
                         defaults.set(true, forKey: resetKey)
+                        log.notice("domain upgrade: removeAndAdd added")
                     case .rescan:
                         // every item re-reported with its current capabilities (finding 161)
                         try AppGroup.inbox(a.id).post(.resetChangeLog)
@@ -193,7 +203,8 @@ enum DomainController {
 
     /// Tells the system the extension's state was reset (for example after "Reset local state" in Diagnostics).
     static func reimport(_ account: AccountConfig) async throws {
-        try await NSFileProviderManager(for: account.domain)?.reimportItems(below: .rootContainer)
+        // the registered domain's manager: after a re-registration its name may differ from ours (181)
+        try await manager(account)?.reimportItems(below: .rootContainer)
     }
 }
 

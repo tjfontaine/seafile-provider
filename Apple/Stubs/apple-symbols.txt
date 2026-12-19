@@ -163,3 +163,5 @@ appkit/nsrunningapplication/bundleidentifier
 swiftui/view/menustyle(_:)
 swiftui/menustyle/button
 swiftui/buttonmenustyle
+swiftui/scene/windowresizability(_:)
+swiftui/windowresizability

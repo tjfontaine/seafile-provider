@@ -155,7 +155,7 @@ import Testing
     /// Finding 179 (nit): Restore Deleted Files sat below the fold of a 508 pt Settings window. The
     /// window's ideal height now fits it; findings 178: the activation log names the policy.
     @Test func f178_179_settingsHeightAndPolicyLog() throws {
-        #expect(try Self.src("App/SettingsView.swift").contains("minHeight: 420, idealHeight: 640"))
+        #expect(try Self.src("App/SettingsView.swift").contains("idealHeight: 640"))
         #expect(try Self.src("App/SeafileProviderApp.swift").contains("policy=\\(app.activationPolicy() == .regular"))
     }
 
@@ -163,18 +163,44 @@ import Testing
     /// the trash container again. Format 5: the non-destructive rescan plus a trash container signal, for
     /// every domain at format 3 or 4, with work pending too; no remove and add, no re-import.
     @Test func f180_format5SignalsTheTrashContainer() throws {
-        #expect(DomainFormat.current == 5)
-        for stored in [3, 4] {
-            for pending in [0, 7] {
-                let p = DomainFormat.plan(registered: true, stored: stored, escalated: false, registeredSyncsTrash: true, pending: pending)
-                #expect(p == .init([.rescan, .signalTrash]), "stored \(stored) pending \(pending)")
-                #expect(!p.steps.contains(.reimport) && !p.steps.contains(.removeAndAdd) && !p.deferred)
-            }
-        }
+        // format 6 (181) keeps the signal after its re-registration
+        #expect(DomainFormat.plan(registered: true, stored: 5, escalated: false, registeredSyncsTrash: true, pending: 0).steps.last == .signalTrash)
         let dc = try Self.src("App/DomainController.swift")
         #expect(MacBatchTests.slice(dc, from: "case .signalTrash:", to: "}").contains("signalTrash(a)"))
         #expect(MacBatchTests.slice(dc, from: "static func signalTrash(", to: "/// After signing in").contains("signalEnumerator(for: .trashContainer)"))
         #expect(dc.contains("signal trash: trash container signalled"))
+    }
+
+    /// Finding 181: older domains are registered again once, under the registered identifier and name
+    /// (never today's naming), only with nothing pending, then re-imported and the trash signalled; each
+    /// step is logged publicly.
+    @Test func f181_reRegistrationKeepsNameAndWaits() throws {
+        let a = AccountConfig(id: "dom-1", displayName: "scratch-user2@example.invalid (127.0.0.1:8090)",
+                              primaryURL: URL(string: "http://127.0.0.1:8090")!, username: "scratch-user2@example.invalid", deviceName: "Mac")
+        let r = DomainFormat.reRegistration(registeredID: "dom-1", registeredName: "scratch-user2@example.invalid@127.0.0.1:8090", account: a)
+        #expect(r.id == "dom-1" && r.name == "scratch-user2@example.invalid@127.0.0.1:8090")
+        #expect(DomainFormat.reRegistration(registeredID: "dom-1", registeredName: "", account: a).name == a.displayName)
+        #expect(DomainFormat.current == 6)
+        #expect(DomainFormat.plan(registered: true, stored: 5, escalated: false, registeredSyncsTrash: true, pending: 0)
+                == .init([.removeAndAdd, .reimport, .signalTrash]))
+        #expect(DomainFormat.plan(registered: true, stored: 5, escalated: false, registeredSyncsTrash: true, pending: 2) == .init([], deferred: true))
+        #expect(DomainFormat.plan(registered: true, stored: 5, escalated: false, registeredSyncsTrash: true, pending: nil) == .init([], deferred: true))
+        let dc = try Self.src("App/DomainController.swift")
+        let step = MacBatchTests.slice(dc, from: "case .removeAndAdd:", to: "log.notice(\"domain upgrade: removeAndAdd added\")")
+        #expect(step.contains("DomainFormat.reRegistration(registeredID: registered.identifier.rawValue, registeredName: registered.displayName"))
+        #expect(step.contains("NSFileProviderManager.remove(registered, mode: .preserveDirtyUserData)"))
+        #expect(!step.contains("add(a)") && !step.contains("a.domain"))
+        #expect(dc.contains("domain upgrade: removeAndAdd deferred"))
+    }
+
+    /// Finding 182: a saved 508 pt Settings frame hid Restore Deleted Files; the content's minimum height
+    /// is the window's minimum. Finding 183: the Import open panel is found and made key itself.
+    @Test func f182_183_settingsMinimumAndPanelKey() throws {
+        #expect(try Self.src("App/SettingsView.swift").contains("minHeight: 620"))
+        let app = try Self.src("App/SeafileProviderApp.swift")
+        #expect(MacBatchTests.slice(app, from: "Settings {", to: "}\n    }").contains(".windowResizability(.contentMinSize)"))
+        let imp = MacBatchTests.slice(try Self.src("App/ImportController.swift"), from: "func chooseFolder()", to: "p.runModal()")
+        #expect(imp.contains("p.makeKeyAndOrderFront(nil)") && imp.contains("import panel: made key="))
     }
 }
 

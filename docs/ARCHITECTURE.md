@@ -123,16 +123,28 @@ nothing is lost if the extension isn't running.
   (27.1 SDK) says of `supportsSyncingTrash`: "On macOS, this is surfaced to the user as the Trash in
   Finder … defaults to YES". Nextcloud's client sets only that, and its users see trashed items in the
   Mac's Trash. The earlier note here that no documented setting exists was wrong.
-  - Status: expected to work; not yet seen on macOS 27. On 6da4958 the system kept a per-domain `.Trash`
-    under `~/Library/CloudStorage/<domain>/`, but Finder's Trash window didn't show it.
-  - Two leads are being tested:
-    - The system may still hold our answer from before 160, when the trash container was "no such
-      item". Format 4 reset only the change log; the domain was never removed and added again.
-    - The container's capabilities. They are now as Nextcloud's (enumerate, delete, rename, reparent,
-      write, trash), plus adding items. The container says it is owner-writable: a read-only `.Trash`
-      made Finder ask for Touch ID on Move to Trash (176). A rename or write of the container itself
-      changes nothing. Deleting it forgets our records and keeps the container. Nothing can be created
-      in it.
+  - Status: works for a freshly registered domain (seen on macOS 27 on af4c6f4). Its `.Trash` is
+    writable and Move to Trash asks for nothing. The trashed item shows in Finder's Trash window with its
+    tags, and older items trashed in that account showed too.
+  - A domain registered before the container had its current capabilities stays read-only: dr-x------,
+    with a Touch ID prompt on Move to Trash. A change-log reset and a trash container signal (format 5)
+    didn't change it.
+  - So format 6 registers each older domain again, once:
+    - It is removed (edits not yet uploaded kept) and added back under the same identifier and the same
+      display name the system has, so its folder keeps its path. Today's naming rules are not applied.
+    - It is then re-imported and its trash container signalled.
+    - This runs only when nothing is pending (the system's pending set, our open and failed writes);
+      otherwise it waits for a later launch, and the log says so.
+    - Our own state (identifiers, keep-downloaded pins, Finder tags, Needs a Look, trash records) lives
+      in the app group and is untouched.
+    - Downloaded file contents are not kept: the new domain fetches them again when opened, and pinned
+      items download again.
+    - A domain added again may start turned off on some systems. It is then turned back on in System
+      Settings (Setup notices).
+  - The trash container has Nextcloud's capabilities (enumerate, delete, rename, reparent, write,
+    trash), plus adding items, and says it is owner-writable. A rename or write of the container itself
+    changes nothing. Deleting it forgets our records and keeps the container. Nothing can be created in
+    it.
   - What a trashed folder held is kept at the moment of the trash, under the identifiers the system
     knows (177). The system was never seen to list a trashed folder.
   - The extension logs publicly when the system asks for the trash container item, when it creates the

@@ -57,22 +57,20 @@ import Testing
         }
         // format 3 (finding 151): trash syncing on again, so format 2 domains are brought up once too;
         // format 4 (finding 161): every item re-reported once
-        // format 5 (finding 180): the rescan also signals the trash container
-        #expect(DomainFormat.current == 5)
+        // format 6 (finding 181): every older domain is registered again once, then re-imported and its
+        // trash container signalled; once done (escalated), only the steps after it are finished
+        let full = P([.removeAndAdd, .reimport, .signalTrash])
+        #expect(DomainFormat.current == 6)
         #expect(plan(false, nil, false, nil) == P([]))
-        #expect(plan(true, nil, false, nil) == P([.reAdd, .reimport, .rescan, .signalTrash]))
-        #expect(plan(true, 1, false, true) == P([.reAdd, .reimport, .rescan, .signalTrash]))
-        #expect(plan(true, 2, false, false) == P([.reAdd, .reimport, .rescan, .signalTrash]))
-        #expect(plan(true, 3, false, true) == P([.rescan, .signalTrash]))
-        #expect(plan(true, 4, false, true) == P([.rescan, .signalTrash]))
-        #expect(plan(true, 5, false, true) == P([]))
-        #expect(plan(true, 5, false, nil) == P([]))
-        #expect(plan(true, 5, false, false) == P([.removeAndAdd]))
-        #expect(plan(true, 3, false, false) == P([.removeAndAdd]))
-        #expect(plan(true, 5, true, false) == P([]))
+        for stored in [nil, 1, 2, 3, 4, 5] as [Int?] { #expect(plan(true, stored, false, true) == full, "\(String(describing: stored))") }
+        #expect(plan(true, 6, false, true) == P([]))
+        #expect(plan(true, 6, false, nil) == P([]))
+        #expect(plan(true, 6, false, false) == full) // still reports the old trash setting
+        #expect(plan(true, 5, true, true) == P([.reimport, .signalTrash]))
+        #expect(plan(true, 6, true, false) == P([.reimport, .signalTrash]))
         #expect(DomainFormat.key("a") != DomainFormat.escalatedKey("a"))
         // a reset done for an earlier format doesn't stop the one for this one
-        #expect(DomainFormat.escalatedKey("a") == "domainFormat.a.reset.5")
+        #expect(DomainFormat.escalatedKey("a") == "domainFormat.a.reset.6")
     }
 
     // MARK: 83
@@ -133,16 +131,14 @@ import Testing
         func plan(_ stored: Int?, _ trash: Bool?, _ pending: Int?) -> DomainFormat.Plan {
             DomainFormat.plan(registered: true, stored: stored, escalated: false, registeredSyncsTrash: trash, pending: pending)
         }
-        #expect(plan(1, nil, 0) == .init([.reAdd, .reimport, .rescan, .signalTrash]))
-        #expect(plan(1, nil, 1) == .init([.reAdd], deferred: true))
-        #expect(plan(nil, nil, nil) == .init([.reAdd], deferred: true))
-        #expect(plan(2, false, 3) == .init([.reAdd], deferred: true))
-        #expect(plan(4, false, 3) == .init([], deferred: true))
-        #expect(plan(3, false, 3) == .init([], deferred: true))
-        #expect(plan(5, false, 0) == .init([.removeAndAdd]))
-        #expect(plan(5, true, 5) == .init([])) // up to date: nothing waits
-        #expect(plan(3, true, 5) == .init([.rescan, .signalTrash])) // a rescan removes nothing: it doesn't wait
-        #expect(plan(4, true, 5) == .init([.rescan, .signalTrash]))
+        // format 6 (finding 181): nothing is removed while anything is pending or unknown
+        #expect(plan(1, nil, 0) == .init([.removeAndAdd, .reimport, .signalTrash]))
+        #expect(plan(1, nil, 1) == .init([], deferred: true))
+        #expect(plan(nil, nil, nil) == .init([], deferred: true))
+        #expect(plan(2, false, 3) == .init([], deferred: true))
+        #expect(plan(5, true, 3) == .init([], deferred: true))
+        #expect(plan(5, true, 0) == .init([.removeAndAdd, .reimport, .signalTrash]))
+        #expect(plan(6, true, 5) == .init([])) // up to date: nothing waits
     }
 
     /// Finding 85: a re-import with no content is never answered nil (the system then deletes the local

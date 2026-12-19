@@ -4966,3 +4966,40 @@ nonisolated struct ButtonMenuStyle
   ```swift
   nonisolated init()
   ```
+
+## windowResizability(_:)
+
+`swiftui/scene/windowresizability(_:)` · Mac Catalyst 17.0+, macOS 13.0+
+
+```swift
+nonisolated func windowResizability(_ resizability: WindowResizability) -> some Scene
+
+```
+
+## WindowResizability
+
+`swiftui/windowresizability` · Mac Catalyst 17.0+, macOS 13.0+
+
+Conforms to / inherits from: Sendable, SendableMetatype
+
+```swift
+struct WindowResizability
+```
+
+- Mac Catalyst 17.0+, macOS 13.0+ · `swiftui/windowresizability/automatic`
+
+  ```swift
+  static var automatic: WindowResizability { get set }
+  ```
+
+- Mac Catalyst 17.0+, macOS 13.0+ · `swiftui/windowresizability/contentminsize`
+
+  ```swift
+  static var contentMinSize: WindowResizability { get set }
+  ```
+
+- Mac Catalyst 17.0+, macOS 13.0+ · `swiftui/windowresizability/contentsize`
+
+  ```swift
+  static var contentSize: WindowResizability { get set }
+  ```

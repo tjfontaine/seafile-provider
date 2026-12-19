@@ -16,7 +16,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier(A11yID.Settings.accounts)
             }
         }
-        .frame(minWidth: 620, idealWidth: 680, minHeight: 420, idealHeight: 640) // Restore Deleted Files in view (finding 179)
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 620, idealHeight: 640) // Restore Deleted Files in view (findings 179, 182)
         // where an account's unsynced changes went (finding 119)
         // a folder is named only if it exists and holds something (finding 142)
         .alert("Account Removed", isPresented: Binding(get: { model.removed != nil }, set: { if !$0 { model.removed = nil } })) {

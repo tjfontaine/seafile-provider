@@ -12,7 +12,10 @@ public enum DomainFormat {
     /// 5: the same rescan, plus a signal for the trash container (finding 180: after 176 changed the
     /// container's capabilities, existing domains' `.Trash` stayed read-only and the system never asked
     /// for the container again). Non-destructive: nothing removed or re-added, safe with work pending.
-    public static let current = 5
+    /// 6: every older domain is registered again once, under its own identifier and name (finding 181:
+    /// only a freshly added domain picked up the trash container, with a writable .Trash; existing ones
+    /// stayed read-only after format 5's signal). Waits while anything is not on the server yet.
+    public static let current = 6
 
     /// The app's per-account record (its own defaults).
     public static func key(_ accountID: String) -> String { "domainFormat.\(accountID)" }
@@ -55,18 +58,27 @@ public enum DomainFormat {
     /// re-import dropped a local item whose create had failed). After the steps the caller records
     /// `current` unless `deferred` (and `escalated` after removeAndAdd); a domain not registered gets the
     /// current properties when it is added, so it only needs the record.
+    ///
+    /// Format 6 (finding 181): an older domain is removed (edits not yet uploaded kept) and added again,
+    /// once, then re-imported and its trash container signalled. Only when nothing is pending; otherwise
+    /// nothing runs and the next launch asks again. After the remove and add (`escalated`), a later launch
+    /// only finishes the steps after it, never removes again.
     public static func plan(registered: Bool, stored: Int?, escalated: Bool, registeredSyncsTrash: Bool?, pending: Int?) -> Plan {
         guard registered else { return Plan([]) }
         let safe = pending == 0
         let s = stored ?? 1
-        if s < 3 { return safe ? Plan([.reAdd, .reimport, .rescan, .signalTrash]) : Plan([.reAdd], deferred: true) }
-        let rescan: [Step] = s < current ? [.rescan, .signalTrash] : []
-        if let t = registeredSyncsTrash, t != ProviderContainers.syncsTrash, !escalated {
-            // a removed and added domain enumerates everything afresh anyway; a deferred plan never
-            // rescans, so waiting launches don't repeat it
-            return safe ? Plan([.removeAndAdd]) : Plan([], deferred: true)
-        }
-        return Plan(rescan)
+        let stale = s < current || registeredSyncsTrash.map { $0 != ProviderContainers.syncsTrash } == true
+        guard stale else { return Plan([]) }
+        if escalated { return safe ? Plan([.reimport, .signalTrash]) : Plan([.signalTrash], deferred: true) }
+        return safe ? Plan([.removeAndAdd, .reimport, .signalTrash]) : Plan([], deferred: true)
+    }
+
+    /// The identifier and name a domain is registered again under (finding 181): the registered domain's
+    /// own, never one derived from today's naming rules, so its folder in ~/Library/CloudStorage keeps its
+    /// path. The account's stored name only when the registered one is unknown or empty.
+    public static func reRegistration(registeredID: String, registeredName: String?, account: AccountConfig) -> (id: String, name: String) {
+        let n = registeredName.flatMap { $0.isEmpty ? nil : $0 } ?? account.displayName
+        return (registeredID, n)
     }
 }
 

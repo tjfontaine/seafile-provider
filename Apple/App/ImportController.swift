@@ -52,6 +52,19 @@ final class ImportController {
         p.allowsMultipleSelection = false
         p.prompt = "Import"
         p.message = "Choose a folder to copy into Seafile. Nothing on this Mac is changed or deleted."
+        // the open panel is not a window of our scenes, so the activation's window lookup never found it
+        // (finding 183): once it is up, activate and make the panel itself key; the main queue still runs
+        // while the panel is modal
+        Task { @MainActor in
+            for wait in [100, 300] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard p.isVisible else { continue }
+                NSApplication.shared.activate()
+                p.makeKeyAndOrderFront(nil)
+                AppModel.log.notice("import panel: made key=\(p.isKeyWindow) active=\(NSApplication.shared.isActive) after \(wait) ms")
+                if p.isKeyWindow && NSApplication.shared.isActive { return }
+            }
+        }
         return p.runModal() == .OK ? p.url : nil
     }
 

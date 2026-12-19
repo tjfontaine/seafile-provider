@@ -34,6 +34,9 @@ struct SeafileProviderApp: App {
         Settings {
             SettingsView(model: model)
         }
+        // the content's minimum size is the window's: a saved smaller frame can't hide Restore Deleted
+        // Files (finding 182: a saved 508 pt frame overrode the ideal height)
+        .windowResizability(.contentMinSize)
     }
 }
 
