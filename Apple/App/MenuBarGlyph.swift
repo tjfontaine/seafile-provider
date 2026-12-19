@@ -7,7 +7,7 @@
 /// replace `base` and keep the badges). VERIFY-ON-MAC (handoff VERIFY 57): legibility of every state.
 @MainActor
 enum MenuBarGlyph {
-    static let base = "externaldrive.connected.to.line.below"
+    nonisolated static let base = "externaldrive.connected.to.line.below"
     private static var cache: [MenuBarState: NSImage] = [:]
 
     static func image(_ state: MenuBarState) -> NSImage {
@@ -17,7 +17,12 @@ enum MenuBarGlyph {
         return i
     }
 
-    private static func draw(_ state: MenuBarState) -> NSImage {
+    /// Nonisolated (finding 271): Apple, NSImage init(size:flipped:drawingHandler:): "AppKit executes it on
+    /// the same thread on which you draw the image itself, which can be any thread of your app. Therefore,
+    /// the block must be safe to call from any thread." Made inside this @MainActor enum, the block was
+    /// inferred main-actor isolated, and Swift 6 traps when such a block runs off the main queue (the SSO
+    /// sheet's crash, 3fcfb7f).
+    nonisolated private static func draw(_ state: MenuBarState) -> NSImage {
         let size = NSSize(width: 18, height: 16)
         let baseImage = NSImage(systemSymbolName: base, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))

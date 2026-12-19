@@ -10,7 +10,7 @@ final class SSOSession: NSObject, ASWebAuthenticationPresentationContextProvidin
 
     func open(_ url: URL) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let s = ASWebAuthenticationSession(url: url, callback: .customScheme("seafile-provider")) { _, _ in c.resume() }
+            let s = ASWebAuthenticationSession(url: url, callback: .customScheme("seafile-provider")) { @Sendable _, _ in c.resume() } // AuthenticationServices calls this off the main queue
             s.presentationContextProvider = self
             s.prefersEphemeralWebBrowserSession = false // reuse the browser's identity-provider session
             session = s
