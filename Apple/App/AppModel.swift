@@ -381,7 +381,9 @@ final class AppModel {
         do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
         catch { Self.log.error("sign out: \(Redact.code(error), privacy: .public)"); problem = .signOut } // the server could not revoke the token
         clients[account.id] = nil
-        await DomainController.signal(account)
+        // the extension and the app's watcher stop using the token they hold (finding 231)
+        post(.signedOut, to: account)
+        watcher.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
     }
 
     /// Changes not uploaded yet, for the Remove confirmation (finding 119); nil when unknown.

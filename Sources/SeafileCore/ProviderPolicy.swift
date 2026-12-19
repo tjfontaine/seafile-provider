@@ -55,6 +55,8 @@ public enum ProviderErrors {
                 return .cannotSynchronize("HTTP \(status)")
             case .corrupt(let why): return .cannotSynchronize("server data failed verification: \(why)")
             case .insecureTransport(let host): return .notAllowed("refused to send over plain http to \(host)")
+            case .preconditionFailed: return .versionMismatch
+            case .nameCollision: return .filenameCollision // Finder offers another name
             }
         case let e as ExecutorError:
             switch e {
@@ -332,6 +334,17 @@ public enum NameRules {
         return nil
     }
 
+    /// Upstream Seahub refuses folder names and renames with characters in U+1F300...U+1FAD6 (most emoji:
+    /// its tables are utf8mb3; uploads are not checked); the fork accepts them once server-info lists
+    /// non-bmp-names (finding 245).
+    public static func emojiRefusedUpstream(_ name: String) -> Bool {
+        name.unicodeScalars.contains { (0x1F300...0x1FAD6).contains($0.value) }
+    }
+    /// Names a case-insensitive library holds as one: NFC of the case-folded name, as the fork compares
+    /// them (an approximation of full Unicode folding; the server stays the judge).
+    public static func caseKey(_ name: String) -> String { nfc(nfc(name).folding(options: [.caseInsensitive], locale: nil)) }
+    public static let emojiRefusal = "This server doesn't accept emoji in names yet. Rename it without them."
+
     /// Checks for a name the server sent (a dirent or library name), stricter than for our own names:
     /// control characters and bidirectional overrides are refused too, so a name cannot break paths,
     /// truncate keys or pass itself off as another name in Finder ("invoice\u{202E}fdp.app").
@@ -406,9 +419,10 @@ public enum ActionIdentifier {
 /// Why a write keeps failing, as a category that can be shown and logged in the clear (finding 201).
 /// Never the file name or the server's message.
 public enum WriteFailure: String, Sendable, Codable, CaseIterable {
-    case quota, readOnly, badName, tooLarge, unreachable, serverError, refused, other
+    case quota, readOnly, badName, tooLarge, unreachable, serverError, refused, nameCollision, other
 
     public static func of(_ error: any Error) -> WriteFailure {
+        if case SeafileError.nameCollision = error { return .nameCollision }
         if case SeafileError.server(let status, let body) = error {
             if status == 443 || body.localizedCaseInsensitiveContains("quota") { return .quota }
             if status == 413 || body.localizedCaseInsensitiveContains("too large") { return .tooLarge }
@@ -434,11 +448,12 @@ public enum WriteFailure: String, Sendable, Codable, CaseIterable {
         case .tooLarge: "The file is larger than the server accepts."
         case .unreachable: "The server couldn't be reached. Choose Try Again when it's back."
         case .serverError: "The server had a problem saving it. Choose Try Again."
+        case .nameCollision: "This library treats capital and small letters as the same, and another item here has this name. Rename it, then choose Try Again."
         case .refused: "The server refused the change. Choose Try Again, or Don't Upload to keep it only on this Mac."
         case .other: "Seafile stopped trying after several attempts. Choose Try Again."
         }
     }
 
     /// Whether trying again by itself can help: false for ones the person has to act on first.
-    public var retryHelps: Bool { ![.quota, .readOnly, .badName, .tooLarge].contains(self) }
+    public var retryHelps: Bool { ![.quota, .readOnly, .badName, .tooLarge, .nameCollision].contains(self) }
 }

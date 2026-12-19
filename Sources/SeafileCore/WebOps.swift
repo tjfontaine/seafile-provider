@@ -43,30 +43,37 @@ extension SeafileClient {
                            headers: Self.formHeaders, body: form([("operation", "mkdir")]), idempotent: false, redirectMeansDone: true)
     }
 
-    public func rename(_ repo: RepoID, path: String, to newName: String, isDirectory: Bool) async throws {
+    /// `expectedID`: the fork refuses (412, preconditionFailed) unless the item has this id, inside the
+    /// commit (finding 245); send it only when server-info lists conditional-ops.
+    public func rename(_ repo: RepoID, path: String, to newName: String, isDirectory: Bool, expectedID: ObjectID? = nil) async throws {
+        var fields = [("operation", "rename"), ("newname", newName)]
+        if let expectedID { fields.append(("expected_id", expectedID.hex)) }
         _ = try await send("api2/repos/\(repo.value)/\(isDirectory ? "dir" : "file")/", method: "POST",
                            query: [.init(name: "p", value: path)], headers: Self.formHeaders,
-                           body: form([("operation", "rename"), ("newname", newName)]), idempotent: false,
-                           redirectMeansDone: true)
+                           body: form(fields), idempotent: false, redirectMeansDone: true)
     }
 
     /// Moves one file or folder to another folder (same or another library), keeping its name.
-    public func move(_ repo: RepoID, path: String, toRepo: RepoID, toDir: String) async throws {
+    public func move(_ repo: RepoID, path: String, toRepo: RepoID, toDir: String, expectedID: ObjectID? = nil) async throws {
         let p = path
         let parent = String(p[..<p.lastIndex(of: "/")!])
-        let body = try JSONSerialization.data(withJSONObject: [
+        let name = String(p[p.index(after: p.lastIndex(of: "/")!)...])
+        var o: [String: Any] = [
             "src_repo_id": repo.value, "src_parent_dir": parent.isEmpty ? "/" : parent,
-            "src_dirents": [String(p[p.index(after: p.lastIndex(of: "/")!)...])],
+            "src_dirents": [name],
             "dst_repo_id": toRepo.value, "dst_parent_dir": toDir,
-        ])
+        ]
+        if let expectedID { o["expected_ids"] = [name: expectedID.hex] } // the source is checked (245)
+        let body = try JSONSerialization.data(withJSONObject: o)
         _ = try await send("api/v2.1/repos/sync-batch-move-item/", method: "POST", headers: ["Content-Type": "application/json"],
                            body: body, timeout: 600, idempotent: false)
     }
 
     /// Deletes to the library trash (restorable from the web UI or `restoreFromTrash`).
-    public func delete(_ repo: RepoID, path: String, isDirectory: Bool) async throws {
-        _ = try await send("api2/repos/\(repo.value)/\(isDirectory ? "dir" : "file")/", method: "DELETE",
-                           query: [.init(name: "p", value: path)])
+    public func delete(_ repo: RepoID, path: String, isDirectory: Bool, expectedID: ObjectID? = nil) async throws {
+        var q = [URLQueryItem(name: "p", value: path)]
+        if let expectedID { q.append(.init(name: "expected_id", value: expectedID.hex)) } // a folder: its fs id (245)
+        _ = try await send("api2/repos/\(repo.value)/\(isDirectory ? "dir" : "file")/", method: "DELETE", query: q)
     }
 
     /// The library trash for one folder (`path`: what was deleted directly in it; the server lists one
@@ -108,12 +115,21 @@ extension SeafileClient {
     /// A fresh dirent for one path (after our own writes), or nil when nothing is there. The path is sent
     /// as given (the server matches bytes); the name matches exactly, else by NFC (a name the server
     /// spells differently). The returned dirent carries the server's own spelling of the name.
-    public func dirent(_ repo: RepoID, path: String) async throws -> Dirent? {
+    /// `ignoringCase`: in a library set to treat names case-insensitively (the fork, finding 245), the
+    /// entry that holds the name in another case counts too.
+    public func dirent(_ repo: RepoID, path: String, ignoringCase: Bool = false) async throws -> Dirent? {
         let parent = String(path[..<path.lastIndex(of: "/")!])
         let name = String(path[path.index(after: path.lastIndex(of: "/")!)...])
         let list: [Dirent]
         do { list = try await listDirectory(repo, path: parent.isEmpty ? "/" : parent) } catch SeafileError.notFound { return nil }
         return list.first { $0.name.unicodeScalars.elementsEqual(name.unicodeScalars) } ?? list.first { nfc($0.name) == nfc(name) }
+            ?? (ignoringCase ? list.first { NameRules.caseKey($0.name) == NameRules.caseKey(name) } : nil)
+    }
+
+    /// Whether the fork treats names in this library case-insensitively (repo info; false on stock).
+    public func caseInsensitiveNames(_ repo: RepoID) async throws -> Bool {
+        let o = try json(try await send("api2/repos/\(repo.value)/")) as? [String: Any]
+        return (o?["case_insensitive_names"] as? Bool) ?? false
     }
 
     /// One folder's entries as the server spells them.
@@ -238,7 +254,7 @@ extension SeafileClient {
             finalName = here?.id == fid ? here?.name : try await findName(repo, dir: dir, fileID: fid, like: name)
         }
         guard let finalName else { throw SeafileError.corrupt("committed \(name) but can't find it") }
-        return UploadResult(name: finalName, fileID: fid, size: hashed.size, keptBoth: !finalName.unicodeScalars.elementsEqual(name.unicodeScalars))
+        return UploadResult(name: finalName, fileID: fid, size: hashed.size, keptBoth: UploadResult.isKeptBoth(stored: finalName, requested: name))
     }
 
     /// Where a write of ours landed under another name: a file with our content whose name is a keep-both

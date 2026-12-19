@@ -1,9 +1,18 @@
 # The forks this client is built for (scratch.sh up --fork): the seafile service built from fork/Dockerfile
 # (fork fileserver + Seahub/seafevents file-id overlay, public sources only), with file ids on.
+# The fork tag comes from fork/pins/<tag>.env (scratch.sh --fork-tag); the defaults are tag 0010.
 services:
   seafile:
-    image: seafile-provider-scratch-fork:house-13.0.32-0010
+    image: seafile-provider-scratch-fork:${FILESERVER_TAG:-house-13.0.32-0010}
     build:
       context: fork
+      args:
+        FILESERVER_TAG: ${FILESERVER_TAG:-house-13.0.32-0010}
+        FILESERVER_COMMIT: ${FILESERVER_COMMIT:-c131dac3145c969d76fa0bf27797c1974f630b01}
+        SEAHUB_COMMIT: ${SEAHUB_COMMIT:-ffc47e10060ff365d6cfa606a346ed98bd77d823}
+        SEAFEVENTS_COMMIT: ${SEAFEVENTS_COMMIT:-127261ddf27e1d7ab7f8de93384f4216b5ecbf6c}
+        OVERLAY_SHA256: ${OVERLAY_SHA256:-3b5de036940f2aaef9f838c0db60d5d05fe8d18e5600b9798584c407e2338f39}
+        C_SERVER: ${C_SERVER:-none}
     environment:
       - ENABLE_FILE_ID=true
+      - HOUSE_SERVER_FEATURES=${HOUSE_SERVER_FEATURES:-}

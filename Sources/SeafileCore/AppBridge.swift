@@ -26,12 +26,15 @@ public enum AppCommand: Codable, Sendable, Equatable {
     /// The person signed in again (finding 91): the extension opens its AuthGate even if the server
     /// handed back the same token, and signals.
     case signedIn
+    /// The person signed out in the app (finding 231): the extension stops using the token it holds in
+    /// memory (its engine and watcher end) instead of working on until a 401.
+    case signedOut
 
     /// Done on this Mac alone, without the server (finding 162a: Mark as Resolved waited behind a Sync
     /// Now while the server didn't answer).
     public var isLocal: Bool {
         switch self {
-        case .dismiss, .setHiddenLibraries, .resetChangeLog, .signedIn: true
+        case .dismiss, .setHiddenLibraries, .resetChangeLog, .signedIn, .signedOut: true
         case .syncNow, .setPinned, .retry, .syncLibrary, .refreshLibraries: false
         }
     }
@@ -156,6 +159,8 @@ extension SyncEngine {
                     if let repo = RepoID(id), try await syncIfOpened(repo) > 0 { signal = true }
                 case .signedIn:
                     signal = true // the runtime opened its gate before applying (finding 91)
+                case .signedOut:
+                    break // the runtime acts on it before applying (finding 231)
                 }
             } catch {
                 await diagnostics.log(.error, "command", "\(c): \(error)")

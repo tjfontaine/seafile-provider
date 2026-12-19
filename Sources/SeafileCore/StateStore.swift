@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 8
+    public static let schemaVersion: Int64 = 9
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
@@ -73,6 +73,10 @@ public actor StateStore {
         // v8: journal.fail_reason, why a write keeps failing, as a public category (finding 201)
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("fail_reason")) {
             try db.exec("ALTER TABLE journal ADD COLUMN fail_reason TEXT")
+        }
+        // v9: journal.upload_session, the fork's upload session a write continues (finding 245)
+        if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("upload_session")) {
+            try db.exec("ALTER TABLE journal ADD COLUMN upload_session TEXT")
         }
         try db.query("INSERT OR REPLACE INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
     }
@@ -170,7 +174,7 @@ public actor StateStore {
         // Deletes first, so a path freed by a delete can be taken by an upsert in the same save. OR REPLACE
         // also settles UNIQUE(repo, path_key) when items swap paths (every touched row is rewritten).
         try db.transaction {
-            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
+            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
             try saveFault?()
             for d in Set(dels + extra) {
                 try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
@@ -322,10 +326,10 @@ public actor StateStore {
     // MARK: journal
 
     public func journalInsert(_ op: JournalEntry) throws {
-        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
     }
     public func journalUpdate(_ op: JournalEntry) throws {
-        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
     }
     public func journal(states: [JournalEntry.State]) throws -> [JournalEntry] {
         let q = "SELECT * FROM journal WHERE state IN (\(states.map { _ in "?" }.joined(separator: ","))) ORDER BY created"
@@ -338,6 +342,9 @@ public actor StateStore {
     /// One item's entries, newest first (finding 189: the versions our own writes sent).
     public func journal(itemID: ItemID, limit: Int = 50) throws -> [JournalEntry] {
         try db.query("SELECT * FROM journal WHERE item_id=? ORDER BY created DESC LIMIT ?", [.text(itemID.raw), .int(Int64(limit))]).compactMap(JournalEntry.init(row:))
+    }
+    public func setUploadSession(_ opID: String, _ session: String?) throws {
+        try db.query("UPDATE journal SET upload_session=? WHERE op_id=?", [session.map { .text($0) } ?? .null, .text(opID)])
     }
     public func journalEntry(_ id: String) throws -> JournalEntry? {
         try db.query("SELECT * FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))

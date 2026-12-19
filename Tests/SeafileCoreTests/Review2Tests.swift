@@ -154,20 +154,22 @@ import Testing
     // 208: the catch-up wait really ends at its limit, even when the work ignores cancellation.
     @Test func f208_waitAtMostReturnsAtTheLimit() async throws {
         let clock = ContinuousClock()
-        let slow = Self.stubborn(.seconds(6))
+        // the work runs 20 s; the wait must end long before. Generous margins: parallel CPU-bound suites
+        // can hold every cooperative thread for seconds on a small CI runner (macOS CI, 3 cores)
+        let slow = Self.stubborn(.seconds(20))
         let t0 = clock.now
         let got = await waitAtMost(.milliseconds(200), for: slow)
         let took = clock.now - t0
         #expect(got == nil)
-        #expect(took < .seconds(3), "waited \(took)") // generous: the suite runs in parallel
+        #expect(took < .seconds(10), "waited \(took)")
         let fast = Self.stubborn(.milliseconds(50))
         #expect(await waitAtMost(.seconds(5), for: fast) == 7)
         // a cancelled caller is not held either
-        let outer = Task { await waitAtMost(.seconds(30), for: Self.stubborn(.seconds(6))) }
+        let outer = Task { await waitAtMost(.seconds(30), for: Self.stubborn(.seconds(20))) }
         outer.cancel()
         let t1 = clock.now
         #expect(await outer.value == nil)
-        #expect(clock.now - t1 < .seconds(3))
+        #expect(clock.now - t1 < .seconds(10))
         let src = try String(contentsOf: MacBatchTests.apple.appendingPathComponent("Extension/ExtensionRuntime.swift"), encoding: .utf8)
         #expect(src.contains("waitAtMost(Self.catchUpWait, for: work)") && !src.contains("withTaskGroup"))
     }

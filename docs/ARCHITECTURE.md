@@ -317,3 +317,33 @@ The client works with a stock Seafile server. These make it better; none is requ
     before the commit. The remaining difference is who holds the name: without the extension the latest
     commit (ours) does; with it, the server's version does.
 - **Video thumbnails** (server option + ffmpeg) for Finder previews of videos.
+
+### The house fork's features (finding 245, tag house-13.0.32-0011)
+
+The client targets our fork (owner decision, 2026-12-19) and uses each of these only when `api2/server-info/` lists it
+(re-read with the file-id check, at most every 10 minutes); without it the earlier paths stay as the
+fallback. Contract: the fork's client contract (seafile-server fork, branch house/13.0.32).
+
+- **conditional-ops**: renames, moves (including into another library) and deletes of a file name its base
+  version in `expected_id` (`expected_ids` for sync-batch-move); a delete of a file or folder names the id it
+  just compared (a folder's is its fs id, so anything added or changed inside since refuses it). A 412
+  `precondition_failed` becomes the same conflict the client-side check raises (a delete: refused, "changed
+  on the server"), or done when `current_id` is null (gone). The check-then-act guards of 189-191 and 190b
+  run first as before; the server closes the window between check and act. Folder renames and moves are
+  unconditional (a folder's id changes with anything inside, which is no reason to refuse a rename).
+- **upload-sessions**: a create or update over one chunk (8 MiB) goes through `seafhttp/upload-session`:
+  created with `expected_file_id` for an update (`replace: false` for a create), sent by offset, committed,
+  verified against the locally computed file id. The session id is recorded in the journal entry
+  (`upload_session`, schema 9) before any byte is sent, so a retry or relaunch continues from the server's
+  offset; it is cleared at commit, and a spent session (file changed, name taken) is deleted. A create
+  whose name is taken falls back to the block path, which keeps both. Large creates no longer take the
+  block path (188) on such a server; stock servers still do.
+- **case-insensitive-names**: per library (`case_insensitive_names` in repo info, cached 10 minutes). Moves
+  and new folders look the target up ignoring case (NFC of the folded name): a rename onto a name held in
+  another case is refused (Finder's name-taken), a new folder merges into the one there, and a case-only
+  rename of the item itself is allowed. A server `409 name_collision` maps to Finder's name-taken and the
+  Needs a look reason `nameCollision`. (Without the lookup, Seahub picked "Name (1)" and the client recorded
+  the name it asked for.)
+- **non-bmp-names**: a new folder, rename or move to a name with emoji (U+1F300...U+1FAD6, the range
+  upstream Seahub refuses there; uploads are not checked) is refused locally with a sentence unless the
+  server lists it; with it they go through as any other name.

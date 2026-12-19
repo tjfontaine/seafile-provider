@@ -139,9 +139,8 @@ public actor ImportRunner {
             try Task.checkCancellation()
             defer { progress?(p) }
             if done.contains(f.relativePath) { p.filesDone += 1; p.bytesDone += f.size; continue }
-            let url = root.appendingPathComponent(f.relativePath)
             do {
-                let src = try FileSource(url: url)
+                let src = try FileSource(root: root, relativePath: f.relativePath) // no links followed (236)
                 // off this actor, and stopped by a cancel (review finding 65)
                 let want = try await ContentHasher().hashInBackground(src).fileID
                 let path = remote(f.relativePath)

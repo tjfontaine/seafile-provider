@@ -7,14 +7,20 @@
 #   --fork / --stock            the server forks this client is built for (compose.fork.yaml, fork/Dockerfile),
 #                               as a separate instance (own volumes and secrets, port 8092); stop/down/env/logs
 #                               act on whichever is selected
+#   --fork-tag <tag>            with --fork: build the fork at <tag> from fork/pins/<tag>.env ("default" = 0010);
+#                               remembered, one image per tag
 #   --throttle / --no-throttle  limit uploads to SCRATCH_UPLOAD_KBPS KB/s (default 256) so one stays in
 #                               flight long enough to cancel (compose.throttle.yaml)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 envdir=$HOME/.config/seafile-scratch
 cmd=${1:-}; [ $# -gt 0 ] && shift
-for opt in "$@"; do
+while [ $# -gt 0 ]; do
+  opt=$1; shift
   case "$opt" in
+  --fork-tag) mkdir -p "$envdir"; t=${1:?--fork-tag needs a tag}; shift
+    if [ "$t" = default ]; then rm -f "$envdir/fork-tag"
+    else [ -f "$here/fork/pins/$t.env" ] || { echo "no pins for $t in fork/pins" >&2; exit 2; }; echo "$t" > "$envdir/fork-tag"; fi ;;
   --notify|--fork|--throttle) mkdir -p "$envdir"; touch "$envdir/${opt#--}" ;;
   --no-notify) rm -f "$envdir/notify" ;;
   --stock) rm -f "$envdir/fork" ;;
@@ -23,15 +29,18 @@ for opt in "$@"; do
   esac
 done
 files=(-f "$here/compose.yaml")
+pins=()
 if [ -f "$envdir/fork" ]; then
   envf=$envdir/fork.env; port=8092; project=(-p seafile-scratch-fork)
   files+=(-f "$here/compose.fork.yaml")
+  # the tag's pins as a second env file (sudo does not pass the shell's environment to compose)
+  [ -f "$envdir/fork-tag" ] && pins=(--env-file "$here/fork/pins/$(cat "$envdir/fork-tag").env")
 else
   envf=$envdir/env; port=8090; project=()
 fi
 [ -f "$envdir/notify" ] && files+=(-f "$here/compose.notification.yaml")
 [ -f "$envdir/throttle" ] && files+=(-f "$here/compose.throttle.yaml")
-dc() { ${DOCKER:-sudo docker} compose ${project[@]+"${project[@]}"} --env-file "$envf" "${files[@]}" "$@"; }
+dc() { ${DOCKER:-sudo docker} compose ${project[@]+"${project[@]}"} --env-file "$envf" ${pins[@]+"${pins[@]}"} "${files[@]}" "$@"; }
 rnd() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-32}"; }
 case "$cmd" in
 up)
@@ -68,5 +77,5 @@ down) dc down -v; rm -f "$envf" ;;
 env) . "$envf"; echo "export SEAFILE_TEST_URL=http://127.0.0.1:$SCRATCH_PORT SEAFILE_TEST_USER=$SEAFILE_ADMIN_EMAIL SEAFILE_TEST_PASSWORD=$SEAFILE_ADMIN_PASSWORD"
      [ -f "$envdir/notify" ] && echo "export SEAFILE_TEST_NOTIFICATION=1"; true ;;
 logs) dc logs --tail 100 seafile; [ -f "$envdir/notify" ] && dc logs --tail 50 notification-server; true ;;
-*) echo "usage: $0 up [--notify|--no-notify] [--fork|--stock] [--throttle|--no-throttle]|stop|down|env|logs" >&2; exit 2 ;;
+*) echo "usage: $0 up [--notify|--no-notify] [--fork|--stock] [--fork-tag <tag>|default] [--throttle|--no-throttle]|stop|down|env|logs" >&2; exit 2 ;;
 esac

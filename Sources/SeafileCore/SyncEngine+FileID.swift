@@ -29,7 +29,11 @@ extension SyncEngine {
         if let s = fileIDSupport, ContinuousClock.now - s.at < Self.fileIDRecheck { return s.on }
         let was = fileIDSupport?.on ?? false
         let on: Bool
-        do { on = try await client.serverInfo().supportsFileID } catch { on = was }
+        do {
+            let info = try await client.serverInfo()
+            on = info.supportsFileID
+            executor.features.set(info) // the fork's other features, read at the same time (245)
+        } catch { on = was }
         if on != was { await diagnostics.log(.info, "fileid", on ? "server has stable file ids: using them" : "server no longer has stable file ids") }
         fileIDSupport = (on, .now)
         return on

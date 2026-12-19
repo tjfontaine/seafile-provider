@@ -93,6 +93,7 @@ public actor SyncEngine {
     var trashKids: [ItemID: TrashChild] = [:]
     /// Whether the server has stable file ids, and when that was checked (finding 186).
     var fileIDSupport: (on: Bool, at: ContinuousClock.Instant)?
+    var caseFolding: [RepoID: (on: Bool, at: ContinuousClock.Instant)] = [:]
     /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
     var relisting: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
@@ -332,7 +333,9 @@ public actor SyncEngine {
         let freshIDs = Set(fresh.map(\.id))
         missingOnce = Set(old.keys.filter { !freshIDs.contains($0) })
         libraries = now
-        try await store.saveLibraries(Array(now.values))
+        // a library going away stays in the stored list until its items are removed below (finding 219: a
+        // crash in between left item rows for a library no list held, never cleaned up)
+        try await store.saveLibraries(Array(now.values) + gone.compactMap { old[$0] })
         var changed = false
         // a new time alone re-reports the library item only (one change-log row, at most once per refresh;
         // the stored list is rewritten only when it differs, finding 58, and the head moves with it anyway)
@@ -373,9 +376,37 @@ public actor SyncEngine {
         return try await t.value
     }
 
+    /// The paths our finished writes touched (source, target and where they landed), NFC.
+    static func freshPaths(_ entries: [JournalEntry]) -> Set<String> {
+        var out = Set<String>()
+        for e in entries {
+            out.insert(nfc(e.path))
+            if let t = e.targetPath { out.insert(nfc(t)) }
+        }
+        return out
+    }
+
+    /// Whether a change could undo one of our writes at `paths`: one at the same path, inside it (a
+    /// folder of ours), or a delete or rename of a folder that holds it. An add or edit of a folder above
+    /// is not: it doesn't touch what is inside.
+    static func touches(_ c: TreeChange, _ paths: Set<String>) -> Bool {
+        func at(_ p: String) -> Bool { let q = nfc(p); return paths.contains { $0 == q || q.hasPrefix($0 + "/") } }
+        func atOrAbove(_ p: String) -> Bool { let q = nfc(p); return at(p) || paths.contains { $0.hasPrefix(q + "/") } }
+        switch c {
+        case .added(let p, _), .modified(let p, _, _): return at(p)
+        case .deleted(let p, _): return atOrAbove(p)
+        case .renamed(let a, let b, _, _): return atOrAbove(a) || atOrAbove(b)
+        }
+    }
+
     func runSync(_ repo: RepoID) async throws -> Int {
         guard let lib = libraries[repo], !lib.encrypted else { return 0 }
         let known = try await store.anchor(repo)
+        let started = Date()
+        // where the first full sync starts from: what the quick listing showed, as it was before the head
+        // was read (finding 215; a rebuild, below, takes it later)
+        let listedAtStart: [ItemID: String]? = known == nil
+            ? Dictionary(map.records(inLibrary: repo).map { ($0.id, $0.path) }, uniquingKeysWith: { a, _ in a }) : nil
         let head = try await client.headCommitID(repo)
         if known == head { return 0 }
         let feed = ChangeFeed(client: client, repo: repo, source: source(repo))
@@ -400,8 +431,11 @@ public actor SyncEngine {
                 }
             }
         }
-        // first full sync after a quick listing (listFirst), or a rebuild: what is not in the tree goes
-        let listedBefore = known == nil || rebuilt ? Set(map.records(inLibrary: repo).map(\.id)) : []
+        // first full sync after a quick listing (listFirst), or a rebuild: what is not in the tree goes,
+        // unless it moved since the sync started (finding 215: a rename made during the first sync was
+        // removed, with its subtree, and came back under new ids)
+        let listedBefore: [ItemID: String] = listedAtStart ?? (rebuilt
+            ? Dictionary(map.records(inLibrary: repo).map { ($0.id, $0.path) }, uniquingKeysWith: { a, _ in a }) : [:])
         let since = rebuilt ? nil : known
         // the server's id log for the same span, where it has one (finding 186)
         let guide = since == nil ? nil : await readFileIDLog(repo)
@@ -416,7 +450,18 @@ public actor SyncEngine {
         guard libraries[repo] != nil, !shutDown else { return 0 }
         var n = 0
         var dropIDs: [ServerFileID] = []
-        for s in steps {
+        // Writes of ours that finished after the head was read are newer than this diff: a change it has
+        // for their paths is stale (finding 216: a delete from the old tree removed a file just uploaded
+        // again, and an open document vanished). Those changes wait, and so does the anchor: the next sync
+        // compares from the same commit and sees our write.
+        let fresh = Self.freshPaths(try await store.journal(states: [.done]).filter { $0.repo == repo && $0.updated >= started })
+        var held = 0
+        for var s in steps {
+            if !fresh.isEmpty {
+                let before = s.changes.count
+                s.changes = s.changes.filter { !Self.touches($0, fresh) }
+                held += before - s.changes.count
+            }
             let (changes, learn) = await pairWithServer(s, repo: repo, known: since, head: head, guide: guide)
             let u = map.apply(changes, repo: repo, reuse: restoring.isEmpty ? { _, _ in nil } : { p, e in Self.reusedID(p, e, restoring, kids: restoringKids) })
             n += u.updated.count + u.deleted.count
@@ -463,12 +508,20 @@ public actor SyncEngine {
                     }
                 }
             }
-            for id in listedBefore {
-                // never with something inside that has changes not on the server (rule 4)
-                if let r = map.record(id), !r.dirty, !inTree.contains(nfc(r.path)), !map.subtree(of: id).contains(where: \.dirty) { map.removeLocal(id); n += 1 }
+            for (id, pathThen) in listedBefore {
+                // never with something inside that has changes not on the server (rule 4), nor one that
+                // moved since the listing (ours, while this sync ran: the tree is older than that)
+                if let r = map.record(id), !r.dirty, nfc(r.path) == nfc(pathThen), !inTree.contains(nfc(r.path)),
+                   !fresh.contains(nfc(r.path)),
+                   !map.subtree(of: id).contains(where: \.dirty) { map.removeLocal(id); n += 1 }
             }
         }
         try await persist()
+        if held > 0 {
+            await diagnostics.log(.info, "sync", "\(lib.name): \(held) change(s) older than our own writes held; compared again next time")
+            if n > 0 { onChange?() }
+            return n
+        }
         try await store.setAnchor(repo, head)
         if guide != nil || !dropIDs.isEmpty { try? await store.dropServerIDs(dropIDs) }
         await advanceFileIDCursor(repo, head: head, guide: guide)
@@ -743,6 +796,20 @@ public actor SyncEngine {
     }
 
     /// What the executor needs that the journal row doesn't carry.
+    func recordUploadSession(_ opID: String, _ id: String?) async {
+        do { try await store.setUploadSession(opID, id) }
+        catch { await diagnostics.log(.warning, "write", "could not record the upload session: \(Redact.error(error))") }
+    }
+
+    /// Whether a library ignores case in names (the fork's per-library setting, 245), from repo info at
+    /// most every 10 minutes; false when it can't be read.
+    func caseInsensitive(_ repo: RepoID) async -> Bool {
+        if let c = caseFolding[repo], ContinuousClock.now - c.at < Self.fileIDRecheck { return c.on }
+        let on = (try? await client.caseInsensitiveNames(repo)) ?? caseFolding[repo]?.on ?? false
+        caseFolding[repo] = (on, .now)
+        return on
+    }
+
     func context(_ e: JournalEntry, mtime: Date?, failOnConflict: Bool, recursive: Bool) async -> OperationExecutor.Context {
         var c = OperationExecutor.Context(mtime: mtime)
         c.failOnConflict = failOnConflict
@@ -750,6 +817,13 @@ public actor SyncEngine {
         if e.kind == .modify, let mine = try? await store.journal(itemID: e.itemID) {
             // what our own earlier writes of this item sent or stored (finding 189)
             c.ownVersions = Set(mine.filter { $0.opID != e.opID }.flatMap { [$0.expectedFileID, $0.resultFileID].compactMap { $0 } })
+        }
+        if [.createFile, .modify].contains(e.kind), executor.features.uploadSessions {
+            let op = e.opID
+            c.uploadSession = SessionResume(sessionID: e.uploadSession) { [weak self] id in await self?.recordUploadSession(op, id) }
+        }
+        if [.move, .createDirectory].contains(e.kind), executor.features.caseInsensitiveNames {
+            c.caseInsensitive = await caseInsensitive(e.repo)
         }
         if e.kind == .delete, map.record(e.itemID)?.entry.isDirectory == true, let r = map.record(e.itemID) {
             var known: [String: String] = [:]
@@ -773,6 +847,7 @@ public actor SyncEngine {
         try await store.journalUpdate(e)
         onJournalChange?()
         do {
+            _ = await fileIDOn() // also what else the fork offers (conditional ops, 245); cached 10 minutes
             var ctx = await context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
             ctx.progress = progress
             let probe = e
@@ -783,14 +858,18 @@ public actor SyncEngine {
                 // the item was renamed or moved on the server before any sync told us (finding 190b)
                 await diagnostics.log(.info, "write", "\(e.path) is now \(p) on the server; the \(e.kind.rawValue) follows it")
                 e.path = p; e.updated = Date()
+                if let row = try? await store.journalEntry(e.opID) { e.uploadSession = row.uploadSession }
                 try await store.journalUpdate(e)
                 onJournalChange?()
                 ctx.relocate = nil // once
                 out = try await executor.execute(e, ctx)
             }
+            e.uploadSession = nil // committed: the session is spent
             try await finish(&e, out)
             return out
         } catch {
+            // an upload session recorded while this ran is kept for the retry (245)
+            if let row = try? await store.journalEntry(e.opID) { e.uploadSession = row.uploadSession }
             if !Self.isCancellation(error), let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec {
                 try await finish(&e, out)
                 await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) landed despite \(error)")
@@ -1040,6 +1119,7 @@ public actor SyncEngine {
         defer { if !journaled, let f = stagedFile { try? FileManager.default.removeItem(atPath: f) } }
         // .DS_Store, ._* and the like stay on this Mac (review finding 42)
         if NameRules.isJunk(name) { throw EngineError.excludedFromSync }
+        if isDirectory { try await checkNameAccepted(name) } // uploads take such names, stock too (243)
         if parent == .root {
             // a library of that name is already there (a re-import, finding 82, or a replay): merge into it,
             // as a folder create does, never a second library of the same name
@@ -1187,6 +1267,16 @@ public actor SyncEngine {
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 
+    /// A name the server would refuse with a bare HTTP 400 is refused here with a sentence (245): emoji in
+    /// a new folder, a rename or a move (measured on stock 13.0.32: mkdir and rename answer 400, so does a
+    /// move, which renames through a parking name; an upload is accepted), until the fork lists
+    /// non-bmp-names.
+    func checkNameAccepted(_ name: String) async throws {
+        guard NameRules.emojiRefusedUpstream(name) else { return }
+        _ = await fileIDOn()
+        if !executor.features.nonBMPNames { throw EngineError.notAllowed(NameRules.emojiRefusal) }
+    }
+
     /// Rename and/or move within a library.
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
@@ -1197,6 +1287,7 @@ public actor SyncEngine {
             return try await putBack(id, toParent: toParent, newName: newName)
         }
         if toParent == .trash { return try await trash(id) }
+        try await checkNameAccepted(newName) // a move to another folder renames too (parking, finding 8)
         let r = try record(id)
         try checkWritable(r.repo)
         if let twin = caseTwin(of: r), nfc(newName) != nfc(r.name) || toParent != r.parent,
@@ -1277,10 +1368,28 @@ public actor SyncEngine {
         let r = try record(id)
         try checkWritable(r.repo)
         let base = r.entry.isDirectory ? nil : (baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))
+        if r.entry.isDirectory { try await settleInside(r) }
         let e = JournalEntry(kind: .delete, itemID: id, repo: r.repo, path: r.path, baseFileID: base)
         try await begin(e)
         if case .deleteRefused = try await run(e, mtime: nil, recursive: recursive) { return false }
         return true
+    }
+
+    /// Before a folder is deleted: writes inside it that are running finish first, and the ones still
+    /// waiting are cancelled (the person deleted them with the folder). A pending upload inside re-created
+    /// the folder after the delete (finding 217).
+    func settleInside(_ folder: ItemRecord) async throws {
+        let prefix = nfc(folder.path) + "/"
+        func inside(_ x: JournalEntry) -> Bool { x.repo == folder.repo && nfc(x.path).hasPrefix(prefix) }
+        while try await store.journal(states: Self.openStates).contains(where: { inside($0) && executing.contains($0.opID) }) {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        for var x in try await store.journal(states: Self.openStates) where inside(x) && !executing.contains(x.opID) {
+            x.state = .cancelled; x.lastError = "its folder was deleted"; x.updated = Date()
+            try await closed(x, removeStaged: true)
+            await diagnostics.log(.info, "write", "\(x.kind.rawValue) \(x.path) cancelled: its folder is being deleted")
+        }
     }
 
     /// Settles one open entry: finished if the server shows it happened, re-run if not, abandoned if the

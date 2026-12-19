@@ -38,6 +38,32 @@ public struct FileSource: UploadSource {
     public let size: Int64
     let file: Descriptor
 
+    /// A file below `root` reached without following any symbolic link on the way, and only a regular file
+    /// (finding 236: a folder or the file swapped for a link during an import sent whatever it pointed to).
+    public init(root: URL, relativePath: String) throws {
+        url = root.appendingPathComponent(relativePath)
+        let parts = relativePath.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
+        guard !parts.isEmpty, !parts.contains("..") else { throw CocoaError(.fileReadInvalidFileName, userInfo: [NSFilePathErrorKey: relativePath]) }
+        var dir = open(root.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY)
+        guard dir >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
+        for name in parts.dropLast() {
+            let next = openat(dir, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+            let err = errno
+            close(dir)
+            guard next >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: err) ?? .ELOOP) }
+            dir = next
+        }
+        let fd = openat(dir, parts.last!, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let err = errno
+        close(dir)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: err) ?? .ELOOP) }
+        file = Descriptor(fd)
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSFilePathErrorKey: relativePath]) }
+        size = Int64(st.st_size)
+    }
+
     public init(url: URL) throws {
         self.url = url
         let fd = open(url.path, O_RDONLY | O_CLOEXEC)
@@ -70,6 +96,10 @@ public struct UploadResult: Sendable, Equatable {
     public var fileID: ObjectID
     public var size: Int64
     public var keptBoth: Bool
+
+    /// Kept both only when the stored name is another name, not the same one in another Unicode
+    /// normalization (finding 214: an NFD name compared scalar by scalar was a conflict with itself).
+    static func isKeptBoth(stored: String, requested: String) -> Bool { nfc(stored) != nfc(requested) }
 }
 
 public struct UploadOptions: Sendable {
@@ -89,6 +119,8 @@ public struct UploadOptions: Sendable {
     public var progress: (@Sendable (Int64) -> Void)?
     /// Test seam (finding 153): runs after the version check, before the update is posted.
     public var beforePost: (@Sendable () async throws -> Void)?
+    /// Over one chunk, send through the fork's upload session (finding 245); nil: block path or chunks.
+    public var session: SessionResume?
     public init() {}
 }
 
@@ -144,6 +176,19 @@ extension SeafileClient {
         }
         if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
         let chunkSize = min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize)
+        if let resume = options.session, source.size > Int64(chunkSize), options.probeExpectedFileID == nil {
+            switch precondition {
+            case .expectFileID(let expected):
+                return try await uploadInSession(repo, dir: dir, name: name, source: source, expected: expected, options: options, resume: resume)
+            case .mustNotExist where current == nil:
+                do { return try await uploadInSession(repo, dir: dir, name: name, source: source, expected: nil, options: options, resume: resume) }
+                catch UploadSessionError.nameTaken {
+                    // taken meanwhile: the block path below keeps both, as an upload with replace=0 does
+                }
+            case .mustNotExist:
+                break // the name is in use: the block path keeps both
+            }
+        }
         if !isUpdate && source.size > Int64(chunkSize) {
             // Never resume a create from the server's partial upload (finding 188): it is keyed by folder
             // and name only, so it may hold another export's (or another client's) bytes, and resuming
@@ -189,7 +234,9 @@ extension SeafileClient {
         let r = try await transport.send(HTTPRequest(method: "POST", url: c.url!, headers: h, body: body, timeout: 600))
         switch r.status {
         case 200..<300: return r
-        case 409, 412: throw SeafileError.conflict(serverFileID: Self.conflictFileID(r))
+        case 409, 412:
+            if case .nameCollision(let existing) = SeafileClient.refusal(r) { throw SeafileError.nameCollision(existing: existing) } // 245
+            throw SeafileError.conflict(serverFileID: Self.conflictFileID(r))
         case 403: throw SeafileError.forbidden
         default: throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
         }

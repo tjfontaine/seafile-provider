@@ -227,6 +227,11 @@ public enum SeafileError: Error, Equatable, Sendable {
     case corrupt(String)                   // the server sent something that fails verification
     case libraryEncrypted                  // not supported: the client never syncs encrypted libraries
     case insecureTransport(String)         // refused: plain http to a host the person did not allow (host)
+    /// The fork refused a conditional rename, move or delete: the item is not the one expected (its id
+    /// now; nil when it is gone). Nothing in the request happened (finding 245).
+    case preconditionFailed(currentID: ObjectID?)
+    /// A case-insensitive library already holds this name in another case (the existing name).
+    case nameCollision(existing: String?)
 }
 
 /// Retries for idempotent requests on transport errors and transient statuses, with exponential backoff.

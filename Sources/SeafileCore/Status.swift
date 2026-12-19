@@ -192,6 +192,7 @@ extension SyncEngine {
         case .unreachable: why = "the server can't be reached"
         case .serverError: why = "the server has a problem"
         case .refused: why = "the server refuses the change"
+        case .nameCollision: why = "a name differs only in capitals from one already there"
         case .other: why = "retrying"
         }
         return "Can't upload \(Wording.count(open.count, "item")) (\(why))"

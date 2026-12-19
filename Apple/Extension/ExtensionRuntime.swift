@@ -189,6 +189,15 @@ actor ExtensionRuntime {
     func drainInbox(_ engine: SyncEngine) async {
         let commands = AppGroup.extensionInbox(accountID).drain()
         guard !commands.isEmpty else { return }
+        // signed out in the app (finding 231): stop now, the engine's token in memory included; a later
+        // sign-in (a new token in the keychain) opens the gate and the next request builds a new engine
+        if let out = commands.lastIndex(of: .signedOut), commands.lastIndex(of: .signedIn).map({ $0 < out }) ?? true {
+            gate.failed(token: nil)
+            writeSignedOut()
+            log.notice("signed out in the app: engine and watcher stopped for domain \(self.accountID, privacy: .public)")
+            await invalidate()
+            return
+        }
         if commands.contains(.signedIn) { gate.succeeded() } // signed in again in the app (finding 91)
         // what needs no server goes first, and the app sees it at once (finding 162a)
         let (local, network) = AppCommand.ordered(commands)

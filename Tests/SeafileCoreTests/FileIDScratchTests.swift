@@ -102,7 +102,9 @@ struct FileIDScratchTests {
     @Test func nullIdsAreNeverMadeUp() async throws {
         try await E.withEngine("fid-null") { env in
             guard try await Self.onFork(env) else { return }
-            // a name outside the Basic Multilingual Plane has no id on the fork (Limits)
+            // a name outside the Basic Multilingual Plane has no id on the fork (Limits) while Seahub's tables
+            // are utf8mb3; once they are utf8mb4 (server-info lists non-bmp-names, 245) it has one like any
+            guard try await !env.client.serverInfo().supportsNonBMPNames else { return }
             do { try await Self.put(env, "/", "\u{1F600}.txt", "smile\n") } catch SeafileError.server(status: 400, _) {
                 return // this server refuses such names outright, so there is nothing without an id to see
             }

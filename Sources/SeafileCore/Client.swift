@@ -35,6 +35,15 @@ public struct ServerInfo: Sendable, Equatable {
     public var fileIDVersion: Int? = nil
     /// OIDC/SAML single sign-on through the system browser (Seafile's client SSO).
     public var supportsClientSSO: Bool { features.contains("client-sso-via-local-browser") }
+    /// The house fork's conditional rename, move and delete (`expected_id`, 412 precondition_failed;
+    /// finding 245, the fork's client contract).
+    public var supportsConditionalOps: Bool { features.contains("conditional-ops") }
+    /// The fork's resumable upload sessions keyed by session id.
+    public var supportsUploadSessions: Bool { features.contains("upload-sessions") }
+    /// Libraries may be set to treat names that differ only in case as one (409 name_collision).
+    public var supportsCaseInsensitiveNames: Bool { features.contains("case-insensitive-names") }
+    /// Names outside the Basic Multilingual Plane (emoji) are accepted.
+    public var supportsNonBMPNames: Bool { features.contains("non-bmp-names") }
 }
 
 public struct Library: Sendable, Equatable {
@@ -191,9 +200,24 @@ public actor SeafileClient {
             if case .sync(let repo) = auth { syncTokens[repo] = nil; credentials?.setSyncToken(repo, nil) }
             throw SeafileError.forbidden
         case 404: throw SeafileError.notFound
-        case 409, 412: throw SeafileError.conflict(serverFileID: nil)
+        case 409, 412: throw Self.refusal(r)
         case 444: throw SeafileError.libraryDeleted // SEAF_HTTP_RES_REPO_DELETED
         default: throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
+        }
+    }
+
+    /// A 409 or 412 from the web API: the fork's precondition and name refusals by their error_code
+    /// (finding 245), anything else a plain conflict as before.
+    static func refusal(_ r: HTTPResponse) -> SeafileError {
+        let o = (try? JSONSerialization.jsonObject(with: r.body.prefix(4096))) as? [String: Any]
+        switch o?["error_code"] as? String {
+        case "precondition_failed":
+            let header = r.headers.first(where: { $0.key.lowercased() == "x-seafile-current-id" })?.value
+            return .preconditionFailed(currentID: (o?["current_id"] as? String).flatMap(ObjectID.init) ?? header.flatMap { ObjectID($0.trimmingCharacters(in: .whitespaces)) })
+        case "name_collision":
+            return .nameCollision(existing: o?["existing"] as? String)
+        default:
+            return .conflict(serverFileID: nil)
         }
     }
 

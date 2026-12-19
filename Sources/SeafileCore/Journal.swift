@@ -28,6 +28,8 @@ public struct JournalEntry: Sendable, Equatable {
     public var templateID: String?
     /// Why the last attempt failed, in words that can be shown (finding 201). nil: no failure, or none yet.
     public var failReason: WriteFailure?
+    /// The fork's upload session this write is sending through (finding 245), so a retry continues it.
+    public var uploadSession: String?
     public var isDirectory: Bool { kind == .createDirectory || (kind != .createFile && kind != .modify && stagedFile == nil && baseFileID == nil) }
 
     public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, targetRepo: RepoID? = nil,
@@ -41,7 +43,7 @@ public struct JournalEntry: Sendable, Equatable {
         func t(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }
         return [.text(opID), .text(kind.rawValue), .text(itemID.raw), .text(repo.value), .text(path), t(targetPath), t(baseFileID?.hex),
                 t(stagedFile), t(expectedFileID?.hex), .text(state.rawValue), .int(Int64(attempts)), .double(created.timeIntervalSinceReferenceDate),
-                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue)]
+                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue), t(uploadSession)]
     }
 
     init?(row r: SQLiteDB.Row) {
@@ -55,6 +57,7 @@ public struct JournalEntry: Sendable, Equatable {
         targetRepo = r.count > 16 ? r[16].text.flatMap(RepoID.init) : nil
         templateID = r.count > 17 ? r[17].text : nil
         failReason = r.count > 18 ? r[18].text.flatMap(WriteFailure.init) : nil
+        uploadSession = r.count > 19 ? r[19].text : nil
     }
 }
 
@@ -81,6 +84,20 @@ public final class PreconditionSupport: @unchecked Sendable {
     func set(_ v: Bool) { lock.lock(); value = v; lock.unlock() }
 }
 
+/// What the server's fork offers beyond expected_file_id (server-info `features`, finding 245): read by
+/// the executor on each write, refreshed by the engine with the file-id check (every 10 minutes).
+public final class ForkFeatures: @unchecked Sendable {
+    private let lock = NSLock()
+    private var info: ServerInfo?
+    public init(_ info: ServerInfo? = nil) { self.info = info }
+    func set(_ i: ServerInfo) { lock.lock(); info = i; lock.unlock() }
+    private func has(_ f: (ServerInfo) -> Bool) -> Bool { lock.lock(); defer { lock.unlock() }; return info.map(f) ?? false }
+    public var conditionalOps: Bool { has(\.supportsConditionalOps) }
+    public var uploadSessions: Bool { has(\.supportsUploadSessions) }
+    public var nonBMPNames: Bool { has(\.supportsNonBMPNames) }
+    public var caseInsensitiveNames: Bool { has(\.supportsCaseInsensitiveNames) }
+}
+
 public enum ExecutorError: Error, Equatable, Sendable {
     /// failOnConflict: the server's version is not the one edited; nothing was written.
     case serverVersionConflict
@@ -105,6 +122,7 @@ public struct OperationExecutor: Sendable {
     /// Updates up to this size may carry the feature probe (a server with the extension refuses them once).
     public var probeMaxBytes: Int64 = 4 << 20
     public let precondition: PreconditionSupport
+    public var features = ForkFeatures()
     /// Test seam (finding 153): runs after the version check, just before the commit.
     public var beforeCommit: (@Sendable () async throws -> Void)?
     /// Set when the server is known to run the expected_file_id extension (tests, or a remembered probe).
@@ -126,6 +144,12 @@ public struct OperationExecutor: Sendable {
         /// (relative path -> entry id). Anything else on the server below the folder refuses the delete.
         public var recursive = true
         public var knownSubtree: [String: String]?
+        /// The library treats names that differ only in case as one (the fork, 245): a name held in another
+        /// case is taken.
+        public var caseInsensitive = false
+        /// Uploads over one chunk go through the fork's upload session (245): which one to continue, and
+        /// where to record a new one. Nil: no sessions (block path or chunked update-api).
+        public var uploadSession: SessionResume?
         /// Bytes sent so far, as they go (Finder's upload progress, review finding 40).
         public var progress: (@Sendable (Int64) -> Void)?
         /// Versions our own earlier writes of the item sent (finding 189). Found on the server instead of
@@ -173,8 +197,8 @@ public struct OperationExecutor: Sendable {
             if let d = try await client.dirent(e.repo, path: e.path) {
                 if !d.isDirectory, let exp = e.expectedFileID, d.id == exp { return .done(path: Self.join(dir, d.name), entry: d) }
             }
-            var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
-            let r = src.size > blockUploadThreshold
+            let opts = Self.options(ctx)
+            let r = src.size > blockUploadThreshold && ctx.uploadSession == nil
                 ? try await client.uploadByBlocks(e.repo, parentDir: dir, name: name, source: src, mtime: ctx.mtime, progress: ctx.progress)
                 : try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist, options: opts)
             if let exp = e.expectedFileID, r.fileID != exp { throw ExecutorError.resultMismatch("created \(r.fileID), sent \(exp)") }
@@ -184,7 +208,7 @@ public struct OperationExecutor: Sendable {
             return .done(path: finalPath, entry: mine)
 
         case .createDirectory:
-            if let d = try await client.dirent(e.repo, path: e.path) {
+            if let d = try await client.dirent(e.repo, path: e.path, ignoringCase: ctx.caseInsensitive) {
                 if d.isDirectory { return .done(path: Self.join(dir, d.name), entry: d) } // already there: merge into it
                 // a file holds the name: make ours alongside with a keep-both name
                 let copy = Self.join(dir, try await freeName(e.repo, dir: dir, for: name))
@@ -226,7 +250,15 @@ public struct OperationExecutor: Sendable {
                     for (rel, d) in below where d.isDirectory && knownN[nfc(rel)] == nil { return .deleteRefused(serverEntry: current) }
                 }
             }
-            try await client.delete(e.repo, path: Self.join(dir, current.name), isDirectory: current.isDirectory)
+            // the fork checks, inside the commit, that it is still what we just compared (finding 245): a
+            // change in between refuses the delete instead of trashing it
+            do {
+                try await client.delete(e.repo, path: Self.join(dir, current.name), isDirectory: current.isDirectory,
+                                        expectedID: features.conditionalOps ? current.id : nil)
+            } catch SeafileError.preconditionFailed(let now) {
+                guard now != nil, let d = try await client.dirent(e.repo, path: e.path) else { return .done(path: e.path, entry: nil) }
+                return .deleteRefused(serverEntry: d)
+            }
             return .done(path: e.path, entry: nil)
         }
     }
@@ -257,7 +289,7 @@ public struct OperationExecutor: Sendable {
                 // Deleted on the server while edited here (finding 12): put it back where it was.
                 if ctx.failOnConflict { throw ExecutorError.serverVersionConflict }
                 try await ensureFolders(e.repo, dir)
-                var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
+                let opts = Self.options(ctx)
                 let r = try await client.upload(e.repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist, options: opts)
                 return .done(path: Self.join(dir, r.name), entry: try verified(r))
             }
@@ -267,7 +299,7 @@ public struct OperationExecutor: Sendable {
             }
             guard current.id == base else { throw SeafileError.conflict(serverFileID: current.id) }
             let target = current.name
-            var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
+            var opts = Self.options(ctx)
             switch precondition.known {
             case true?:
                 opts.serverEnforcesPrecondition = true
@@ -294,6 +326,10 @@ public struct OperationExecutor: Sendable {
                     let r = try await client.upload(e.repo, parentDir: dir, name: target, source: src, precondition: .expectFileID(base), options: opts)
                     return .done(path: e.path, entry: try verified(r))
                 }
+            case _ where ctx.uploadSession != nil && src.size > Int64(opts.chunkSize):
+                // an upload session checks expected_file_id inside its commit (245): no probe, no window
+                let r = try await client.upload(e.repo, parentDir: dir, name: target, source: src, precondition: .expectFileID(base), options: opts)
+                return .done(path: e.path, entry: try verified(r))
             default:
                 return try await modifyNarrowWindow(e, base: base, target: target, ctx)
             }
@@ -304,7 +340,7 @@ public struct OperationExecutor: Sendable {
             // unless what is there now is exactly ours (another write of ours landed it): done (finding 191)
             if let x = expected, let server, server.id == x { return .done(path: e.path, entry: server) }
             let copyName = try await freeName(e.repo, dir: dir, for: name)
-            var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
+            let opts = Self.options(ctx)
             let r = try await client.upload(e.repo, parentDir: dir, name: copyName, source: src, precondition: .mustNotExist, options: opts)
             return .keptBoth(serverEntry: server, copyPath: Self.join(dir, r.name), copyEntry: try verified(r))
         }
@@ -358,20 +394,49 @@ public struct OperationExecutor: Sendable {
             if try await client.dirent(tRepo, path: target) != nil { throw ExecutorError.targetExists }
             if nfc(tname) != nfc(name), try await client.dirent(tRepo, path: landed) != nil { throw ExecutorError.targetExists }
             do {
-                try await client.move(e.repo, path: e.path, toRepo: tRepo, toDir: tdir)
+                try await client.move(e.repo, path: e.path, toRepo: tRepo, toDir: tdir, expectedID: expected(src, e))
+            } catch SeafileError.preconditionFailed(let now) {
+                throw SeafileError.conflict(serverFileID: now) // changed since we compared: nothing moved
             } catch {
                 // a lost answer: gone from the source and present at the target means it happened
                 guard try await client.dirent(e.repo, path: e.path) == nil, try await client.dirent(tRepo, path: landed) != nil else { throw error }
             }
         } else if let d = try await client.dirent(tRepo, path: target) {
-            return .done(path: target, entry: d) // finished before
+            return .done(path: Self.landed(target, d), entry: d) // finished before
         }
         if tname != name {
             guard let l = try await client.dirent(tRepo, path: landed) else { throw SeafileError.notFound }
             try await client.rename(tRepo, path: landed, to: tname, isDirectory: l.isDirectory)
         }
         guard let done = try await client.dirent(tRepo, path: target) else { throw SeafileError.corrupt("moved item not found at \(target)") }
-        return .done(path: target, entry: done)
+        return .done(path: Self.landed(target, done), entry: done)
+    }
+
+    /// Where a move landed: the target's folder with the name the server answered (finding 214: our NFD
+    /// spelling was recorded where the server keeps another, so children were asked for at a path that
+    /// 404s, "deleted on the server" until the next sync).
+    static func landed(_ target: String, _ d: Dirent?) -> String {
+        guard let d else { return target }
+        let (dir, name) = split(target)
+        return nfc(d.name) == nfc(name) ? join(dir, d.name) : target
+    }
+
+    static func options(_ ctx: Context) -> UploadOptions {
+        var o = UploadOptions(); o.mtime = ctx.mtime; o.progress = ctx.progress; o.session = ctx.uploadSession
+        return o
+    }
+
+    /// The id a conditional rename, move or delete names (finding 245): a file's base version when the
+    /// fork offers conditional ops; nil (unconditional, the check-then-act guards of 189-191 and 190b
+    /// alone) on a server without them, and for folders, whose id changes with anything inside.
+    func expected(_ d: Dirent, _ e: JournalEntry) -> ObjectID? {
+        guard features.conditionalOps, !d.isDirectory else { return nil }
+        return e.baseFileID ?? d.id
+    }
+
+    /// A refused conditional step is a version conflict, as the client-side check would have found.
+    func conditional(_ step: () async throws -> Void) async throws {
+        do { try await step() } catch SeafileError.preconditionFailed(let now) { throw SeafileError.conflict(serverFileID: now) }
     }
 
     func move(_ e: JournalEntry, _ ctx: Context = Context()) async throws -> WriteOutcome {
@@ -388,18 +453,21 @@ public struct OperationExecutor: Sendable {
         else if let d = try await client.dirent(e.repo, path: srcPark) { at = srcPark; isDir = d.isDirectory }
         else if let d = try await client.dirent(e.repo, path: e.path) {
             try check(d)
-            if let t = try await client.dirent(e.repo, path: target), !(tdir == dir && nfc(t.name) == nfc(name)) {
+            let same: (String) -> Bool = { ctx.caseInsensitive ? NameRules.caseKey($0) == NameRules.caseKey(name) : nfc($0) == nfc(name) }
+            if let t = try await client.dirent(e.repo, path: target, ignoringCase: ctx.caseInsensitive), !(tdir == dir && same(t.name)) {
                 throw ExecutorError.targetExists // never replace what holds the target name (Finder: filenameCollision, finding 43)
             }
             isDir = d.isDirectory
+            let want = expected(d, e)
             if tdir == dir {
-                try await client.rename(e.repo, path: Self.join(dir, d.name), to: tname, isDirectory: isDir)
-                return .done(path: target, entry: try await client.dirent(e.repo, path: target))
+                try await conditional { try await client.rename(e.repo, path: Self.join(dir, d.name), to: tname, isDirectory: isDir, expectedID: want) }
+                let d = try await client.dirent(e.repo, path: target)
+                return .done(path: Self.landed(target, d), entry: d)
             }
-            try await client.rename(e.repo, path: Self.join(dir, d.name), to: park, isDirectory: isDir)
+            try await conditional { try await client.rename(e.repo, path: Self.join(dir, d.name), to: park, isDirectory: isDir, expectedID: want) }
             at = srcPark
         } else if let t = try await client.dirent(e.repo, path: target) {
-            return .done(path: target, entry: t) // finished before
+            return .done(path: Self.landed(target, t), entry: t) // finished before
         } else {
             if let p = await ctx.relocate?(), nfc(p) != nfc(e.path) { throw ExecutorError.moved(to: p) } // 190b
             throw SeafileError.notFound
@@ -410,13 +478,13 @@ public struct OperationExecutor: Sendable {
             at = dstPark
             guard try await client.dirent(e.repo, path: dstPark) != nil else { throw SeafileError.corrupt("moved item not found at \(dstPark)") }
         }
-        if try await client.dirent(e.repo, path: target) != nil { throw SeafileError.conflict(serverFileID: nil) }
+        if try await client.dirent(e.repo, path: target, ignoringCase: ctx.caseInsensitive) != nil { throw SeafileError.conflict(serverFileID: nil) }
         try await client.rename(e.repo, path: at, to: tname, isDirectory: isDir)
         let done = try await client.dirent(e.repo, path: target)
         if let done, !done.isDirectory, let b = e.baseFileID, done.id != b {
             throw ExecutorError.resultMismatch("moved item at \(target) is \(done.id), expected \(b)")
         }
-        return .done(path: target, entry: done)
+        return .done(path: Self.landed(target, done), entry: done)
     }
 
     func freeName(_ repo: RepoID, dir: String, for name: String) async throws -> String {
