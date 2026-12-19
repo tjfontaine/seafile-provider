@@ -160,7 +160,8 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
         if item.isDirectory {
             // a server folder named like a package (.rtfd, .pages, .band...) is shown as that package, as on
             // a local disk (finding 198); every other directory is a folder
-            if Self.isPackageName(item.filename), let t = UTType(filenameExtension: ext, conformingTo: .directory) { return t }
+            // the engine's decision (259): a folder the system made as one stays public.folder
+            if item.isPackage, let t = UTType(filenameExtension: ext, conformingTo: .directory), t.conforms(to: .package) { return t }
             return .folder
         }
         return ext.isEmpty ? .data : (UTType(filenameExtension: ext) ?? .data)

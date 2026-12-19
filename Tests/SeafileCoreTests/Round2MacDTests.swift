@@ -62,6 +62,9 @@ struct Round2MacDScratchTests {
             look = try await e.needsALook().filter { $0.kind == .refusedHere }
             #expect(Set(look.map(\.path)) == ["/\u{1F389} folder", "/\u{1F38A}.txt"])
             #expect(look.allSatisfy { $0.headline.contains("doesn't accept emoji") })
+            // the noun by kind (finding 265, VERIFY 165): the folder's row says folder names, the file's file names
+            #expect(look.first { $0.path == "/\u{1F389} folder" }?.headline.contains("emoji in folder names") == true)
+            #expect(look.first { $0.path == "/\u{1F38A}.txt" }?.headline.contains("emoji in file names") == true)
             snap = await e.statusSnapshot(accountID: "a", online: true, pushConnected: false, path: nil, lastSync: Date(), active: 0)
             #expect(snap.message == "Can't upload 2 items (the server doesn't accept a name)")
             // renamed without the emoji: that row goes; the other is marked resolved

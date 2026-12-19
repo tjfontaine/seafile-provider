@@ -223,13 +223,25 @@ final class AppModel {
     @ObservationIgnored var pendingCheck: Task<Void, Never>?
 
     func readStatus() {
-        if Date().timeIntervalSince(pendingCheckedAt) >= 30, pendingCheck == nil {
+        // every 5 s while anything is waiting or syncing, else every 30 s (finding 261: a copy of 30 files
+        // read "Up to date" while the system still held them)
+        let busy = systemPending.values.contains { $0 > 0 } || status.values.contains { $0.state == .syncing }
+        if Date().timeIntervalSince(pendingCheckedAt) >= (busy ? 5 : 30), pendingCheck == nil {
             pendingCheckedAt = Date()
             let list = accounts
             pendingCheck = Task { [weak self] in
                 var n: [String: Int] = [:]
                 for a in list { if let c = await DomainController.systemPending(a) { n[a.id] = c } }
                 self?.systemPending = n
+                // refused-here rows whose item was removed on this Mac go (finding 260): the system tells
+                // the extension nothing about an item it never had
+                for a in list {
+                    let rows = AppGroup.status(a.id).read()?.needsALook.filter { $0.kind == .refusedHere } ?? []
+                    guard !rows.isEmpty, let root = await DomainController.rootURL(a) else { continue }
+                    let gone = RefusalSweep.gone(rows, root: root) { FileManager.default.fileExists(atPath: $0.path) }
+                    for id in gone { self?.post(.dismiss(needsALookID: id), to: a) }
+                    if !gone.isEmpty { AppModel.log.notice("refused rows cleared: \(gone.count, privacy: .public) item(s) no longer on this Mac") }
+                }
                 self?.pendingCheck = nil
             }
         }
@@ -244,6 +256,13 @@ final class AppModel {
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
+            // what the menu shows, in the clear, when it changes (261): state and counts, no names
+            for a in accounts {
+                let n = s[a.id], o = status[a.id]
+                if n?.state != o?.state || n?.pendingUploads != o?.pendingUploads {
+                    AppModel.log.notice("menu status: \(n?.state.rawValue ?? "none", privacy: .public) pending \(n?.pendingUploads ?? 0, privacy: .public) system \(self.systemPending[a.id] ?? -1, privacy: .public)")
+                }
+            }
             status = s
         }
     }
@@ -433,6 +452,8 @@ final class AppModel {
     func openInBrowser(_ account: AccountConfig) { NSWorkspace.shared.open(account.primaryURL) }
 
     func perform(_ action: NeedsALookItem.Action, on item: NeedsALookItem, account: AccountConfig) {
+        // public, no names: whether a press reached the model (finding 267, VERIFY 136)
+        Self.log.notice("needs a look: \(action.rawValue, privacy: .public) on \(item.id, privacy: .public) pressed")
         switch action {
         // Both clear the item; Don't Upload is confirmed by the view first (finding 123).
         case .dismiss, .markResolved, .dontUpload: post(.dismiss(needsALookID: item.id), to: account)

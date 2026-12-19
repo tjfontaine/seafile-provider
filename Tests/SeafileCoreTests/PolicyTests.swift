@@ -137,6 +137,9 @@ import Synchronization
         s.state = .offline; s.lastSync = now.addingTimeInterval(-7200); s.pendingUploads = 3
         #expect(s.line(now: now) == "Can't reach the server, 3 items waiting to upload. Last synced 2 hours ago.")
         s.state = .syncing; s.activeTransfers = 1
+        // what waits counts, not only what transfers this moment (261)
+        #expect(s.line(now: now) == "Syncing 3 items · Using your other address")
+        s.pendingUploads = 0
         #expect(s.line(now: now) == "Syncing 1 item · Using your other address")
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("st-\(UUID().uuidString)")

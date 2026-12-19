@@ -210,7 +210,8 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
     /// What makes a row new: a failed upload is the item and the reason, not the journal entry, so the
     /// system sending the same change again (a new entry each time) doesn't notify again (finding 202).
     static func key(_ item: NeedsALookItem) -> String {
-        item.kind == .uploadFailed ? "upload:\(item.itemID ?? item.id):\(item.detail ?? "")" : item.id
+        // by file (library and path), not item id: each create the system sends again is a new item (262)
+        item.kind == .uploadFailed ? "upload:\(item.library):\(nfc(item.path)):\(item.detail ?? "")" : item.id
     }
 
     public mutating func update(accountID: String, accountName: String, snapshot s: StatusSnapshot, now: Date = Date()) -> [UserNotice] {

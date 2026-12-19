@@ -98,6 +98,7 @@ swiftui/view/controlsize(_:)
 swiftui/view/buttonstyle(_:)
 swiftui/view/keyboardshortcut(_:modifiers:)
 swiftui/view/confirmationdialog(_:ispresented:titlevisibility:actions:message:)
+swiftui/view/confirmationdialog(_:ispresented:titlevisibility:presenting:actions:message:)
 swiftui/view/alert(_:ispresented:actions:message:)
 swiftui/image/init(nsimage:)
 swiftui/progressview

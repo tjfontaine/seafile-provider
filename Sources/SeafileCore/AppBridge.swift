@@ -172,7 +172,17 @@ extension SyncEngine {
                 case .setPinned(let id, let on):
                     try await setPinned(ItemID(raw: id), on); signal = true
                 case .dismiss(let nid):
-                    if let item = try await needsALook().first(where: { $0.id == nid }) { try await dismiss(item) }
+                    // an encrypted library's row is remembered by its library id alone, whether or not the
+                    // row is listed right now (finding 264: a mark must not depend on the list at that moment)
+                    if nid.hasPrefix("enc"), let repo = RepoID(String(nid.dropFirst(3))) {
+                        try await store.setMeta(Self.encryptedNotedKey(repo), "1")
+                        await diagnostics.log(.info, "look", "encrypted library \(repo.value) marked resolved",
+                                              public: "needs a look: \(nid) marked resolved")
+                    } else if let item = try await needsALook().first(where: { $0.id == nid }) {
+                        try await dismiss(item)
+                    } else {
+                        await diagnostics.log(.info, "look", "dismiss of \(nid): no such row", public: "needs a look: dismiss of \(nid): no such row")
+                    }
                 case .retry(let nid):
                     if let item = try await needsALook().first(where: { $0.id == nid }) { try await retry(item); signal = true }
                 case .setHiddenLibraries(let ids):

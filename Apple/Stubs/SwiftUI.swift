@@ -268,6 +268,9 @@ extension View {
     public func focused(_ condition: FocusState<Bool>.Binding) -> StubView { StubView() }
     public func confirmationDialog<S: StringProtocol, A: View, M: View>(_ title: S, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic,
                                                                      @ViewBuilder actions: () -> A, @ViewBuilder message: () -> M) -> StubView { StubView() }
+    public func confirmationDialog<S: StringProtocol, A: View, M: View, T>(_ title: S, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic,
+                                                                        presenting data: T?, @ViewBuilder actions: (T) -> A,
+                                                                        @ViewBuilder message: (T) -> M) -> StubView { StubView() }
     public func alert<S: StringProtocol, A: View, M: View>(_ title: S, isPresented: Binding<Bool>,
                                                          @ViewBuilder actions: () -> A, @ViewBuilder message: () -> M) -> StubView { StubView() }
 }

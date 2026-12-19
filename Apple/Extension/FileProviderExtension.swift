@@ -87,6 +87,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 guard let item = await engine.item(id) else { throw EngineError.noSuchItem(id) }
                 let dir = rt.temporaryDirectory()
                 let url = dir.appendingPathComponent(UUID().uuidString)
+                // a plain folder has no contents to fetch (259): only a package is rebuilt here
+                if item.kind == .folder, !item.isPackage {
+                    rt.log.notice("fetch of folder \(id.raw, privacy: .public) refused: a folder, not a package")
+                    throw EngineError.notAllowed("a folder")
+                }
                 if item.kind == .folder {
                     // only a package is fetched as a whole: its tree, rebuilt in a directory (finding 250;
                     // Apple DTS: a directory URL is a supported package handoff)
@@ -197,8 +202,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 handedOff = true
                 let file = body
                 let item = try await rt.track {
+                    // as the system hands it over (259): a package only when its type says so or contents came
                     try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: file, mtime: mtime,
-                                            template: template, progress: { n in progress.completedUnitCount += n })
+                                            template: template, systemPackage: isFolder ? ((type?.conforms(to: .package) ?? false) || url != nil) : nil,
+                                            progress: { n in progress.completedUnitCount += n })
                 }
                 if !local.isEmpty { try? await engine.setLocalMetadata(item.id, local) }
                 // Fields the server can't keep are reported as handled so the system stops retrying them.

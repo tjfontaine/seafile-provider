@@ -193,20 +193,37 @@ public actor ChangeWatcher {
         return interval * min(1 << min(failures, 4), maxPollBackoff)
     }
 
+    /// Polls failed in a row, and the wait before the next one. The wait ends early, and the count starts
+    /// over, as soon as the server is known to answer again (finding 266, Mac VERIFY 166: recovery sat out
+    /// the whole 480 s backoff after the server came back): push connected, or another request answered.
+    private var pollFailures = 0
+    private var pollNap: Task<Void, Never>?
+
     private func pollLoop() async {
-        var failures = 0
         var last: Duration?
         while !Task.isCancelled {
-            failures = await pollOnce() ? 0 : failures + 1
-            let d = Self.pollDelay(pollInterval, push: mode == .push, failures: failures)
-            if d != last { pollLog?(Self.pollLine(d, push: mode == .push, failures: failures)); last = d }
-            try? await Task.sleep(for: d)
+            pollFailures = await pollOnce() ? 0 : pollFailures + 1
+            let d = Self.pollDelay(pollInterval, push: mode == .push, failures: pollFailures)
+            if d != last { pollLog?(Self.pollLine(d, push: mode == .push, failures: pollFailures)); last = d }
+            let nap = Task { _ = try? await Task.sleep(for: d) }
+            pollNap = nap
+            await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+            pollNap = nil
         }
+    }
+
+    /// The server answered another request: a backed-off poll runs now (266). Nothing changes while
+    /// polls succeed.
+    public func serverAnswered() {
+        guard pollFailures > 0 else { return }
+        pollFailures = 0
+        pollNap?.cancel()
     }
 
     private func setMode(_ m: Mode) {
         guard m != mode else { return }
         mode = m
+        if m == .push { serverAnswered() } // push connected: the server is back (266)
         continuation?.yield(.modeChanged(m))
     }
 

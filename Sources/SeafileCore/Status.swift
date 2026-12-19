@@ -61,9 +61,14 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .signInNeeded: return "Sign in again to keep your files up to date."
         case .caseTwin: return "“\(name)” has a neighbour whose name differs only in upper and lower case, so this Mac can’t rename it. Rename one of them in the web interface."
         case .refusedHere:
-            return detail == Refusal.Why.topLevel.rawValue
-                ? "“\(name)” stays on this Mac: only libraries can be at the top level. Move it into a library."
-                : "“\(name)” stays on this Mac: this server doesn't accept emoji in folder names yet. Rename it without them."
+            switch detail {
+            case Refusal.Why.topLevel.rawValue:
+                return "“\(name)” stays on this Mac: only libraries can be at the top level. Move it into a library."
+            case Refusal.Why.fileNameRefused.rawValue: // the noun by kind (finding 265)
+                return "“\(name)” keeps its old name on the server: this server doesn't accept emoji in file names yet. Rename it without them."
+            default:
+                return "“\(name)” stays on this Mac: this server doesn't accept emoji in folder names yet. Rename it without them."
+            }
         }
     }
 }
@@ -100,11 +105,14 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
         var s: String
         switch state {
         case .upToDate: s = "Up to date"
-        case .syncing: s = activeTransfers > 0 ? "Syncing \(Wording.count(activeTransfers, "item"))" : "Syncing"
+        // what is waiting, not only what transfers this moment (261: "Syncing 1 item" for 30 files)
+        case .syncing:
+            let n = max(activeTransfers, pendingUploads)
+            s = n > 0 ? "Syncing \(Wording.count(n, "item"))" : "Syncing"
         case .offline: s = "Can't reach the server" // the Mac may be online while the server is down (finding 137)
         case .signedOut: return "Signed out"
         case .paused: s = "Paused"
-        case .error: s = message ?? "Can't sync right now"
+        case .error: s = message.flatMap { $0.isEmpty ? nil : $0 } ?? "Can't sync right now"
         }
         if pendingUploads > 0 && state != .syncing && state != .error { s += ", \(Wording.count(pendingUploads, "item")) waiting to upload" }
         if state == .offline, let l = lastSync { s += ". Last synced " + RelativeTime.ago(l, now: now) + "." }
@@ -185,6 +193,12 @@ extension SyncEngine {
         var message: String?
         // every waiting write has failed more than once and none is running: not "Syncing" (finding 201)
         if state == .syncing, active == 0, let m = Self.stuckMessage(open, running: executing) { state = .error; message = m }
+        // nothing else waits and writes failed for good (quota, read-only...: their rows): "Can't upload",
+        // not "Up to date", which the app showed as "Can't reach the server" (finding 263, VERIFY 135b)
+        let failedForGood = all.filter { $0.state == .failed }
+        if state == .upToDate, pending == 0, active == 0, !failedForGood.isEmpty, let m = Self.stuckMessage(failedForGood, running: executing) {
+            state = .error; message = m
+        }
         // nothing else waits and the only writes left were refused here: not "Up to date", and not the
         // system's "Syncing" for good (finding 252, Mac VERIFY 137)
         if state == .upToDate || state == .syncing, pending == 0, active == 0, let m = Self.refusedMessage(look) { state = .error; message = m }
@@ -198,7 +212,8 @@ extension SyncEngine {
     static func refusedMessage(_ look: [NeedsALookItem]) -> String? {
         let refused = look.filter { $0.kind == .refusedHere }
         guard !refused.isEmpty else { return nil }
-        let whys = Set(refused.map(\.detail))
+        // a folder's and a file's refused name are one reason here (265)
+        let whys = Set(refused.map { $0.detail == Refusal.Why.fileNameRefused.rawValue ? Refusal.Why.nameRefused.rawValue : $0.detail })
         let why = whys.count > 1 ? "see Needs a look"
             : whys.first == Refusal.Why.topLevel.rawValue ? "only libraries can be at the top level" : "the server doesn't accept a name"
         return "Can't upload \(Wording.count(refused.count, "item")) (\(why))"

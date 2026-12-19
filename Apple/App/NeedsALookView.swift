@@ -65,15 +65,17 @@ struct NeedsALookRow: View {
             if item.confirmation(for: a) != nil { confirming = a } else { act(a) }
         }))
         .accessibilityIdentifier(A11yID.NeedsALook.item(item.id))
+        // The action is the dialog's `presenting` data (finding 267, Mac VERIFY 136: the first real click on
+        // Don't Upload closed the dialog without acting). Apple: the data "should not change after the
+        // presentation occurs", and "all actions in a confirmation dialog will dismiss the dialog after the
+        // action runs", so the buttons no longer clear the state their own content is built from.
         .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-                            titleVisibility: .visible) {
-            if let a = confirming, let c = confirmation {
-                Button(c.confirm, role: .destructive) { confirming = nil; act(a) }
-                    .accessibilityIdentifier(A11yID.NeedsALook.confirmDontUpload)
-                Button("Cancel", role: .cancel) { confirming = nil }
-            }
-        } message: {
-            Text(confirmation?.message ?? "")
+                            titleVisibility: .visible, presenting: confirming) { a in
+            Button(item.confirmation(for: a)?.confirm ?? a.title, role: .destructive) { act(a) }
+                .accessibilityIdentifier(A11yID.NeedsALook.confirmDontUpload)
+            Button("Cancel", role: .cancel) {}
+        } message: { a in
+            Text(item.confirmation(for: a)?.message ?? "")
         }
     }
 

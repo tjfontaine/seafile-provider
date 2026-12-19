@@ -8,7 +8,7 @@ import Foundation
 /// for a rename), shown as a Needs a look row, and cleared when that item is created or renamed after
 /// all, dropped or deleted, or marked resolved.
 public struct Refusal: Codable, Sendable, Equatable {
-    public enum Why: String, Codable, Sendable { case topLevel, nameRefused }
+    public enum Why: String, Codable, Sendable { case topLevel, nameRefused, fileNameRefused } // nameRefused: a folder's name
     public var key: String
     public var why: Why
     public var library: String       // its name; "" at the top level
@@ -56,5 +56,29 @@ extension SyncEngine {
         let list = await refusals()
         let left = list.filter { !keys.contains($0.key) }
         if left.count != list.count { await saveRefusals(left) }
+    }
+}
+
+/// Refused-here rows whose item the person removed (finding 260, Mac VERIFY 165: `rm -r` of refused
+/// top-level items left their rows for good). The system never had those items, so it tells the
+/// extension nothing when they go. The app looks for each under the domain's folder in Finder
+/// (`getUserVisibleURL(for: .rootContainer)`, which does not materialize what it touches) and dismisses
+/// a row whose item is gone while the folder that held it is there. If that folder can't be seen, the row
+/// stays.
+public enum RefusalSweep {
+    /// Where the row's item is under the domain's folder: the top level for a library-less row, else
+    /// the library's folder (named by the library) and the row's path.
+    public static func url(_ row: NeedsALookItem, root: URL) -> URL {
+        var u = row.library.isEmpty ? root : root.appendingPathComponent(row.library)
+        for part in row.path.split(separator: "/") { u.appendPathComponent(String(part)) }
+        return u
+    }
+
+    /// The ids of refused-here rows to dismiss.
+    public static func gone(_ rows: [NeedsALookItem], root: URL, exists: (URL) -> Bool) -> [String] {
+        rows.filter { $0.kind == .refusedHere }.compactMap { r in
+            let u = url(r, root: root)
+            return !exists(u) && exists(u.deletingLastPathComponent()) ? r.id : nil
+        }
     }
 }

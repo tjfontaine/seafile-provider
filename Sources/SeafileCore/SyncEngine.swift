@@ -32,6 +32,9 @@ public struct ProviderItem: Sendable, Equatable {
     public var favoriteRank: Int64?
     /// A kept-both copy of an open conflict: the only items "Why Is There a Copy?" shows on (finding 130).
     public var keptCopy = false
+    /// A directory the system keeps as one document (finding 257), as this side decided it; never one the
+    /// system made as a folder (259). The extension types it from this, not from the name alone.
+    public var isPackage = false
     public var isDirectory: Bool { kind != .file }
     public var localMetadata: StateStore.LocalMetadata {
         .init(tagData: tagData, lastUsedDate: lastUsedDate, favoriteRank: favoriteRank)
@@ -122,6 +125,7 @@ public actor SyncEngine {
         for l in try await store.libraries() { libraries[l.id] = l }
         for t in try await store.trashRecords() { trashed[t.id] = t }
         for k in try await store.trashKids() { trashKids[k.id] = k } // finding 177
+        plainFolders = Set(((try? await store.meta(Self.plainFoldersKey)) ?? "").split(separator: ",").map { ItemID(raw: String($0)) })
     }
 
     func localMetadata(for id: ItemID) -> StateStore.LocalMetadata { localMeta[id] ?? .init() }
@@ -180,7 +184,19 @@ public actor SyncEngine {
     public private(set) var isPackageName: @Sendable (String) -> Bool = PackageTree.defaultIsPackageName
     public func setPackageRule(_ f: @escaping @Sendable (String) -> Bool) { isPackageName = f }
 
-    func isPackage(_ r: ItemRecord) -> Bool { r.entry.isDirectory && isPackageName(r.name) }
+    /// Directories the system created here as plain folders though their names look like packages (259:
+    /// macOS made a .photoslibrary as public.folder and sends its children as creates). Kept, so they are
+    /// answered and listed as folders from then on, after a restart too.
+    var plainFolders: Set<ItemID> = []
+    static let plainFoldersKey = "plain_folders"
+
+    func notePlainFolder(_ id: ItemID) async {
+        guard plainFolders.insert(id).inserted else { return }
+        try? await store.setMeta(Self.plainFoldersKey, plainFolders.map(\.raw).sorted().joined(separator: ","))
+        try? await store.logChanges([id]) // re-reported with its folder type
+    }
+
+    func isPackage(_ r: ItemRecord) -> Bool { r.entry.isDirectory && !plainFolders.contains(r.id) && isPackageName(r.name) }
 
     /// A digest of what is inside the package: each path below it with its object id.
     func packageVersion(_ r: ItemRecord) -> Data {
@@ -208,7 +224,7 @@ public actor SyncEngine {
         item.keptCopy = !r.entry.isDirectory && keptCopies.contains(KeptCopies.key(repo: r.repo, path: r.path))
         // a package's version is its contents' (257): an edit inside changes it, so the system fetches it
         // again; the folder's own record is not updated when only something inside changes
-        if isPackage(r) { item.contentVersion = packageVersion(r) }
+        if isPackage(r) { item.contentVersion = packageVersion(r); item.isPackage = true }
         return item
     }
 
@@ -1184,8 +1200,22 @@ public actor SyncEngine {
     /// system keeps when it replays the call after a kill. A replay of a create the journal still holds (or
     /// finished within `replayWindow`) gets that create's item back instead of a second upload or a
     /// keep-both copy; so does the same content at the same name without a template.
+    /// `systemPackage`: for a directory, whether the system hands it over as a package (its type conforms
+    /// to com.apple.package, or contents came). False keeps it a folder whatever its name (259); nil: not
+    /// said (tests, older callers), the name decides.
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                       template: String? = nil, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+                       template: String? = nil, systemPackage: Bool? = nil, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
+                                        template: template, progress: progress)
+        guard isDirectory, systemPackage == false, made.repo != nil, made.id.libraryRepo == nil, isPackageName(name) else { return made }
+        await notePlainFolder(made.id)
+        await diagnostics.log(.info, "write", "\(made.path): a folder as the system made it, not a package",
+                              public: "create of \(made.id.raw): kept a folder as the system made it (name looks like a package)")
+        return item(made.id) ?? made
+    }
+
+    func createItem(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
+                    template: String?, progress: (@Sendable (Int64) -> Void)?) async throws -> ProviderItem {
         // The staged copy is ours from the call: removed on every throw before the journal holds it
         // (findings 49, 70), the top-level and junk refusals included.
         var journaled = false
@@ -1458,7 +1488,8 @@ public actor SyncEngine {
         do { try await checkNameAccepted(newName) } catch { // a move to another folder renames too (parking, finding 8)
             if let r = try? record(id) {
                 let (dir, _) = OperationExecutor.split(r.path)
-                await noteRefusal(Refusal(key: id.raw, why: .nameRefused, library: libraries[r.repo]?.name ?? "",
+                // a file's rename says "file names" (finding 265)
+                await noteRefusal(Refusal(key: id.raw, why: r.entry.isDirectory ? .nameRefused : .fileNameRefused, library: libraries[r.repo]?.name ?? "",
                                           path: OperationExecutor.join(dir, newName), itemID: id.raw))
             }
             throw error

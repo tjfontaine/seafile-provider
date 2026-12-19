@@ -179,6 +179,9 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    package, whose content version is a digest of its interior, and a fetch never hands over an empty
    server folder. While a create is in flight, what a sync finds at or under its path is held until it
    finishes, then added under its own parents (257).
+   What is a package follows the system, not the name: a folder the system creates as public.folder
+   (macOS 27 does this for a .photoslibrary) is a plain folder end to end, recorded per item
+   (`plain_folders`): typed public.folder, its children listed and uploaded, never fetched whole (259).
 
 ## App and extension
 
@@ -210,7 +213,7 @@ Round 2, daily use (findings 198-207):
   per path and content: the same content offered again is answered excluded-from-sync (202).
 - Only libraries the system opened are watched (notification tokens, polls); a search reads hits only
   from them, never loads a whole library, and stops when the system invalidates it; failing polls back off
-  up to 16x (206, 207). Packages (.rtfd, Pages, .band…) are directories, created and shown as such (198).
+  up to 16x, and the wait ends as soon as push connects or another request answers (206, 207, 266). Packages (.rtfd, Pages, .band…) are directories, created and shown as such (198).
 
 ### Platform limits in the app
 

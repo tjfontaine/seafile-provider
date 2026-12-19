@@ -259,7 +259,11 @@ actor ExtensionRuntime {
     func setPush(_ on: Bool) { pushConnected = on }
     /// A check that reached the server and brought us up to date, whether or not anything changed: what
     /// "Last synced" shows (finding 173: accounts with nothing to transfer never showed it).
-    func noteSynced() { lastSync = Date(); online = true; gate.succeeded() }
+    func noteSynced() {
+        lastSync = Date(); online = true; gate.succeeded()
+        // the server answered: a poll backed off while it was down runs now (finding 266)
+        if let w = watcher { Task { await w.serverAnswered() } }
+    }
     func noteError(_ e: any Error) {
         let kind = ProviderErrors.classify(e)
         switch kind {
