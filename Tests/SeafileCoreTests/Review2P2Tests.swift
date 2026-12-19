@@ -63,6 +63,45 @@ import Testing
         #expect(!fm.fileExists(atPath: root.path))
     }
 
+    // 240: requests that need an endpoint at the same time share one probe.
+    @Test func f240_oneProbeForConcurrentRequests() async throws {
+        final class Pings: HTTPTransport, @unchecked Sendable {
+            let n = Mutex(0)
+            func send(_ r: HTTPRequest) async throws -> HTTPResponse {
+                n.withLock { $0 += 1 }
+                try await Task.sleep(for: .milliseconds(100))
+                return HTTPResponse(status: 200, body: Data("\"pong\"".utf8))
+            }
+        }
+        let t = Pings()
+        let sel = EndpointSelector(candidates: [URL(string: "https://a.example")!], transport: t)
+        try await withThrowingTaskGroup(of: URL.self) { g in
+            for _ in 0..<20 { g.addTask { try await sel.select() } }
+            for try await u in g { #expect(u.host == "a.example") }
+        }
+        #expect(t.n.withLock { $0 } == 1)
+        await sel.invalidate()
+        _ = try await sel.select()
+        #expect(t.n.withLock { $0 } == 2)
+    }
+
+    // 235: a sealed inbox line copied and appended again is not taken a second time.
+    @Test func f235_inboxLineTakenOnce() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("r2-235-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let inbox = CommandInbox(directory: dir, accountID: "acct", seal: ConfigSeal(key: Array(repeating: 7, count: 32)))
+        try inbox.post(.syncNow)
+        let line = try Data(contentsOf: inbox.url)
+        #expect(inbox.drain() == [.syncNow])
+        try line.write(to: inbox.url) // the copied line, replayed
+        #expect(inbox.drain().isEmpty)
+        try inbox.post(.syncNow) // a new post of the same command is taken
+        #expect(inbox.drain() == [.syncNow])
+        // and a fresh inbox object (the extension relaunched) still remembers
+        try line.write(to: inbox.url)
+        #expect(CommandInbox(directory: dir, accountID: "acct", seal: ConfigSeal(key: Array(repeating: 7, count: 32))).drain().isEmpty)
+    }
+
     // 236: an import reads only regular files reached without following a link.
     @Test func f236_importFollowsNoLinks() throws {
         let fm = FileManager.default
@@ -223,6 +262,17 @@ struct Review2P2ScratchTests {
             #expect(try await e.delete(two, baseContentVersion: nil) == false)
             env.hooks.clear()
             #expect(try await R.content(env, "/two/theirs.txt") == Data("t".utf8))
+        }
+    }
+
+    // 242: a name with a quote or a backslash is stored as it is, not with "%22".
+    @Test func f242_quoteInAFileName() async throws {
+        try await R.withEngine("r2-242") { env in
+            for name in ["say \"hi\".txt", "back\\slash.txt"] {
+                let made = try await env.engine.create(in: env.lib, name: name, isDirectory: false, stagedFile: try R.stage(env, Data("q".utf8)), mtime: nil)
+                #expect(made.filename == name)
+                #expect(try await env.other.dirent(env.repo, path: "/" + name)?.name == name)
+            }
         }
     }
 

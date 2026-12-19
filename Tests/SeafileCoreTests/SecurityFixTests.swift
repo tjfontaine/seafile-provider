@@ -339,6 +339,18 @@ import Synchronization
         }
     }
 
+    /// 241: closing the sign-in sheet ends the polling at once, not after ten minutes.
+    @Test func f241_closedSheetEndsPolling() async throws {
+        let t = Self.ssoTransport(link: "https://seafile.example.org/client-sso/abc123/") { HTTPResponse(status: 200, body: Data(#"{"status":"waiting"}"#.utf8)) }
+        let flow = SignInFlow(transport: t, credentials: InMemoryCredentialStore())
+        let a = AccountConfig(displayName: "S", primaryURL: home, username: "u", deviceName: "d")
+        let start = ContinuousClock.now
+        await #expect(throws: CancellationError.self) {
+            _ = try await flow.signInWithSSO(a, timeout: .seconds(30), pollEvery: .milliseconds(5), endsWhenClosed: true) { _ in } // closed at once
+        }
+        #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
     // MARK: 26 (part): the scratch guard parses the host
 
     @Test(arguments: ["http://127.0.0.1:80@evil.example/", "http://127.0.0.1:8090.evil.example/", "https://127.0.0.1:8090/",

@@ -91,7 +91,7 @@ enum DomainController {
                         guard let registered else { break }
                         // the same identifier and name as registered: its folder keeps its path (181)
                         let again = DomainFormat.reRegistration(registeredID: registered.identifier.rawValue, registeredName: registered.displayName, account: a)
-                        log.notice("domain upgrade: removeAndAdd \(again.id, privacy: .public) as \(again.name, privacy: .public)")
+                        log.notice("domain upgrade: removeAndAdd \(again.id, privacy: .public) as \(again.name, privacy: .private)") // the name holds the username and host (233)
                         let kept = try await NSFileProviderManager.remove(registered, mode: .preserveDirtyUserData)
                         // the system returned a folder every time on the Mac although nothing was pending
                         // (finding 184): an empty one is removed, one with files is left and shown

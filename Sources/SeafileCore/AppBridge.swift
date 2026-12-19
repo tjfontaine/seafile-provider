@@ -119,18 +119,44 @@ public struct CommandInbox: Sendable {
             data.append(contentsOf: buf[0..<n])
         }
         guard ftruncate(fd, 0) == 0 else { return [] } // not emptied: leave it for the next drain rather than run twice
-        return data.split(separator: 0x0A).compactMap { decode(Data($0), now: now) }
+        // a sealed line is taken once (finding 235: a copied line could be appended again within the
+        // window): the seals taken in the window are kept beside the inbox, under the same lock
+        var seen = loadSeen(now: now)
+        let out: [AppCommand] = data.split(separator: 0x0A).compactMap { raw in
+            guard let (c, mac) = decode(Data(raw), now: now) else { return nil }
+            if let mac {
+                guard seen[mac] == nil else { return nil }
+                seen[mac] = now.timeIntervalSince1970
+            }
+            return c
+        }
+        if seal != nil { saveSeen(seen) }
+        return out
     }
 
-    func decode(_ line: Data, now: Date) -> AppCommand? {
+    var seenURL: URL { url.appendingPathExtension("seen") }
+
+    func loadSeen(now: Date) -> [String: Double] {
+        guard seal != nil, let d = try? Data(contentsOf: seenURL),
+              let m = try? JSONDecoder().decode([String: Double].self, from: d) else { return [:] }
+        return m.filter { now.timeIntervalSince1970 - $0.value <= Self.replayWindow * 2 }
+    }
+
+    func saveSeen(_ m: [String: Double]) {
+        guard let d = try? JSONEncoder().encode(m) else { return }
+        try? d.write(to: seenURL, options: .atomic)
+    }
+
+    /// The command, and the seal that vouched for it (nil for an unsealed line).
+    func decode(_ line: Data, now: Date) -> (AppCommand, String?)? {
         if let env = try? JSONDecoder().decode(SealedEnvelope.self, from: line) {
             let payload = Data(env.payload.utf8)
             guard let seal, seal.verify(payload, mac: env.mac), let s = try? JSONDecoder().decode(Signed.self, from: payload),
                   abs(now.timeIntervalSince1970 - s.t) <= Self.replayWindow else { return nil }
-            return s.c
+            return (s.c, env.mac)
         }
         guard acceptUnsealed else { return nil }
-        return try? JSONDecoder().decode(AppCommand.self, from: line)
+        return (try? JSONDecoder().decode(AppCommand.self, from: line)).map { ($0, nil) }
     }
 }
 

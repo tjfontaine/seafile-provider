@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One Seafile account = one File Provider domain. Stored as JSON in the shared App Group container so
 /// the app and the extension read the same thing; the token lives in the keychain (CredentialStore).
@@ -214,15 +215,21 @@ public actor SignInFlow {
 
     /// SSO: `open` shows the link (ASWebAuthenticationSession on the Mac) and returns when the person
     /// closes it or it is cancelled; meanwhile we poll. Gives up after `timeout`.
+    /// `endsWhenClosed`: `open` returns when the person closes the sign-in sheet (the app's
+    /// ASWebAuthenticationSession), and the polling stops then with CancellationError (finding 241: it went
+    /// on for up to ten minutes after the sheet was gone).
     public func signInWithSSO(_ account: AccountConfig, timeout: Duration = .seconds(600), pollEvery: Duration = .seconds(2),
+                              endsWhenClosed: Bool = false,
                               open: @escaping @Sendable (URL) async -> Void) async throws -> SeafileClient {
         let c = client(for: account)
         let (url, poll) = try await c.clientSSOLink()
-        let opener = Task { await open(Self.device(account).ssoLink(url)) }
+        let closed = Mutex(false)
+        let opener = Task { await open(Self.device(account).ssoLink(url)); closed.withLock { $0 = true } }
         defer { opener.cancel() }
         let clock = ContinuousClock(), deadline = clock.now + timeout
         while clock.now < deadline {
             try Task.checkCancellation()
+            if endsWhenClosed, closed.withLock({ $0 }) { throw CancellationError() }
             do {
                 if let token = try await c.pollClientSSO(poll) {
                     try credentials.write(account.credentialKey, token)

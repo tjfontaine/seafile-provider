@@ -334,7 +334,7 @@ final class AppModel {
             } else {
                 let sso = self.sso
                 defer { sso.close() } // also when sign-in fails or is cancelled (review finding 25)
-                client = try await flow.signInWithSSO(account) { url in await sso.open(url) }
+                client = try await flow.signInWithSSO(account, endsWhenClosed: true) { url in await sso.open(url) } // 241
             }
         } catch { throw OnboardingFailure(.signIn, error) }
         // each step says what failed (finding 76): before, every failure read "Sign-in failed"
@@ -348,7 +348,7 @@ final class AppModel {
                                         folder: { a in
                                             // the folder the system really made (Mac re-test 93b); logged so the Mac can check it
                                             let name = await DomainController.rootURL(a)?.lastPathComponent
-                                            Self.log.notice("new domain folder: \(name ?? "unknown", privacy: .public)")
+                                            Self.log.notice("new domain folder: \(name ?? "unknown", privacy: .private)")
                                             return name
                                         },
                                         removeDomain: { a in _ = try? await DomainController.remove(a) })

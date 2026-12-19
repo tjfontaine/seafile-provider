@@ -280,7 +280,9 @@ enum Multipart {
         func s(_ x: String) { d.append(contentsOf: Array(x.utf8)) }
         for (k, v) in fields { s("--\(b)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n") }
         if let (fileName, content) = file {
-            let safe = fileName.replacingOccurrences(of: "\"", with: "%22").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+            // a quoted-string: backslash and quote escaped (finding 242: "%22" was stored literally)
+            let safe = fileName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
             s("--\(b)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n")
             d.append(content)
             s("\r\n")

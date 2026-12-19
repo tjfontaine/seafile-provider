@@ -33,11 +33,23 @@ public actor EndpointSelector {
     /// Forget the choice (call on a transport failure or an NWPathMonitor path change).
     public func invalidate() { chosen = nil; chosenAt = nil }
 
+    /// The probe running now: every caller waits for the same one (finding 240: after an invalidate each
+    /// concurrent request started its own, a burst of pings per request in flight).
+    private var probing: Task<URL, any Error>?
+
     public func select() async throws -> URL {
         if let chosen {
             let onFallback = chosen != candidates[0]
             if !onFallback || chosenAt.map({ ContinuousClock.now - $0 < preferPrimaryAfter }) == true { return chosen }
         }
+        if let probing { return try await probing.value }
+        let p = Task { try await self.probe() }
+        probing = p
+        defer { probing = nil }
+        return try await p.value
+    }
+
+    private func probe() async throws -> URL {
         let t = transport, timeout = probeTimeout, policy = policy
         let ok = await withTaskGroup(of: (Int, Bool, Int).self) { group in
             for (i, base) in candidates.enumerated() {
