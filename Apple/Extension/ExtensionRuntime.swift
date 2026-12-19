@@ -111,9 +111,19 @@ actor ExtensionRuntime {
         let client = account.makeClient(transport: transport, credentials: keychain)
         let store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path)
         // the engine's events go to the unified log too (finding 204: the default Diagnostics had no sink).
-        // Categories and levels are public; messages may hold names, so they stay private there.
+        // Categories and levels are public; messages may hold names, so they stay private there, except
+        // the ones the engine marks public (lifecycle lines with op ids only, finding 246c).
         let elog = Logger(subsystem: AppGroup.bundlePrefix, category: "engine")
         let diagnostics = Diagnostics(sink: { e in
+            if let p = e.publicText {
+                switch e.level {
+                case .error: elog.error("\(e.category, privacy: .public): \(p, privacy: .public)")
+                case .warning: elog.warning("\(e.category, privacy: .public): \(p, privacy: .public)")
+                case .info: elog.notice("\(e.category, privacy: .public): \(p, privacy: .public)")
+                case .debug: elog.debug("\(e.category, privacy: .public): \(p, privacy: .public)")
+                }
+                return
+            }
             switch e.level {
             case .error: elog.error("\(e.category, privacy: .public): \(e.message, privacy: .private)")
             case .warning: elog.warning("\(e.category, privacy: .public): \(e.message, privacy: .private)")

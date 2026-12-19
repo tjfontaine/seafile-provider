@@ -1,7 +1,23 @@
+import Synchronization
 /// File Provider domains: one per account. Adding the domain makes Finder show "Seafile - <name>" under
 /// Locations; removing it removes the local replica (files not yet uploaded are kept by the system).
 enum DomainController {
     static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "domain")
+    /// Whether a failed domain list was logged already: once per launch, not at every look (finding 246b).
+    static let listFailureLogged = Mutex(false)
+
+    /// The registered domains, or nil when the system can't list them. That is logged once, publicly, with
+    /// the error's code: a stale registration (an old build's DerivedData) broke the list on a Mac with
+    /// FP -2001/-2014, and reconcile and upgrade then stopped without a word while the menu said Up to date
+    /// (finding 246b).
+    static func registered(_ step: String) async -> [NSFileProviderDomain]? {
+        do { return try await NSFileProviderManager.domains() } catch {
+            if listFailureLogged.withLock({ let first = !$0; $0 = true; return first }) {
+                log.error("domains could not be listed (\(step, privacy: .public)): \(Redact.code(error), privacy: .public)")
+            }
+            return nil
+        }
+    }
 
     static func add(_ account: AccountConfig) async throws {
         let d = account.domain
@@ -36,8 +52,10 @@ enum DomainController {
     /// Makes sure every account has its domain (after an update or a reset). A domain is removed only
     /// when its account is positively gone (DomainReconcile), and then with its unsynced edits kept.
     /// `accounts` is nil when the accounts file could not be read: then nothing is removed.
-    static func reconcile(_ accounts: [AccountConfig]?) async {
-        guard let have = try? await NSFileProviderManager.domains() else { return }
+    /// Returns the problem to show when the domains could not be listed (finding 246b); nil otherwise.
+    @discardableResult
+    static func reconcile(_ accounts: [AccountConfig]?) async -> AppProblem? {
+        guard let have = await registered("reconcile") else { return .domainsUnlisted }
         // the app's name follows the registered domain's (finding 99): Finder's name and folder are the truth
         for a in DomainNaming.followRegistered(accounts ?? [], registered: Dictionary(have.map { ($0.identifier.rawValue, $0.displayName) }, uniquingKeysWith: { a, _ in a })) {
             do { try AppGroup.accounts.upsert(a); log.info("reconcile: account name follows its domain") }
@@ -48,6 +66,7 @@ enum DomainController {
         for d in have where plan.remove.contains(d.identifier.rawValue) {
             _ = try? await NSFileProviderManager.remove(d, mode: .preserveDirtyUserData)
         }
+        return nil
     }
 
     /// Brings domains made by an older build up to date, once per format (finding 82; DomainFormat in
@@ -63,7 +82,8 @@ enum DomainController {
     @discardableResult
     static func upgrade(_ accounts: [AccountConfig]?) async -> [AppProblem] {
         var shown: [AppProblem] = []
-        guard let accounts, let have = try? await NSFileProviderManager.domains() else { return shown }
+        guard let accounts else { return shown }
+        guard let have = await registered("upgrade") else { return [.domainsUnlisted] }
         let defaults = UserDefaults.standard
         for a in accounts {
             let key = DomainFormat.key(a.id), resetKey = DomainFormat.escalatedKey(a.id)

@@ -51,9 +51,10 @@ final class AppModel {
         }
         Task { [weak self] in
             guard let self else { return }
-            await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
+            // a domain list the system can't give is shown, not passed over as Up to date (finding 246b)
+            let unlisted = await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
             // older domains (finding 82); a folder macOS kept meanwhile is shown in the menu (finding 184)
-            if let kept = await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()).first { problem = kept }
+            if let kept = await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()).first ?? unlisted { problem = kept }
             self.reload() // names may have followed their domains (finding 99)
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110)

@@ -653,6 +653,8 @@ public struct AppProblem: Sendable, Equatable {
     public static let keychain = AppProblem("Seafile couldn't set up its keychain item. Quit Seafile and open it again.")
     public static let signOut = AppProblem("Signed out on this Mac, but the server couldn't be reached to end this Mac's sign-in.")
     public static func importFailed(_ reason: String) -> AppProblem { AppProblem("The import couldn't start: \(reason).") }
+    /// macOS couldn't list the File Provider domains, so they were neither checked nor updated (finding 246b).
+    public static let domainsUnlisted = AppProblem("macOS couldn't list Seafile's locations in Finder, so they weren't checked. Quit Seafile and open it again; if this stays, restart the Mac.")
 }
 
 // MARK: reaching the server (finding 137)

@@ -98,6 +98,11 @@ public actor SyncEngine {
     /// Whether the server has stable file ids, and when that was checked (finding 186).
     var fileIDSupport: (on: Bool, at: ContinuousClock.Instant)?
     var caseFolding: [RepoID: (on: Bool, at: ContinuousClock.Instant)] = [:]
+    /// The write each running entry is doing, by op id, so one can be stopped from outside its caller: a
+    /// create whose file the person deleted while it uploaded (VERIFY 132, finding 246).
+    var running: [String: Task<WriteOutcome, any Error>] = [:]
+    /// Cancelled creates being settled now (one settlement each).
+    var settling: Set<String> = []
     /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
     var relisting: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
@@ -865,7 +870,7 @@ public actor SyncEngine {
             let probe = e
             ctx.relocate = { [weak self] in await self?.relocate(probe) }
             var out: WriteOutcome
-            do { out = try await executor.execute(e, ctx) }
+            do { out = try await stoppable(e, ctx) }
             catch ExecutorError.moved(let p) {
                 // the item was renamed or moved on the server before any sync told us (finding 190b)
                 await diagnostics.log(.info, "write", "\(e.path) is now \(p) on the server; the \(e.kind.rawValue) follows it")
@@ -874,7 +879,7 @@ public actor SyncEngine {
                 try await store.journalUpdate(e)
                 onJournalChange?()
                 ctx.relocate = nil // once
-                out = try await executor.execute(e, ctx)
+                out = try await stoppable(e, ctx)
             }
             e.uploadSession = nil // committed: the session is spent
             try await finish(&e, out)
@@ -899,6 +904,17 @@ public actor SyncEngine {
             }
             throw error
         }
+    }
+
+    /// The executor's run of one entry, as its own task recorded in `running`: cancelled when the caller
+    /// is, and by `dropCreate` (finding 246), whichever task called run (a create, or recovery after a
+    /// relaunch).
+    func stoppable(_ e: JournalEntry, _ ctx: OperationExecutor.Context) async throws -> WriteOutcome {
+        let executor = self.executor
+        let t = Task { try await executor.execute(e, ctx) }
+        running[e.opID] = t
+        defer { running[e.opID] = nil }
+        return try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
     }
 
     /// The entry, aimed at where its item is now. A rename or move on the server since the entry was
@@ -1152,7 +1168,8 @@ public actor SyncEngine {
             throw EngineError.excludedFromSync
         }
         if let prior = try await replayed(repo: repo, path: path, isDirectory: isDirectory, expected: expected, template: template) {
-            await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept")
+            await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept",
+                                  public: "create repeated by the system; the existing item \(prior.id.raw) kept")
             return prior
         }
         var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
@@ -1167,7 +1184,7 @@ public actor SyncEngine {
             // pending, recovery uploaded it later and the deleted file came back (finding 210): settle it
             // now, outside the cancelled task, and keep it only if the server already has it.
             let opID = e.opID
-            await Task { await self.settleCancelledCreate(opID) }.value
+            _ = await Task { await self.settleCancelledCreate(opID) }.value
             throw error
         }
         switch out {
@@ -1179,16 +1196,64 @@ public actor SyncEngine {
     /// A create the system cancelled: done if it landed on the server (it is there; nothing of the
     /// person's is deleted), otherwise cancelled and its staged copy removed, so no recovery sends it
     /// later. A replay of the create by the system starts afresh (finding 210).
-    func settleCancelledCreate(_ opID: String) async {
-        guard !shutDown, var e = try? await store.journalEntry(opID), e.state == .pending, !executing.contains(opID) else { return }
+    @discardableResult
+    func settleCancelledCreate(_ opID: String, why: String = "cancelled by the system") async -> DroppedCreate {
+        guard !shutDown, !settling.contains(opID), var e = try? await store.journalEntry(opID), e.state == .pending || e.state == .sent,
+              !executing.contains(opID) else { return .none }
+        settling.insert(opID)
+        defer { settling.remove(opID) }
         if let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec {
             try? await finish(&e, out)
-            await diagnostics.log(.info, "write", "\(e.path): create cancelled by the system after it landed; kept")
-            return
+            // the public line carries the op id only, no names (VERIFY checks read it, 246c)
+            await diagnostics.log(.info, "write", "\(e.path): create \(why) after it landed; kept",
+                                  public: "create \(Self.opTag(opID)) \(why) after it landed; kept")
+            return .landed(e.itemID)
         }
-        e.state = .cancelled; e.lastError = "cancelled by the system"; e.updated = Date()
+        // an upload session the server holds for it goes too: its bytes are never committed (246)
+        if let sid = e.uploadSession {
+            await client.cancelUploadSession(e.repo, dir: OperationExecutor.split(e.path).dir, id: sid)
+            e.uploadSession = nil
+        }
+        e.state = .cancelled; e.lastError = why; e.updated = Date()
         try? await closed(e, removeStaged: true)
-        await diagnostics.log(.info, "write", "\(e.path): create cancelled by the system; not sent")
+        await diagnostics.log(.info, "write", "\(e.path): create \(why); not sent", public: "create \(Self.opTag(opID)) \(why); not sent")
+        return .notSent
+    }
+    static func opTag(_ opID: String) -> String { String(opID.prefix(12)) }
+
+    public enum DroppedCreate: Sendable, Equatable {
+        case none            // no create of that item is open: nothing to do
+        case notSent         // stopped before the server had it; nothing is on the server
+        case landed(ItemID)  // the server had it already: the caller deletes or trashes it as asked
+    }
+
+    /// The person deleted, or moved to the Trash, a file whose create had not finished (VERIFY 132,
+    /// finding 246). The system knows the item only by the create's template identifier then, and asks
+    /// again with that one (a create into the Trash, or a delete). The running upload is stopped (no more
+    /// bytes, no commit), its upload session dropped on the server, and the create closed. A create the
+    /// server finished first is reported as landed, for the caller to delete as asked.
+    public func dropCreate(template: String) async -> DroppedCreate {
+        guard let entries = try? await store.journal(templateID: template) else { return .none }
+        var result = DroppedCreate.none
+        for e in entries where [.createFile, .createDirectory].contains(e.kind) {
+            switch e.state {
+            case .pending, .sent:
+                running[e.opID]?.cancel()
+                while executing.contains(e.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
+                // settled here, or by the cancelled create's own caller at the same moment (finding 210's path)
+                await settleCancelledCreate(e.opID, why: "dropped: deleted before it finished")
+                while settling.contains(e.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
+                switch try? await store.journalEntry(e.opID)?.state {
+                case .cancelled?: if result == .none { result = .notSent }
+                case .done?: result = .landed(e.itemID)
+                default: break
+                }
+            case .done where Date().timeIntervalSince(e.updated) < Self.replayWindow:
+                if result == .none, map.record(e.itemID) != nil { result = .landed(e.itemID) }
+            default: break
+            }
+        }
+        return result
     }
 
     /// How long a finished create still answers a replay of itself that carries no template (finding 81).

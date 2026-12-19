@@ -158,6 +158,22 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     return
                 }
                 if mayExist { rt.log.info("re-import with content: matched by name and content, else created") }
+                // A create into the Trash with the template of a create still under way: the person moved
+                // the file to the Trash while it uploaded (VERIFY 132, finding 246). That upload stops and
+                // is not committed; the file stays in Finder's Trash on this Mac only. If the server had it
+                // already, it goes to the library trash as any Move to Trash.
+                if parent == .trash {
+                    switch await engine.dropCreate(template: template) {
+                    case .none: break // nothing of ours: refused below, as before (finding 175)
+                    case .notSent:
+                        rt.log.notice("create into the Trash: the upload under way was stopped, not sent")
+                        throw EngineError.excludedFromSync
+                    case .landed(let id):
+                        rt.log.notice("create into the Trash: it had landed; moved to the library trash: \(id.raw, privacy: .public)")
+                        let t = try await rt.track { try await engine.trash(id) }
+                        done.value(FileProviderItem(t), [], false, nil); rt.signalWorkingSetSoon(); return
+                    }
+                }
                 // never fail a create for a missing staged body while the system's URL is there (finding 81)
                 if let s = body, let url { body = try rt.staging.ensure(s, from: url) }
                 handedOff = true
@@ -270,7 +286,18 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     done.value(NSFileProviderError(.deletionRejected) as NSError)
                     rt.signalWorkingSetSoon(); return
                 }
-                guard await engine.item(id) != nil else { done.value(nil); return } // already gone
+                guard await engine.item(id) != nil else {
+                    // not ours yet: perhaps a create still under way, which the system names by its template
+                    // (finding 246). It is stopped and not committed; one the server finished goes.
+                    switch await engine.dropCreate(template: identifier.rawValue) {
+                    case .none: break
+                    case .notSent: rt.log.notice("delete of a create under way: stopped, not sent")
+                    case .landed(let landed):
+                        rt.log.notice("delete of a create that had landed: \(landed.raw, privacy: .public)")
+                        _ = try await rt.track { try await engine.delete(landed, baseContentVersion: nil, recursive: recursive) }
+                    }
+                    done.value(nil); return // already gone
+                }
                 // logged publicly with the time, so a delete can be set against what Finder showed (161)
                 let inTrash = await engine.isTrashed(id)
                 rt.log.notice("delete requested: \(id.raw, privacy: .public) trashed=\(inTrash) recursive=\(recursive)")

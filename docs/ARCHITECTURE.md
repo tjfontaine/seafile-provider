@@ -156,7 +156,10 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    cancelled under a new write (195). A write that finds nothing at its path asks where the item is (the
    fork's file id, else a sync) before re-creating it or calling a delete done (190b). Of two names that
    differ only in case, a rename that only makes room for the other is not applied (answered with the
-   server's name, noted in Needs a look); a name the person chose is (196, 196b).
+   server's name, noted in Needs a look); a name the person chose is (196, 196b). A create the person
+   deletes before it finishes (the system then asks again by the create's template identifier: a create
+   into the Trash, or a delete) is stopped wherever it runs, its upload session deleted on the server, and
+   closed as not sent; one the server already finished is deleted as asked (246).
 
 ## App and extension
 

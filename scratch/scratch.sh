@@ -84,8 +84,9 @@ EOT
 stop) dc stop ;;  # keep data and secrets; "up" starts it again
 down) dc down -v; rm -f "$envf" ;;
 env) . "$envf"; echo "export SEAFILE_TEST_URL=http://127.0.0.1:$SCRATCH_PORT SEAFILE_TEST_USER=$SEAFILE_ADMIN_EMAIL SEAFILE_TEST_PASSWORD=$SEAFILE_ADMIN_PASSWORD"
-     [ -f "$envdir/notify" ] && echo "export SEAFILE_TEST_NOTIFICATION=1"
-     [ -f "$envdir/fork" ] && echo "export SEAFILE_TEST_EXPECTED_FILE_ID=1"; true ;;
+     # each switch also clears what the other instance set, so one shell can eval either in turn
+     if [ -f "$envdir/notify" ]; then echo "export SEAFILE_TEST_NOTIFICATION=1"; else echo "unset SEAFILE_TEST_NOTIFICATION"; fi
+     if [ -f "$envdir/fork" ]; then echo "export SEAFILE_TEST_EXPECTED_FILE_ID=1"; else echo "unset SEAFILE_TEST_EXPECTED_FILE_ID"; fi ;;
 logs) dc logs --tail 100 seafile; [ -f "$envdir/notify" ] && dc logs --tail 50 notification-server; true ;;
 *) echo "usage: $0 up [--notify|--no-notify] [--fork|--stock] [--fork-tag <tag>|default] [--throttle|--no-throttle]|stop|down|env|logs" >&2; exit 2 ;;
 esac

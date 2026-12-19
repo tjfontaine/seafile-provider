@@ -8,6 +8,10 @@ public struct DiagnosticEvent: Sendable, Equatable, Codable {
     public var level: Level
     public var category: String
     public var message: String
+    /// The same event without names or paths (op ids at most), which the Mac's unified log shows in the
+    /// clear: lifecycle lines VERIFY checks read ("not sent", "kept", finding 246c). Nil: the message is
+    /// logged private there. The app's Diagnostics shows `message`.
+    public var publicText: String? = nil
 }
 
 public actor Diagnostics {
@@ -20,8 +24,10 @@ public actor Diagnostics {
         self.capacity = capacity; self.sink = sink
     }
 
-    public func log(_ level: DiagnosticEvent.Level, _ category: String, _ message: String) {
-        let e = DiagnosticEvent(time: Date(), level: level, category: category, message: Self.redact(message))
+    /// `public`: the event again without names or paths (see `DiagnosticEvent.publicText`).
+    public func log(_ level: DiagnosticEvent.Level, _ category: String, _ message: String, public publicText: String? = nil) {
+        let e = DiagnosticEvent(time: Date(), level: level, category: category, message: Self.redact(message),
+                                publicText: publicText.map(Self.redact))
         ring.append(e)
         if ring.count > capacity { ring.removeFirst(ring.count - capacity) }
         sink?(e)
