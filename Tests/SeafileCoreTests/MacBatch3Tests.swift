@@ -158,5 +158,23 @@ import Testing
         #expect(try Self.src("App/SettingsView.swift").contains("minHeight: 420, idealHeight: 640"))
         #expect(try Self.src("App/SeafileProviderApp.swift").contains("policy=\\(app.activationPolicy() == .regular"))
     }
+
+    /// Finding 180: existing domains kept a read-only .Trash after 176, and the system never asked for
+    /// the trash container again. Format 5: the non-destructive rescan plus a trash container signal, for
+    /// every domain at format 3 or 4, with work pending too; no remove and add, no re-import.
+    @Test func f180_format5SignalsTheTrashContainer() throws {
+        #expect(DomainFormat.current == 5)
+        for stored in [3, 4] {
+            for pending in [0, 7] {
+                let p = DomainFormat.plan(registered: true, stored: stored, escalated: false, registeredSyncsTrash: true, pending: pending)
+                #expect(p == .init([.rescan, .signalTrash]), "stored \(stored) pending \(pending)")
+                #expect(!p.steps.contains(.reimport) && !p.steps.contains(.removeAndAdd) && !p.deferred)
+            }
+        }
+        let dc = try Self.src("App/DomainController.swift")
+        #expect(MacBatchTests.slice(dc, from: "case .signalTrash:", to: "}").contains("signalTrash(a)"))
+        #expect(MacBatchTests.slice(dc, from: "static func signalTrash(", to: "/// After signing in").contains("signalEnumerator(for: .trashContainer)"))
+        #expect(dc.contains("signal trash: trash container signalled"))
+    }
 }
 

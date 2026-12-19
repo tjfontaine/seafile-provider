@@ -91,6 +91,9 @@ enum DomainController {
                         // every item re-reported with its current capabilities (finding 161)
                         try AppGroup.inbox(a.id).post(.resetChangeLog)
                         await signal(a)
+                    case .signalTrash:
+                        // the trash container's capabilities changed (findings 176, 180)
+                        try await signalTrash(a)
                     }
                     log.notice("domain upgrade: \(step.rawValue, privacy: .public) done")
                 } catch {
@@ -124,6 +127,18 @@ enum DomainController {
         } catch {
             log.error("signal failed: \(Redact.code(error), privacy: .public)")
             return false
+        }
+    }
+
+    /// Signals the trash container (finding 180), logged publicly; throws so the upgrade is tried again.
+    static func signalTrash(_ account: AccountConfig) async throws {
+        guard let m = await manager(account) else { log.error("signal trash: no manager for the domain"); throw CocoaError(.featureUnsupported) }
+        do {
+            try await m.signalEnumerator(for: .trashContainer)
+            log.notice("signal trash: trash container signalled for \(account.id, privacy: .public)")
+        } catch {
+            log.error("signal trash failed: \(Redact.code(error), privacy: .public)")
+            throw error
         }
     }
 

@@ -9,7 +9,10 @@ public enum DomainFormat {
     /// 3: trash syncing on again, backed by the library trash (finding 151); re-added and re-imported once.
     /// 4: every item re-reported once with its current capabilities (finding 161: items the system had
     /// from before format 3 lacked allowsTrashing, so Finder offered "deleted immediately").
-    public static let current = 4
+    /// 5: the same rescan, plus a signal for the trash container (finding 180: after 176 changed the
+    /// container's capabilities, existing domains' `.Trash` stayed read-only and the system never asked
+    /// for the container again). Non-destructive: nothing removed or re-added, safe with work pending.
+    public static let current = 5
 
     /// The app's per-account record (its own defaults).
     public static func key(_ accountID: String) -> String { "domainFormat.\(accountID)" }
@@ -29,6 +32,9 @@ public enum DomainFormat {
         /// A new change-log epoch: every anchor expires and the system enumerates the working set again,
         /// so every item's capabilities are read afresh. Nothing local is removed; safe with work pending.
         case rescan
+        /// `signalEnumerator(for: .trashContainer)`: tells the system the trash container changed, so it
+        /// enumerates it again (finding 180). Nothing local is removed; safe with work pending.
+        case signalTrash
     }
 
     /// What to do for one account at launch, and whether the upgrade is complete once the steps ran.
@@ -53,8 +59,8 @@ public enum DomainFormat {
         guard registered else { return Plan([]) }
         let safe = pending == 0
         let s = stored ?? 1
-        if s < 3 { return safe ? Plan([.reAdd, .reimport, .rescan]) : Plan([.reAdd], deferred: true) }
-        let rescan: [Step] = s < current ? [.rescan] : []
+        if s < 3 { return safe ? Plan([.reAdd, .reimport, .rescan, .signalTrash]) : Plan([.reAdd], deferred: true) }
+        let rescan: [Step] = s < current ? [.rescan, .signalTrash] : []
         if let t = registeredSyncsTrash, t != ProviderContainers.syncsTrash, !escalated {
             // a removed and added domain enumerates everything afresh anyway; a deferred plan never
             // rescans, so waiting launches don't repeat it
