@@ -15,6 +15,8 @@ public enum AppCommand: Codable, Sendable, Equatable {
     case dismiss(needsALookID: String)
     case retry(needsALookID: String)
     case setHiddenLibraries([String])
+    /// Shared libraries the person allowed changes to from this Mac (P0); the rest they don't own are read-only.
+    case setWritableShared([String])
     case resetChangeLog     // after a restore: makes the system re-enumerate everything
     /// The notification server pushed a change for this library to the app: sync it now, ahead of the
     /// catch-up's rate limit (finding 72b).
@@ -34,7 +36,7 @@ public enum AppCommand: Codable, Sendable, Equatable {
     /// Now while the server didn't answer).
     public var isLocal: Bool {
         switch self {
-        case .dismiss, .setHiddenLibraries, .resetChangeLog, .signedIn, .signedOut: true
+        case .dismiss, .setHiddenLibraries, .setWritableShared, .resetChangeLog, .signedIn, .signedOut: true
         case .syncNow, .setPinned, .retry, .syncLibrary, .refreshLibraries: false
         }
     }
@@ -187,6 +189,8 @@ extension SyncEngine {
                     if let item = try await needsALook().first(where: { $0.id == nid }) { try await retry(item); signal = true }
                 case .setHiddenLibraries(let ids):
                     await setHiddenLibraries(Set(ids.compactMap(RepoID.init))); signal = true
+                case .setWritableShared(let ids):
+                    await setWritableShared(Set(ids.compactMap(RepoID.init))); signal = true
                 case .resetChangeLog:
                     try await store.resetChangeLog(); signal = true // a new epoch: every anchor expires (31)
                 case .refreshLibraries:

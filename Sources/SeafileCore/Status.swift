@@ -176,7 +176,7 @@ extension SyncEngine {
                                       detail: c.reason == .savedElsewhere ? NeedsALookItem.theirsTag : nil, date: c.created))
         }
         for e in try await store.journal(states: [.failed]) {
-            out.append(NeedsALookItem(id: "j\(e.opID)", kind: libs[e.repo]?.isReadOnly == true ? .readOnlyEdit : .uploadFailed,
+            out.append(NeedsALookItem(id: "j\(e.opID)", kind: libs[e.repo].map(isReadOnly) == true ? .readOnlyEdit : .uploadFailed,
                                       library: libs[e.repo]?.name ?? e.repo.value, path: e.path, copyPath: nil, itemID: e.itemID.raw,
                                       detail: e.failReason?.rawValue, date: e.updated)) // a category, never the server's text (201)
         }

@@ -35,7 +35,11 @@ import Testing
         #expect(RemovedAccount.outcome(returned) == .nothingKept)
         // where the accounts' folders are can't be read: the alert never says nothing was kept
         let gone = dir.appendingPathComponent("no-such-parent/Seafile-x")
-        #expect(RemovedAccount.outcome(nil, accountFolder: gone, since: since) == .unreadable(gone.deletingLastPathComponent()))
+        // (P1 2026-12-19) and it says so: the accounts' folders weren't listed, not "a kept folder could not be read"
+        let uc = RemovedAccount.outcome(nil, accountFolder: gone, since: since)
+        #expect(uc == .unchecked(gone.deletingLastPathComponent(), accountFolder: "Seafile-x"))
+        #expect(uc.logLine == "removed domain: the folder holding the accounts' folders could not be listed, so a kept folder was not looked for")
+        #expect(uc.message.contains("“Seafile-x (…)”") && uc.message.contains("couldn't look in “no-such-parent”"))
         // a folder only ever counts files, at any depth
         #expect(RemovedAccount.fileCount(kept) == 2)
     }

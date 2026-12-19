@@ -269,6 +269,7 @@ struct OnboardingView: View {
         defer { busy = false }
         do {
             summary = try await model.inspect(try account())
+            AppModel.log.notice("server check: ok") // so a later sign-in and domain read in order (P1)
             passwordFocused = true
         } catch {
             summary = nil
@@ -277,8 +278,15 @@ struct OnboardingView: View {
             // a host on the local network may be refused by macOS Local Network privacy (270): say where to allow it
             let host = serverHost
             let local = await Task.detached { LocalNetwork.mayBeLocal(host) }.value
-            if local { AppModel.log.notice("server check: the host may be on the local network; Local Network hint shown") }
-            problem = Problem(place: .server, message: SignInProblem.message(error, host: host, mayBeLocal: local))
+            var shown: any Error = error
+            // a name that doesn't resolve is never about the Local Network setting (P1); a connection that
+            // failed to a local address is checked: only a localNetworkDenied path says it is (TN3179)
+            let cause = SignInProblem.cause(error)
+            if local, cause == .unreachable || cause == .refused, let url = try? account().primaryURL, await LocalNetworkCheck.denied(url) {
+                shown = SeafileError.localNetworkDenied(host)
+            }
+            AppModel.log.notice("server check: \(SignInProblem.cause(shown).rawValue, privacy: .public)\(local ? " (the host may be on the local network)" : "", privacy: .public)")
+            problem = Problem(place: .server, message: SignInProblem.message(shown, host: host, mayBeLocal: local))
         }
     }
 

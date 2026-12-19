@@ -36,7 +36,7 @@ Not supported: encrypted libraries (open them in the browser), Seafile's file lo
 
 ## Requirements
 
-- macOS 27 or later (Apple silicon). Xcode 27 to build.
+- macOS 26 or later (Apple silicon); the macOS 27 namespace policy applies on 27 only. Xcode 27 to build.
 - A Seafile server (developed against Seafile 13 Community Edition). No server changes are required; see
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#optional-server-side-improvements) for optional improvements.
 

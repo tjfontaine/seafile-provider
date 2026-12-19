@@ -215,6 +215,25 @@ struct AccountDetail: View {
                             }))
                         .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
+                        // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
+                        if !l.isOwned {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if l.isReadOnly {
+                                    Text(SettingsText.sharedReadOnly).font(.callout).secondaryText()
+                                } else {
+                                    Toggle(SettingsText.allowChanges, isOn: Binding(
+                                        get: { account.writableSharedLibraries.contains(l.id.value) },
+                                        set: { on in
+                                            var a = account
+                                            if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
+                                            model.update(a)
+                                        }))
+                                    .toggleStyle(.checkbox)
+                                    .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
+                                    Text(SettingsText.sharedFooter).font(.callout).secondaryText()
+                                }
+                            }
+                        }
                     }
                     Button(SettingsText.newLibrary) { newName = ""; newProblem = nil; naming = true }
                         .accessibilityIdentifier(A11yID.Settings.newLibrary(account.id))

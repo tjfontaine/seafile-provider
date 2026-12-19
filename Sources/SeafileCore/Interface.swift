@@ -348,6 +348,9 @@ public enum RemoveAccountText {
     public static func done(files: Int, folder: String, in location: String) -> String {
         "Removed. \(Wording.count(files, "file")) that \(files == 1 ? "wasn't" : "weren't") on the server \(files == 1 ? "was" : "were") kept in “\(folder)” in \(location)."
     }
+    public static func doneUnchecked(accountFolder: String, in parent: String) -> String {
+        "Removed. Seafile couldn't look in “\(parent)” to see whether macOS kept files that weren't on the server. If it did, they're in a folder named “\(accountFolder) (…)” there."
+    }
     public static func doneUnreadable(folder: String) -> String {
         "Removed. Files that weren't on the server may have been kept in “\(folder)”. Seafile couldn't look inside it."
     }
@@ -367,6 +370,10 @@ public enum RemovedAccount: Equatable, Sendable {
     case kept(URL, files: Int)
     /// A folder is there but couldn't be read (the sandbox): it is named, and the count is unknown.
     case unreadable(URL)
+    /// The folder that holds the accounts' folders couldn't be listed, so a kept folder wasn't looked
+    /// for (P1 2026-12-19: this read "a kept folder could not be read" and named that parent, though
+    /// a kept folder was there). `accountFolder`: the name macOS dates a kept folder from.
+    case unchecked(URL, accountFolder: String)
 
     /// Every file below `dir` (.DS_Store aside); nil when it can't be read.
     public static func fileCount(_ dir: URL, fileManager: FileManager = .default) -> Int? {
@@ -390,12 +397,12 @@ public enum RemovedAccount: Equatable, Sendable {
     public static func outcome(_ returned: URL?, accountFolder: URL? = nil, since: Date = .distantPast,
                                fileManager: FileManager = .default) -> RemovedAccount {
         var candidates: [URL] = returned.map { [$0] } ?? []
-        var unread: URL?
+        var unread: URL?, unchecked: (URL, String)?
         if let a = accountFolder {
             let parent = a.deletingLastPathComponent(), prefix = a.lastPathComponent + " ("
             let listed = try? fileManager.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.creationDateKey])
             // the folder that holds the accounts' folders can't be read (the sandbox): never "nothing kept"
-            if listed == nil { unread = parent }
+            if listed == nil { unchecked = (parent, a.lastPathComponent) }
             let siblings = listed ?? []
             for found in siblings where found.lastPathComponent.hasPrefix(prefix) {
                 let s = parent.appendingPathComponent(found.lastPathComponent) // the same URL form as the caller's
@@ -413,6 +420,7 @@ public enum RemovedAccount: Equatable, Sendable {
         }
         if let (u, n) = best { return .kept(u, files: n) }
         if let u = unread { return .unreadable(u) }
+        if let (p, name) = unchecked { return .unchecked(p, accountFolder: name) }
         return .nothingKept
     }
 
@@ -421,6 +429,7 @@ public enum RemovedAccount: Equatable, Sendable {
         case .nothingKept: RemoveAccountText.doneNothingKept
         case .kept(let u, let n): RemoveAccountText.done(files: n, folder: u.lastPathComponent, in: u.deletingLastPathComponent().path)
         case .unreadable(let u): RemoveAccountText.doneUnreadable(folder: u.lastPathComponent)
+        case .unchecked(let p, let name): RemoveAccountText.doneUnchecked(accountFolder: name, in: p.lastPathComponent)
         }
     }
 
@@ -428,7 +437,7 @@ public enum RemovedAccount: Equatable, Sendable {
     public var folder: URL? {
         switch self {
         case .nothingKept: nil
-        case .kept(let u, _), .unreadable(let u): u
+        case .kept(let u, _), .unreadable(let u), .unchecked(let u, _): u
         }
     }
 
@@ -437,7 +446,8 @@ public enum RemovedAccount: Equatable, Sendable {
         switch self {
         case .nothingKept: "removed domain: nothing kept"
         case .kept(_, let n): "removed domain: kept \(n) file(s) not on the server"
-        case .unreadable: "removed domain: a kept folder could not be read"
+        case .unreadable: "removed domain: a kept folder is there but could not be read"
+        case .unchecked: "removed domain: the folder holding the accounts' folders could not be listed, so a kept folder was not looked for"
         }
     }
 }
@@ -452,7 +462,7 @@ extension AccountConfig {
 
 /// Sign-in and server-check failures as sentences a person can act on; the raw error goes to the log.
 public enum SignInProblem {
-    public enum Cause: String, Sendable, Equatable { case credentials, unreachable, certificate, notSeafile, insecure, other }
+    public enum Cause: String, Sendable, Equatable { case credentials, unreachable, hostNotFound, refused, localNetworkDenied, certificate, notSeafile, insecure, other }
 
     public static func cause(_ error: any Error) -> Cause {
         switch error {
@@ -462,6 +472,9 @@ public enum SignInProblem {
             case .server(let status, _) where status == 400 || status == 401: return .credentials
             case .notFound, .server(404, _): return .notSeafile
             case .transport, .unreachable: return .unreachable
+            case .hostNotFound: return .hostNotFound
+            case .connectionRefused: return .refused
+            case .localNetworkDenied: return .localNetworkDenied
             case .insecureTransport: return .insecure
             default: return .other
             }
@@ -471,6 +484,7 @@ public enum SignInProblem {
             return .other
         default:
             let ns = error as NSError
+            if let n = SeafileError.network(error, host: "") { return cause(n) }
             if ns.domain == NSURLErrorDomain { return (-1206 ... -1200).contains(ns.code) ? .certificate : .unreachable }
             return .other
         }
@@ -480,6 +494,9 @@ public enum SignInProblem {
         switch cause {
         case .credentials: "The username or password is incorrect."
         case .unreachable: "Seafile couldn't connect to “\(host)”. Check the address, and that this Mac is online or on your VPN."
+        case .hostNotFound: "The server name “\(host)” can't be found. Check the address, and that this Mac is online or on your VPN."
+        case .refused: "“\(host)” refused the connection. Check the address and port, and that Seafile is running on the server."
+        case .localNetworkDenied: "macOS is blocking Seafile from your local network, so it can't reach “\(host)”. Allow Seafile in System Settings › Privacy & Security › Local Network, then try again."
         case .certificate: "The server's security certificate isn't valid."
         case .notSeafile: "That address doesn't look like a Seafile server."
         case .insecure: "This address uses plain http, which isn't secure. Use https, or allow plain http for it."
@@ -655,6 +672,10 @@ public enum ImportText {
 // MARK: Settings, login item and onboarding words (findings 110, 112, 115, 120)
 
 public enum SettingsText {
+    /// A library the person doesn't own (P0): read-only in Finder unless allowed.
+    public static let allowChanges = "Allow changes from this Mac"
+    public static let sharedFooter = "Shared with you. Read-only in Finder unless you allow changes."
+    public static let sharedReadOnly = "Shared with you, read-only."
     public static let openAtLogin = "Open at Login"
     public static let openAtLoginFooter = "Seafile needs to be open to notice changes made on other devices and on the website."
     public static let librariesHeading = "Show in Finder"
@@ -693,7 +714,7 @@ public enum OnboardingText {
         if typed.lowercased().hasPrefix("http://") { return true }
         switch error {
         case let e as SeafileError:
-            switch e { case .transport, .unreachable, .insecureTransport: return true; default: return false }
+            switch e { case .transport, .unreachable, .connectionRefused, .insecureTransport: return true; default: return false }
         default:
             return (error as NSError).domain == NSURLErrorDomain
         }
@@ -706,7 +727,7 @@ extension ImportText {
         switch error {
         case let e as SeafileError:
             switch e {
-            case .transport, .unreachable: return "the server couldn't be reached"
+            case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: return "the server couldn't be reached"
             case .unauthorized: return "Seafile is signed out"
             case .forbidden: return "you can't add files to this library"
             case .server(let status, _) where status == 443: return "the library is full"
@@ -775,7 +796,7 @@ public struct Reachability: Sendable, Equatable {
     public static func isNoAnswer(_ error: any Error) -> Bool {
         switch error {
         case let e as SeafileError:
-            switch e { case .transport, .unreachable: return true; default: return false }
+            switch e { case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: return true; default: return false }
         case is CancellationError: return false
         default: return (error as NSError).domain == NSURLErrorDomain
         }

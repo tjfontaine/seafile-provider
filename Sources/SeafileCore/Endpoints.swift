@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Chooses which base URL to use: the account's primary URL first, the optional alternate URL (for example
 /// a VPN-only name) as the fallback. Both are probed at once with
@@ -51,13 +52,18 @@ public actor EndpointSelector {
 
     private func probe() async throws -> URL {
         let t = transport, timeout = probeTimeout, policy = policy
+        let failures = Mutex<[Int: SeafileError]>([:])
         let ok = await withTaskGroup(of: (Int, Bool, Int).self) { group in
             for (i, base) in candidates.enumerated() {
                 group.addTask {
                     guard policy.allows(base) else { return (i, false, 0) }
                     let start = ContinuousClock.now
                     let req = HTTPRequest(url: base.appending(path: "api2/ping/"), timeout: timeout)
-                    guard let r = try? await t.send(req) else { return (i, false, 0) }
+                    let r: HTTPResponse
+                    do { r = try await t.send(req) } catch {
+                        if let n = SeafileError.network(error, host: base.host ?? "") { failures.withLock { $0[i] = n } }
+                        return (i, false, 0)
+                    }
                     let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
                     return (i, r.status == 200 && String(decoding: r.body, as: UTF8.self).contains("pong"), ms)
                 }
@@ -76,6 +82,8 @@ public actor EndpointSelector {
         }
         guard let i = ok.firstIndex(of: true) else {
             if let only = candidates.first, candidates.allSatisfy({ !policy.allows($0) }) { throw SeafileError.insecureTransport(only.host ?? "") }
+            // one address, failing in a way that can be named: named (P1); else every address tried
+            if candidates.count == 1, let n = failures.withLock({ $0[0] }) { throw n }
             throw SeafileError.unreachable(candidates.compactMap(\.host))
         }
         chosen = candidates[i]

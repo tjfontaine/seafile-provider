@@ -6,7 +6,7 @@ import PackageDescription
 
 let package = Package(
     name: "SeafileCore",
-    platforms: [.macOS("27.0")], // macOS 27+ only; no fallbacks for older systems
+    platforms: [.macOS("26.0")], // macOS 26+; macOS 27 APIs (namespace policy) are gated with @available
     products: [
         .library(name: "SeafileCore", targets: ["SeafileCore"]),
     ],

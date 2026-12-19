@@ -39,7 +39,7 @@ public enum ProviderErrors {
             }
         case let e as SeafileError:
             switch e {
-            case .transport, .unreachable: return .serverUnreachable
+            case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: return .serverUnreachable
             case .unauthorized: return .notAuthenticated
             case .forbidden: return .readOnly
             case .notFound, .libraryDeleted: return .noSuchItem
@@ -325,6 +325,7 @@ public enum ThumbnailPolicy {
 public enum NameRules {
     public static let junk: Set<String> = [".DS_Store", ".localized", "Icon\r", ".Trashes", ".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".DocumentRevisions-V100"]
     public static func isJunk(_ name: String) -> Bool { junk.contains(name) || name.hasPrefix("._") || name.hasPrefix(".~lock.") }
+    public static let junkRenameRefusal = "Names like .DS_Store stay on this Mac, so an item on the server can't be given one."
     /// nil if fine, otherwise why not.
     public static func problem(_ name: String) -> String? {
         if name.isEmpty || name == "." || name == ".." { return "empty or reserved name" }

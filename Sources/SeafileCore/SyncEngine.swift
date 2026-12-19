@@ -65,7 +65,7 @@ public enum EngineError: Error, Equatable, Sendable {
     /// rest "other". No part of the reason's text is copied, so a name in it never reaches the log.
     public static func reasonTag(_ why: String) -> String {
         let tags: [(String, String)] = [
-            ("held:", "held delete"), ("already running", "already running"), ("is read-only", "read-only"),
+            ("held:", "held delete"), ("is shared with you", "shared read-only"), ("already running", "already running"), ("is read-only", "read-only"),
             ("Docs is read-only", "read-only"), ("not a file", "not a file"), ("not a package", "not a package"),
             ("no thumbnail", "no thumbnail"), ("in the Trash", "trash"), ("library's trash", "trash"),
             ("parent is not a folder", "parent not a folder"), ("libraries are", "library"),
@@ -142,6 +142,39 @@ public actor SyncEngine {
         for t in try await store.trashRecords() { trashed[t.id] = t }
         for k in try await store.trashKids() { trashKids[k.id] = k } // finding 177
         plainFolders = Set(((try? await store.meta(Self.plainFoldersKey)) ?? "").split(separator: ",").map { ItemID(raw: String($0)) })
+        await hideJunkOnce()
+    }
+
+    /// Names that stay on each Mac (.DS_Store, ._*, Icon\r and the rest of NameRules.junk) are never items
+    /// in Finder, whichever side has them (P0 2026-12-19: a server .DS_Store was listed, Finder rewrote
+    /// it, the system sent deleteItem, and the delete reached a library shared with the person). The map
+    /// keeps them, so a folder delete still knows everything in it.
+    func isJunk(_ r: ItemRecord) -> Bool { r.path.split(separator: "/").contains { NameRules.isJunk(String($0)) } }
+    static let junkHiddenKey = "junk_hidden"
+
+    /// Items an earlier build listed with such names are reported deleted once, so the system drops them.
+    func hideJunkOnce() async {
+        guard (try? await store.meta(Self.junkHiddenKey)) != "1" else { return }
+        let ids = map.allRecords.filter(isJunk).map(\.id)
+        do {
+            if !ids.isEmpty { try await store.logChanges(ids, deleted: true) }
+            try await store.setMeta(Self.junkHiddenKey, "1")
+            if !ids.isEmpty {
+                await diagnostics.log(.info, "sync", "\(ids.count) local-only name(s) no longer listed",
+                                      public: "\(ids.count) item(s) with local-only names (.DS_Store and the like) no longer listed")
+            }
+        } catch {
+            await diagnostics.log(.error, "sync", "hiding local-only names: \(Redact.error(error))")
+        }
+    }
+
+    /// A write to an item with a local-only name: finished here, nothing sent (P0, the second line of
+    /// defence behind not listing them).
+    func junkWrite(_ id: ItemID, _ what: String) async -> Bool {
+        guard let r = map.record(id), isJunk(r) else { return false }
+        await diagnostics.log(.info, "write", "\(what) of \(r.path): a local-only name; not sent",
+                              public: "\(what) of \(id.raw): a local-only name (.DS_Store and the like); not sent")
+        return true
     }
 
     func localMetadata(for id: ItemID) -> StateStore.LocalMetadata { localMeta[id] ?? .init() }
@@ -195,7 +228,7 @@ public actor SyncEngine {
                             // the server's time; a library without one has its first-seen time (review finding 77)
                             mtime: Date(timeIntervalSince1970: TimeInterval(l.mtime ?? Int64(Date().timeIntervalSince1970))),
                             contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(l.name)\u{0}\(l.permission)\u{0}\(l.mtime ?? 0)".utf8))),
-                            readOnly: l.isReadOnly, pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
+                            readOnly: isReadOnly(l), pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
                             local: localMeta[id] ?? .init())
     }
 
@@ -235,7 +268,7 @@ public actor SyncEngine {
     }
 
     func providerItem(_ r: ItemRecord) -> ProviderItem {
-        let ro = libraries[r.repo]?.isReadOnly ?? true
+        let ro = libraries[r.repo].map(isReadOnly) ?? true
         var item = ProviderItem(id: r.id, parent: r.parent, filename: r.name, kind: r.entry.isDirectory ? .folder : .file, size: r.entry.size,
                             mtime: Date(timeIntervalSince1970: TimeInterval(r.entry.mtime)), contentVersion: r.contentVersion,
                             metadataVersion: r.metadataVersion, readOnly: ro, pinned: isPinned(r), hasLocalChanges: r.dirty,
@@ -265,7 +298,7 @@ public actor SyncEngine {
         if id == .root { return nil }
         if let repo = id.libraryRepo { return libraries[repo].flatMap { isVisible(repo) ? libraryItem($0) : nil } }
         // inside a package: not an item the system has (257)
-        if let r = map.record(id) { return isVisible(r.repo) && packageAncestor(r) == nil ? providerItem(r) : nil }
+        if let r = map.record(id) { return isVisible(r.repo) && packageAncestor(r) == nil && !isJunk(r) ? providerItem(r) : nil }
         if let k = trashKid(id) { return isVisible(k.repo) ? trashChildItem(k) : nil } // finding 171
         return trashedRecord(id).flatMap { isVisible($0.repo) ? trashedItem($0) : nil } // finding 151
     }
@@ -288,7 +321,7 @@ public actor SyncEngine {
         guard id.libraryRepo != nil || map.record(id) != nil else { throw EngineError.noSuchItem(id) }
         // a package is a document: no children (257); nor has anything inside one
         if let r = map.record(id), isPackage(r) || packageAncestor(r) != nil { return [] }
-        return map.children(of: id).map(providerItem)
+        return map.children(of: id).filter { !isJunk($0) }.map(providerItem)
     }
 
     /// A library not synced yet: list the one folder being opened (one request) so Finder shows it at
@@ -337,7 +370,7 @@ public actor SyncEngine {
 
     /// Every known item (the working set's first enumeration).
     public func allItems() -> [ProviderItem] {
-        visibleLibraries.map(libraryItem) + map.allRecords.filter { isVisible($0.repo) && packageAncestor($0) == nil }.map(providerItem)
+        visibleLibraries.map(libraryItem) + map.allRecords.filter { isVisible($0.repo) && packageAncestor($0) == nil && !isJunk($0) }.map(providerItem)
     }
 
     /// Libraries the person chose to hide, and encrypted ones (listed in Needs a look instead), are not shown.
@@ -361,6 +394,32 @@ public actor SyncEngine {
         }
         if !hidden.isEmpty || !shown.isEmpty { onChange?() }
     }
+    /// Libraries the person doesn't own but allowed changes to from this Mac (Settings). Every other
+    /// library they don't own is read-only in Finder (P0 2026-12-19: a .DS_Store delete reached two
+    /// libraries shared with the person).
+    public private(set) var writableShared: Set<RepoID> = []
+
+    /// Read-only in Finder: by the server's permission, or as a library the person doesn't own and didn't
+    /// allow changes to.
+    public func isReadOnly(_ l: Library) -> Bool { l.isReadOnly || (!l.isOwned && !writableShared.contains(l.id)) }
+
+    static func sharedReadOnly(_ name: String) -> String {
+        "\(name) is shared with you, so it's read-only on this Mac. To change files in it from this Mac, turn on Allow Changes for it in Seafile's Settings."
+    }
+
+    /// Sets the shared libraries changes are allowed to; every item in one that changes is re-reported, so
+    /// the system takes its new capabilities.
+    public func setWritableShared(_ w: Set<RepoID>) async {
+        let changed = w.symmetricDifference(writableShared)
+        writableShared = w
+        guard !changed.isEmpty else { return }
+        let ids = changed.map(ItemID.library) + map.allRecords.filter { changed.contains($0.repo) }.map(\.id)
+        try? await store.logChanges(ids)
+        await diagnostics.log(.info, "sync", "changes allowed to \(w.count) shared librar(ies)",
+                              public: "shared libraries with changes allowed: \(w.count)")
+        onChange?()
+    }
+
     func isVisible(_ repo: RepoID) -> Bool { !hiddenLibraries.contains(repo) && libraries[repo]?.encrypted != true }
     var visibleLibraries: [Library] { libraries.values.filter { isVisible($0.id) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
 
@@ -872,6 +931,7 @@ public actor SyncEngine {
     func checkWritable(_ repo: RepoID) throws {
         guard let l = libraries[repo] else { throw EngineError.noSuchItem(.library(repo)) }
         if l.isReadOnly { throw EngineError.notAllowed("\(l.name) is read-only") }
+        if isReadOnly(l) { throw EngineError.notAllowed(Self.sharedReadOnly(l.name)) }
         if l.encrypted { throw EngineError.encryptedLibrary }
     }
 
@@ -943,6 +1003,10 @@ public actor SyncEngine {
         await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) sent",
                               public: "write \(Self.opTag(e.opID)) \(e.kind.rawValue) sent (attempt \(e.attempts))")
         do {
+            // a write recorded before its library became read-only here (a shared library, P0) is not sent
+            if let l = libraries[e.repo], isReadOnly(l) {
+                throw EngineError.notAllowed(l.isReadOnly ? "\(l.name) is read-only" : Self.sharedReadOnly(l.name))
+            }
             _ = await fileIDOn() // also what else the fork offers (conditional ops, 245); cached 10 minutes
             var ctx = await context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
             ctx.progress = progress
@@ -1518,6 +1582,7 @@ public actor SyncEngine {
         var journaled = false
         defer { if !journaled { try? FileManager.default.removeItem(atPath: stagedFile) } }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
+        if await junkWrite(id, "edit") { throw EngineError.excludedFromSync } // P0
         let r = try record(id)
         try checkWritable(r.repo)
         if r.entry.isDirectory, PackageTree.isPackage(stagedFile) {
@@ -1564,6 +1629,13 @@ public actor SyncEngine {
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
+        // P0: an item with a local-only name is never moved or renamed on the server, nor is one renamed to
+        // such a name (it would leave Finder and stay on the server)
+        if await junkWrite(id, "move") { throw EngineError.excludedFromSync }
+        if NameRules.isJunk(newName), map.record(id) != nil {
+            await diagnostics.log(.info, "write", "rename to a local-only name not sent", public: "rename of \(id.raw) to a local-only name not sent")
+            throw EngineError.notAllowed(NameRules.junkRenameRefusal)
+        }
         // Finder's Trash (finding 151): into it is Move to Trash, out of it is Put Back
         if isTrashed(id) {
             if toParent == .trash { return try item(id).orThrow(EngineError.noSuchItem(id)) }
@@ -1673,6 +1745,7 @@ public actor SyncEngine {
         if isTrashed(id) { try await removeFromTrash(id); return true }
         // inside a trashed folder (finding 171): it goes with the folder; the server's trash keeps it
         if trashKid(id) != nil { trashKids[id] = nil; return true }
+        if await junkWrite(id, "delete") { return true } // P0: local only; the server keeps its copy
         try await holdDeleteIfUnproven(id) // 269c
         let r = try record(id)
         // inside a package (an id an earlier build listed, 257): the system keeps packages as documents,

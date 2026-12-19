@@ -69,6 +69,7 @@ public enum A11yID {
         public static func alternate(_ accountID: String) -> String { "\(account(accountID)).alternate" }
         public static func alternateSave(_ accountID: String) -> String { "\(account(accountID)).alternate.save" }
         public static func library(_ accountID: String, repoID: String) -> String { "\(account(accountID)).library.\(repoID)" }
+        public static func allowChanges(_ accountID: String, repoID: String) -> String { "\(account(accountID)).allowChanges.\(repoID)" }
         public static func signOut(_ accountID: String) -> String { "\(account(accountID)).signOut" }
         /// Shown instead of Sign out while the account is signed out (finding 91); opens the pre-filled sign-in.
         public static func signIn(_ accountID: String) -> String { "\(account(accountID)).signIn" }

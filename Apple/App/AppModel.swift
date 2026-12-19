@@ -442,6 +442,7 @@ final class AppModel {
             try account.validate()
             try AppGroup.accounts.upsert(account)
             try AppGroup.inbox(account.id).post(.setHiddenLibraries(account.hiddenLibraries.sorted()))
+            try AppGroup.inbox(account.id).post(.setWritableShared(account.writableSharedLibraries.sorted())) // P0
             reload()
             clearProblem()
             Task { await DomainController.signal(account) }

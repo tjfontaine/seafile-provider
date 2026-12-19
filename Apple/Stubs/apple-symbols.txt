@@ -167,3 +167,17 @@ swiftui/buttonmenustyle
 swiftui/scene/windowresizability(_:)
 swiftui/windowresizability
 foundation/runloop/mode/modalpanel
+network/nwconnection
+network/nwconnection/init(host:port:using:)
+network/nwconnection/state-swift.enum
+network/nwconnection/stateupdatehandler
+network/nwconnection/currentpath
+network/nwconnection/start(queue:)
+network/nwconnection/cancel()
+network/nwpath/unsatisfiedreason-swift.property
+network/nwpath/unsatisfiedreason-swift.enum
+network/nwendpoint/port
+network/nwparameters/tcp
+network/nwparameters/tcp
+network/nwerror
+network/nwendpoint

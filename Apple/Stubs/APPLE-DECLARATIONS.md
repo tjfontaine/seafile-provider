@@ -5020,3 +5020,565 @@ struct WindowResizability
 ```swift
 static let modalPanel: RunLoop.Mode
 ```
+
+## NWConnection
+
+`network/nwconnection` · Mac Catalyst 12.0+, macOS 10.14+
+
+Conforms to / inherits from: CustomDebugStringConvertible, Sendable, SendableMetatype
+
+```swift
+final class NWConnection
+```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/init(host:port:using:)`
+
+  ```swift
+  convenience init(host: NWEndpoint.Host, port: NWEndpoint.Port, using: NWParameters)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/init(to:using:)`
+
+  ```swift
+  init(to: NWEndpoint, using: NWParameters)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/start(queue:)`
+
+  ```swift
+  final func start(queue: DispatchQueue)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/restart()`
+
+  ```swift
+  final func restart()
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.property`
+
+  ```swift
+  final var state: NWConnection.State { get }
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum`
+
+  ```swift
+  enum State
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/stateupdatehandler`
+
+  ```swift
+  @preconcurrency final var stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)? { get set }
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/send(content:contentcontext:iscomplete:completion:)-5ecuz`
+
+  ```swift
+  @preconcurrency final func send(content: Data?, contentContext: NWConnection.ContentContext = .defaultMessage, isComplete: Bool = true, completion: NWConnection.SendCompletion)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/send(content:contentcontext:iscomplete:completion:)-3mfmt`
+
+  ```swift
+  @preconcurrency final func send<Content>(content: Content?, contentContext: NWConnection.ContentContext = .defaultMessage, isComplete: Bool = true, completion: NWConnection.SendCompletion) where Content : DataProtocol
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/sendcompletion`
+
+  ```swift
+  enum SendCompletion
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/receive(minimumincompletelength:maximumlength:completion:)`
+
+  ```swift
+  @preconcurrency final func receive(minimumIncompleteLength: Int, maximumLength: Int, completion: @escaping @Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/receivemessage(completion:)`
+
+  ```swift
+  @preconcurrency final func receiveMessage(completion: @escaping @Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/batch(_:)`
+
+  ```swift
+  final func batch(_ block: () -> Void)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/contentcontext`
+
+  ```swift
+  class ContentContext
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/maximumdatagramsize`
+
+  ```swift
+  final var maximumDatagramSize: Int { get }
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/cancel()`
+
+  ```swift
+  final func cancel()
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/forcecancel()`
+
+  ```swift
+  final func forceCancel()
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/cancelcurrentendpoint()`
+
+  ```swift
+  final func cancelCurrentEndpoint()
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/currentpath`
+
+  ```swift
+  final var currentPath: NWPath? { get }
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/pathupdatehandler`
+
+  ```swift
+  @preconcurrency final var pathUpdateHandler: (@Sendable (NWPath) -> Void)? { get set }
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/viabilityupdatehandler`
+
+  ```swift
+  @preconcurrency final var viabilityUpdateHandler: (@Sendable (Bool) -> Void)? { get set }
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/betterpathupdatehandler`
+
+  ```swift
+  @preconcurrency final var betterPathUpdateHandler: (@Sendable (Bool) -> Void)? { get set }
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/requestestablishmentreport(queue:completion:)`
+
+  ```swift
+  @preconcurrency final func requestEstablishmentReport(queue: DispatchQueue, completion: @escaping @Sendable (NWConnection.EstablishmentReport?) -> Void)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/establishmentreport`
+
+  ```swift
+  struct EstablishmentReport
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/startdatatransferreport()`
+
+  ```swift
+  final func startDataTransferReport() -> NWConnection.PendingDataTransferReport
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/pendingdatatransferreport`
+
+  ```swift
+  class PendingDataTransferReport
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwconnection/datatransferreport`
+
+  ```swift
+  struct DataTransferReport
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/metadata(definition:)`
+
+  ```swift
+  final func metadata(definition: NWProtocolDefinition) -> NWProtocolMetadata?
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/endpoint`
+
+  ```swift
+  final let endpoint: NWEndpoint
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/parameters`
+
+  ```swift
+  final let parameters: NWParameters
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/queue`
+
+  ```swift
+  final var queue: DispatchQueue? { get }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `network/nwconnection/init(from:to:using:)`
+
+  ```swift
+  convenience init?(from: NWConnectionGroup, to: NWEndpoint? = nil, using: NWProtocolOptions? = nil)
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `network/nwconnection/init(message:)`
+
+  ```swift
+  convenience init?(message: NWConnectionGroup.Message)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `network/nwconnection/receivediscontiguous(minimumincompletelength:maximumlength:completion:)`
+
+  ```swift
+  @preconcurrency final func receiveDiscontiguous(minimumIncompleteLength: Int, maximumLength: Int, completion: @escaping @Sendable (DispatchData?, NWConnection.ContentContext?, Bool, NWError?) -> Void)
+  ```
+
+- Mac Catalyst 14.0+, macOS 11.0+ · `network/nwconnection/receivemessagediscontiguous(completion:)`
+
+  ```swift
+  @preconcurrency final func receiveMessageDiscontiguous(completion: @escaping @Sendable (DispatchData?, NWConnection.ContentContext?, Bool, NWError?) -> Void)
+  ```
+
+## init(host:port:using:)
+
+`network/nwconnection/init(host:port:using:)` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+convenience init(host: NWEndpoint.Host, port: NWEndpoint.Port, using: NWParameters)
+```
+
+## NWConnection.State
+
+`network/nwconnection/state-swift.enum` · Mac Catalyst 12.0+, macOS 10.14+
+
+Conforms to / inherits from: Equatable, Sendable, SendableMetatype
+
+```swift
+enum State
+```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum/setup`
+
+  ```swift
+  case setup
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum/waiting(_:)`
+
+  ```swift
+  case waiting(NWError)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum/preparing`
+
+  ```swift
+  case preparing
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum/ready`
+
+  ```swift
+  case ready
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum/failed(_:)`
+
+  ```swift
+  case failed(NWError)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwconnection/state-swift.enum/cancelled`
+
+  ```swift
+  case cancelled
+  ```
+
+## stateUpdateHandler
+
+`network/nwconnection/stateupdatehandler` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+@preconcurrency final var stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)? { get set }
+```
+
+## currentPath
+
+`network/nwconnection/currentpath` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+final var currentPath: NWPath? { get }
+```
+
+## start(queue:)
+
+`network/nwconnection/start(queue:)` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+final func start(queue: DispatchQueue)
+```
+
+## cancel()
+
+`network/nwconnection/cancel()` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+final func cancel()
+```
+
+## unsatisfiedReason
+
+`network/nwpath/unsatisfiedreason-swift.property` · Mac Catalyst 14.2+, macOS 11.0+
+
+```swift
+var unsatisfiedReason: NWPath.UnsatisfiedReason { get }
+```
+
+## NWPath.UnsatisfiedReason
+
+`network/nwpath/unsatisfiedreason-swift.enum` · Mac Catalyst 14.2+, macOS 11.0+
+
+Conforms to / inherits from: Equatable, Hashable, Sendable, SendableMetatype
+
+```swift
+enum UnsatisfiedReason
+```
+
+- Mac Catalyst 14.2+, macOS 11.0+ · `network/nwpath/unsatisfiedreason-swift.enum/cellulardenied`
+
+  ```swift
+  case cellularDenied
+  ```
+
+- Mac Catalyst 14.2+, macOS 11.0+ · `network/nwpath/unsatisfiedreason-swift.enum/localnetworkdenied`
+
+  ```swift
+  case localNetworkDenied
+  ```
+
+- Mac Catalyst 14.2+, macOS 11.0+ · `network/nwpath/unsatisfiedreason-swift.enum/notavailable`
+
+  ```swift
+  case notAvailable
+  ```
+
+- Mac Catalyst 17.0+, macOS 14.0+ · `network/nwpath/unsatisfiedreason-swift.enum/vpninactive`
+
+  ```swift
+  case vpnInactive
+  ```
+
+- Mac Catalyst 14.2+, macOS 11.0+ · `network/nwpath/unsatisfiedreason-swift.enum/wifidenied`
+
+  ```swift
+  case wifiDenied
+  ```
+
+## NWEndpoint.Port
+
+`network/nwendpoint/port` · Mac Catalyst 12.0+, macOS 10.14+
+
+Conforms to / inherits from: CustomDebugStringConvertible, Equatable, ExpressibleByIntegerLiteral, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+struct Port
+```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/init(_:)`
+
+  ```swift
+  init?(_ service: String)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/any`
+
+  ```swift
+  static let any: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/ssh`
+
+  ```swift
+  static let ssh: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/smtp`
+
+  ```swift
+  static let smtp: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/http`
+
+  ```swift
+  static let http: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/pop`
+
+  ```swift
+  static let pop: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/imap`
+
+  ```swift
+  static let imap: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/https`
+
+  ```swift
+  static let https: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/imaps`
+
+  ```swift
+  static let imaps: NWEndpoint.Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port/socks`
+
+  ```swift
+  static let socks: NWEndpoint.Port
+  ```
+
+## tcp
+
+`network/nwparameters/tcp` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+final class var tcp: NWParameters { get }
+```
+
+## tcp
+
+`network/nwparameters/tcp` · Mac Catalyst 12.0+, macOS 10.14+
+
+```swift
+final class var tcp: NWParameters { get }
+```
+
+## NWError
+
+`network/nwerror` · Mac Catalyst 12.0+, macOS 10.14+
+
+Conforms to / inherits from: Copyable, CustomDebugStringConvertible, CustomNSError, Equatable, Error, Escapable, Sendable, SendableMetatype
+
+```swift
+enum NWError
+```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwerror/posix(_:)`
+
+  ```swift
+  case posix(POSIXErrorCode)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwerror/dns(_:)`
+
+  ```swift
+  case dns(DNSServiceErrorType)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwerror/tls(_:)`
+
+  ```swift
+  case tls(OSStatus)
+  ```
+
+- Mac Catalyst 26.0+, macOS 26.0+ · `network/nwerror/wifiaware(_:)`
+
+  ```swift
+  case wifiAware(Int32)
+  ```
+
+- macOS: not listed · `network/nwerror/wifiaware`
+
+  ```swift
+  var wifiAware: WAError? { get }
+  ```
+
+## NWEndpoint
+
+`network/nwendpoint` · Mac Catalyst 12.0+, macOS 10.14+
+
+Conforms to / inherits from: CustomDebugStringConvertible, Equatable, Hashable, Sendable, SendableMetatype
+
+```swift
+enum NWEndpoint
+```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/hostport(host:port:)`
+
+  ```swift
+  case hostPort(host: NWEndpoint.Host, port: NWEndpoint.Port)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/service(name:type:domain:interface:)`
+
+  ```swift
+  case service(name: String, type: String, domain: String, interface: NWInterface?)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.15+ · `network/nwendpoint/url(_:)`
+
+  ```swift
+  case url(URL)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/unix(path:)`
+
+  ```swift
+  case unix(path: String)
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/host`
+
+  ```swift
+  enum Host
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/port`
+
+  ```swift
+  struct Port
+  ```
+
+- Mac Catalyst 12.0+, macOS 10.14+ · `network/nwendpoint/interface`
+
+  ```swift
+  var interface: NWInterface? { get }
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `network/nwendpoint/opaque(_:)`
+
+  ```swift
+  case opaque(nw_endpoint_t)
+  ```
+
+- Mac Catalyst 26.4+, macOS 26.4+ · `network/nwendpoint/init(copying:newport:)`
+
+  ```swift
+  init?(copying endpoint: NWEndpoint, newPort: NWEndpoint.Port)
+  ```
+
+- Mac Catalyst 16.0+, macOS 13.0+ · `network/nwendpoint/txtrecord`
+
+  ```swift
+  var txtRecord: NWTXTRecord? { get }
+  ```
+
+- macOS: not listed · `network/nwendpoint/wifiaware`
+
+  ```swift
+  var wifiAware: WAEndpoint? { get }
+  ```
+
+- macOS: not listed · `network/nwendpoint/wifiaware(port:)`
+
+  ```swift
+  func wifiAware(port: NWEndpoint.Port) -> WAEndpoint?
+  ```

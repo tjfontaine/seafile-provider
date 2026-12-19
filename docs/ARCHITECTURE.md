@@ -54,7 +54,15 @@ Notes from testing against Seafile 13:
   blind. Non-idempotent requests are never retried automatically.
 - **D4: deletes go to the library trash** (web API delete, which keeps history). Never a hard delete. A delete
   of a file that changed on the server since the person last saw it is refused and the file comes back.
-- **D5: macOS 27 minimum**, using 26 and 27 File Provider APIs without fallbacks.
+- **D5: macOS 26 minimum** (was 27), using 26 File Provider APIs; the 27-only namespace policy is gated with `@available(macOS 27, *)`, and macOS 26 lists folders as it always has.
+  - macOS 26: only the build was tested; the first real run is on the first macOS 26 Mac that uses it. Measured only on macOS 27.4, so
+    unproven on 26: package creates with their directory as contents (250) and without (257); a
+    .photoslibrary created as public.folder (259); reimportItems(below:) for stuck folders (268); the
+    system's replace-on-reuse of an identifier and the " 3" leftovers (269); the held delete of a
+    folder whose children's creates are pending (258); Finder putting back a refused Move to Trash
+    (251, 269c); excludedFromSync for junk and Don't Upload (42, 202); Local Network privacy (270). Each
+    of these paths refuses, holds or keeps a local copy when the system does something else; none
+    deletes on the server on a guess.
 - **D6: Swift 6 strict concurrency**, async/await, Swift Testing, SwiftUI + Observation.
 - **D7: reads over the sync protocol, writes over server-built APIs** (above).
 
@@ -198,6 +206,13 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    adopted or unknown is held: refused (Finder puts it back), with a Needs a look row whose Mark as
    Resolved confirms the next delete (269c). Every write logs its start and outcome by op id and kind,
    every file create its template and answer, and a notAllowed its reason as a fixed tag.
+   Names that stay on each Mac (NameRules.junk: .DS_Store, ._*, .localized, .~lock.* and the rest) are
+   never items, whichever side has them: not in children, the working set or changes (the map keeps
+   them, so a folder delete still knows its whole contents). A delete of one is local only; an edit,
+   move or trash is excludedFromSync; nothing is renamed to one; a package's are neither sent nor
+   pruned. Items an earlier build listed are reported deleted once (`junk_hidden`). A library the
+   person doesn't own (api2/repos type other than "repo") is read-only in Finder, and journalled writes
+   to it are not sent, unless Settings allows changes to it (`writableSharedLibraries`).
 
 ## App and extension
 

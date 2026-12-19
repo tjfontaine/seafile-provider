@@ -46,8 +46,9 @@ extension ContentPolicy {
     }
 }
 
+@available(macOS 27.0, *)
 extension NamespacePolicy {
-    /// `NSFileProviderNamespacePolicy` (macOS 27; case names per Apple docs).
+    /// `NSFileProviderNamespacePolicy` (macOS 27; case names per Apple docs). macOS 26 lists every folder as it always has.
     public var fileProvider: NSFileProviderNamespacePolicy {
         switch self {
         case .inherited: .inherited
@@ -193,6 +194,7 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
     }
     public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
     /// macOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
+    @available(macOS 27.0, *)
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }
     public var isUploaded: Bool { !item.hasLocalChanges }
     public var isUploading: Bool { item.hasLocalChanges }

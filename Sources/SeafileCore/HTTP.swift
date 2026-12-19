@@ -218,6 +218,11 @@ public enum FormEncoding {
 public enum SeafileError: Error, Equatable, Sendable {
     case transport(String)                 // could not talk to the server at all
     case unreachable([String])             // no endpoint answered (hosts tried)
+    /// Three failures told apart (P1 2026-12-19: a name that didn't resolve showed the Local Network
+    /// hint). Each has its own sentence; only the third is about the Local Network setting.
+    case hostNotFound(String)              // the name doesn't resolve (NSURLErrorCannotFindHost, DNSLookupFailed)
+    case connectionRefused(String)         // the host refused the connection (ECONNREFUSED)
+    case localNetworkDenied(String)        // macOS Local Network privacy refused it (TN3179: localNetworkDenied)
     case unauthorized                      // account token bad or revoked: sign in again
     case forbidden                         // sync token bad, or no permission on this library
     case notFound
@@ -273,5 +278,35 @@ public struct RetryPolicy: Sendable {
                 try await Task.sleep(for: delay(afterAttempt: attempt))
             }
         }
+    }
+}
+
+extension SeafileError {
+    /// The URL loading error as one of the network failures told apart, nil for any other. Read from the
+    /// error and its underlying errors: NSURLErrorCannotFindHost (-1003) or NSURLErrorDNSLookupFailed
+    /// (-1006) is a name that doesn't resolve; ECONNREFUSED, as an underlying POSIX error or CFNetwork's
+    /// stream error keys (domain 1, POSIX), is a refusal. Local Network denial has no error of its own
+    /// (TN3179: "There's no general API that returns whether the current process has local network
+    /// access"); the app finds it with an NWConnection (LocalNetworkCheck) and makes it this error.
+    public static func network(_ error: any Error, host: String) -> SeafileError? {
+        if let s = error as? SeafileError {
+            switch s { case .hostNotFound, .connectionRefused, .localNetworkDenied: return s; default: return nil }
+        }
+        var e: NSError? = error as NSError
+        var depth = 0
+        while let ns = e, depth < 6 {
+            if ns.domain == NSURLErrorDomain, ns.code == -1003 || ns.code == -1006 { return .hostNotFound(host) }
+            if ns.domain == NSPOSIXErrorDomain, ns.code == Int(ECONNREFUSED) { return .connectionRefused(host) }
+            if (ns.userInfo["_kCFStreamErrorDomainKey"] as? NSNumber)?.intValue == 1,
+               (ns.userInfo["_kCFStreamErrorCodeKey"] as? NSNumber)?.intValue == Int(ECONNREFUSED) { return .connectionRefused(host) }
+            e = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return nil
+    }
+
+    /// Any of the ways the server couldn't be reached.
+    public var isNetwork: Bool {
+        switch self { case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: true; default: false }
     }
 }

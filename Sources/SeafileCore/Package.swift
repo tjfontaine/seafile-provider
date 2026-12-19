@@ -17,6 +17,8 @@ public enum PackageTree {
         while let rel = queue.popLast() {
             let here = rel.isEmpty ? root : root.appendingPathComponent(rel)
             for name in try FileManager.default.contentsOfDirectory(atPath: here.path).sorted() {
+                // local-only names (.DS_Store and the like) are never sent (P0)
+                if NameRules.isJunk(name) { continue }
                 let r = rel.isEmpty ? name : rel + "/" + name
                 // attributesOfItem does not follow a link at the last component
                 let type = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(r).path)[.type] as? FileAttributeType
@@ -80,7 +82,8 @@ extension OperationExecutor {
         }
         if prune {
             let keep = Set(dirs + files)
-            let gone = server.filter { !keep.contains($0.key) }
+            // what has a local-only name on the server is never removed for being absent here (P0)
+            let gone = server.filter { !keep.contains($0.key) && !$0.key.split(separator: "/").contains { NameRules.isJunk(String($0)) } }
             // only the topmost of what goes: a folder that goes takes what is in it
             func underGone(_ rel: String) -> Bool {
                 var parts = rel.split(separator: "/").map(String.init); parts.removeLast()

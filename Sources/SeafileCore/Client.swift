@@ -62,6 +62,9 @@ public struct Library: Sendable, Equatable {
     /// list says nothing (stock, or an older fork), and then repo info is asked.
     public var caseInsensitiveNames: Bool? = nil
     public var isReadOnly: Bool { permission != "rw" }
+    /// The signed-in person's own library (api2/repos/ type "repo"). Shared and group libraries, and a list
+    /// entry with no type, are not: they are read-only in Finder unless the person allows changes (P0).
+    public var isOwned: Bool { type == "repo" }
 
     /// The libraries a list in the app offers, by name. Import (writableOnly): libraries files can be
     /// copied into, never encrypted ones. Settings › Show in Finder: every library, encrypted ones too, so
@@ -198,7 +201,7 @@ public actor SeafileClient {
             throw SeafileError.insecureTransport(host) // a refusal, not an outage: keep the endpoint
         } catch {
             await endpoints.invalidate() // the path may have changed: probe again next time
-            throw SeafileError.transport(Redact.error(error))
+            throw SeafileError.network(error, host: base.host ?? "") ?? SeafileError.transport(Redact.error(error))
         }
         // backstop for transports that cannot cut a response off while it streams (fakes, background)
         guard r.body.count <= maxResponseBytes else { throw SeafileError.corrupt("response larger than \(maxResponseBytes) bytes") }
@@ -315,7 +318,7 @@ public actor SeafileClient {
         return list.compactMap { o in
             guard let id = (o["id"] as? String).flatMap(RepoID.init) else { return nil }
             let enc: Bool = (o["encrypted"] as? Bool) ?? ((o["encrypted"] as? NSNumber)?.boolValue ?? false)
-            return Library(id: id, name: o["name"] as? String ?? "", type: o["type"] as? String ?? "repo",
+            return Library(id: id, name: o["name"] as? String ?? "", type: o["type"] as? String ?? "",
                            permission: o["permission"] as? String ?? "r", encrypted: enc,
                            headCommitID: (o["head_commit_id"] as? String).flatMap(ObjectID.init),
                            version: (o["version"] as? NSNumber)?.intValue ?? 1, mtime: Library.decodeMtime(o),

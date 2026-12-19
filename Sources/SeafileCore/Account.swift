@@ -15,6 +15,8 @@ public struct AccountConfig: Codable, Sendable, Equatable, Identifiable {
     /// let the token go in the clear to the other (review finding 17).
     public var allowInsecureHTTPAlternate: Bool
     public var hiddenLibraries: Set<String> // repo ids the person chose not to show
+    /// Libraries the person doesn't own that they allowed changes to from this Mac (P0); others are read-only.
+    public var writableSharedLibraries: Set<String> = []
 
     public init(id: String = UUID().uuidString.lowercased(), displayName: String, primaryURL: URL, alternateURL: URL? = nil,
                 username: String, deviceName: String, allowInsecureHTTP: Bool = false, allowInsecureHTTPAlternate: Bool = false,
@@ -27,6 +29,7 @@ public struct AccountConfig: Codable, Sendable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, displayName, primaryURL, alternateURL, username, deviceName, allowInsecureHTTP, allowInsecureHTTPAlternate, hiddenLibraries
+        case writableSharedLibraries
     }
 
     public init(from decoder: any Decoder) throws {
@@ -41,6 +44,8 @@ public struct AccountConfig: Codable, Sendable, Equatable, Identifiable {
         // An account saved before the per-address flag existed never consented for the alternate.
         allowInsecureHTTPAlternate = try c.decodeIfPresent(Bool.self, forKey: .allowInsecureHTTPAlternate) ?? false
         hiddenLibraries = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenLibraries) ?? []
+        // none allowed for an account saved before this setting: shared libraries start read-only (P0)
+        writableSharedLibraries = try c.decodeIfPresent(Set<String>.self, forKey: .writableSharedLibraries) ?? []
     }
 
     /// Endpoints in the order to try them.
@@ -194,14 +199,16 @@ public actor SignInFlow {
 
     /// Asks each endpoint for server-info. Fails only if none answers.
     public func inspect(_ account: AccountConfig) async throws -> ServerSummary {
-        var reachable: [URL] = [], info: ServerInfo?
-        for u in account.endpoints {
+        var reachable: [URL] = [], info: ServerInfo?, primaryFailure: SeafileError?
+        for (n, u) in account.endpoints.enumerated() {
             let policy = OriginPolicy(allowedInsecure: account.insecureOrigins)
             let c = SeafileClient(endpoints: EndpointSelector(candidates: [u], transport: transport, probeTimeout: 4, policy: policy),
                                   transport: transport, policy: policy)
-            if let i = try? await c.serverInfo() { reachable.append(u); info = info ?? i }
+            do { let i = try await c.serverInfo(); reachable.append(u); info = info ?? i }
+            catch { if n == 0 { primaryFailure = SeafileError.network(error, host: u.host ?? "") } }
         }
-        guard let info else { throw SeafileError.unreachable(account.endpoints.compactMap(\.host)) }
+        // the primary's failure by name when it has one (P1: a name that doesn't resolve, a refusal)
+        guard let info else { throw primaryFailure ?? SeafileError.unreachable(account.endpoints.compactMap(\.host)) }
         return ServerSummary(version: info.version, method: info.supportsClientSSO ? .both : .password, reachable: reachable)
     }
 
@@ -249,7 +256,7 @@ public actor SignInFlow {
 
     static func isTransient(_ e: SeafileError) -> Bool {
         switch e {
-        case .transport, .unreachable: return true
+        case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: return true
         case .server(let status, _): return status >= 500 || status == 429 || status == 408
         default: return false
         }

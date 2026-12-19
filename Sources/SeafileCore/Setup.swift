@@ -141,6 +141,8 @@ extension Redact {
             if case .notAllowed(let why) = x { return "EngineError.notAllowed(\(EngineError.reasonTag(why)))" }
             return "EngineError." + caseName(x)
         case let x as ExecutorError: return "ExecutorError." + caseName(x)
+        // which step and why, not "OnboardingFailure 1" (P1 2026-12-19)
+        case let f as OnboardingFailure: return "OnboardingFailure.\(f.step.rawValue)" + (f.cause.map { "(\($0.rawValue))" } ?? "")
         case is CancellationError: return "CancellationError"
         default:
             let ns = e as NSError
