@@ -139,6 +139,10 @@ nothing is lost if the extension isn't running.
       in the app group and is untouched.
     - Downloaded file contents are not kept: the new domain fetches them again when opened, and pinned
       items download again.
+    - The remove (`.preserveDirtyUserData`) returned a folder on every domain on the Mac, although
+      nothing was pending. Apple's documentation doesn't describe the returned URL. A returned folder
+      that holds no files is removed. One that holds files, or can't be read, is left where it is, and
+      the menu shows it with Show in Finder (finding 184).
     - A domain added again may start turned off on some systems. It is then turned back on in System
       Settings (Setup notices).
   - The trash container has Nextcloud's capabilities (enumerate, delete, rename, reparent, write,

@@ -213,3 +213,8 @@ open class SMAppService: NSObject {
     open func unregister() throws { stub() }
     open class func openSystemSettingsLoginItems() { stub() }
 }
+
+extension RunLoop.Mode {
+    public static let modalPanel = RunLoop.Mode("NSModalPanelRunLoopMode")
+}
+

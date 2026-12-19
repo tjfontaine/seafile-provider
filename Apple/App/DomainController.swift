@@ -59,8 +59,11 @@ enum DomainController {
     /// reports trash syncing at the next launch, it is removed (edits not yet uploaded kept) and added
     /// again, once, and the person is asked to turn it back on (Setup notices, finding 73).
     /// VERIFY-ON-MAC (handoff VERIFY 38).
-    static func upgrade(_ accounts: [AccountConfig]?) async {
-        guard let accounts, let have = try? await NSFileProviderManager.domains() else { return }
+    /// Returns what the menu should show: folders the system kept during a re-registration (finding 184).
+    @discardableResult
+    static func upgrade(_ accounts: [AccountConfig]?) async -> [AppProblem] {
+        var shown: [AppProblem] = []
+        guard let accounts, let have = try? await NSFileProviderManager.domains() else { return shown }
         let defaults = UserDefaults.standard
         for a in accounts {
             let key = DomainFormat.key(a.id), resetKey = DomainFormat.escalatedKey(a.id)
@@ -89,9 +92,11 @@ enum DomainController {
                         let again = DomainFormat.reRegistration(registeredID: registered.identifier.rawValue, registeredName: registered.displayName, account: a)
                         log.notice("domain upgrade: removeAndAdd \(again.id, privacy: .public) as \(again.name, privacy: .public)")
                         let kept = try await NSFileProviderManager.remove(registered, mode: .preserveDirtyUserData)
-                        // nothing pending was checked first, so normally the system keeps nothing; a folder
-                        // it did keep is left where it is and named here
-                        log.notice("domain upgrade: removeAndAdd removed, preserved=\(kept == nil ? "none" : "kept", privacy: .public) \(kept?.path ?? "", privacy: .private)")
+                        // the system returned a folder every time on the Mac although nothing was pending
+                        // (finding 184): an empty one is removed, one with files is left and shown
+                        let outcome = PreservedOnUpgrade.handle(kept)
+                        log.notice("domain upgrade: removeAndAdd removed, \(outcome.logLine, privacy: .public) path=\(kept?.path ?? "", privacy: .private)")
+                        if let p = outcome.problem(account: again.name) { shown.append(p) }
                         let d = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(rawValue: again.id), displayName: again.name)
                         configure(d)
                         try await NSFileProviderManager.add(d)
@@ -115,6 +120,7 @@ enum DomainController {
             // tried again at the next launch if a step failed (add records the current format itself)
             defaults.set(ok ? DomainFormat.current : (stored ?? 1), forKey: key)
         }
+        return shown
     }
 
     /// The manager for the domain as registered now (finding 84): after the upgrade's re-add, a manager

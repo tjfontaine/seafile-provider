@@ -102,3 +102,57 @@ public enum ReimportMatch {
         return isOurs(template) ? .drop : .keep
     }
 }
+
+/// What a domain removal kept, during the format 6 re-registration (finding 184: every remove returned a
+/// folder although nothing was pending; Apple's documentation of `remove(_:mode:)` doesn't describe the
+/// returned URL). A folder holding no files (only folders, or `.DS_Store`) is removed; anything holding
+/// a file, or that can't be read, is left where it is and shown. User data is never deleted.
+public enum PreservedOnUpgrade: Equatable, Sendable {
+    case none                   // no URL returned
+    case missing(URL)           // a URL, but nothing there
+    case emptyRemoved(URL)      // held no files: removed
+    case kept(URL, files: Int)  // holds files: left alone, shown to the person
+    case unreadable(URL)        // couldn't be looked through (e.g. privacy settings): left alone
+
+    public static func handle(_ url: URL?, fileManager: FileManager = .default) -> PreservedOnUpgrade {
+        guard let url else { return .none }
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else { return .missing(url) }
+        guard isDir.boolValue else { return .kept(url, files: 1) }
+        var failed = false
+        guard let e = fileManager.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [],
+                                             errorHandler: { _, _ in failed = true; return false }) else { return .unreadable(url) }
+        var files = 0
+        for case let u as URL in e {
+            if u.lastPathComponent == ".DS_Store" { continue }
+            if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true { files += 1 }
+        }
+        if failed { return .unreadable(url) }
+        if files > 0 { return .kept(url, files: files) }
+        do { try fileManager.removeItem(at: url) } catch { return .unreadable(url) }
+        return .emptyRemoved(url)
+    }
+
+    /// The public part of the log line: what happened, the folder's name and its parent's (domain folder
+    /// names on the person's own Mac); the full path is logged privately by the caller.
+    public var logLine: String {
+        func names(_ u: URL) -> String { "name=\(u.lastPathComponent) in=\(u.deletingLastPathComponent().lastPathComponent)" }
+        switch self {
+        case .none: return "preserved=none"
+        case .missing(let u): return "preserved=missing \(names(u))"
+        case .emptyRemoved(let u): return "preserved=empty-removed \(names(u))"
+        case .kept(let u, let n): return "preserved=kept files=\(n) \(names(u))"
+        case .unreadable(let u): return "preserved=unreadable \(names(u))"
+        }
+    }
+
+    /// What the menu shows for a folder left alone.
+    public func problem(account: String) -> AppProblem? {
+        switch self {
+        case .kept(let u, _), .unreadable(let u):
+            return AppProblem("While Seafile updated \(account), macOS kept some files from it in \(u.lastPathComponent). They weren't uploaded. Look through them and move back any you need.",
+                              action: .reveal(u), button: "Show in Finder")
+        default: return nil
+        }
+    }
+}

@@ -202,5 +202,51 @@ import Testing
         let imp = MacBatchTests.slice(try Self.src("App/ImportController.swift"), from: "func chooseFolder()", to: "p.runModal()")
         #expect(imp.contains("p.makeKeyAndOrderFront(nil)") && imp.contains("import panel: made key="))
     }
+
+    /// Finding 184: every re-registration's remove returned a folder although nothing was pending. An
+    /// empty one (only folders or .DS_Store) is removed and logged; one with files is left alone and shown
+    /// in the menu with Show in Finder; the log names it publicly (name and parent), the path privately.
+    @Test func f184_preservedFolderOnUpgrade() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("f184-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let empty = base.appendingPathComponent("Seafile-user2 (Preserved)")
+        try fm.createDirectory(at: empty.appendingPathComponent("Docs/sub"), withIntermediateDirectories: true)
+        try Data().write(to: empty.appendingPathComponent(".DS_Store"))
+        let r = PreservedOnUpgrade.handle(empty)
+        #expect(r == .emptyRemoved(empty))
+        #expect(!fm.fileExists(atPath: empty.path))
+        #expect(r.logLine == "preserved=empty-removed name=Seafile-user2 (Preserved) in=\(base.lastPathComponent)")
+        #expect(r.problem(account: "user2") == nil)
+
+        let full = base.appendingPathComponent("Seafile-admin (Preserved)")
+        try fm.createDirectory(at: full.appendingPathComponent("Docs"), withIntermediateDirectories: true)
+        try Data("mine\n".utf8).write(to: full.appendingPathComponent("Docs/draft.txt"))
+        let k = PreservedOnUpgrade.handle(full)
+        #expect(k == .kept(full, files: 1))
+        #expect(fm.fileExists(atPath: full.appendingPathComponent("Docs/draft.txt").path)) // never deleted
+        #expect(k.logLine.hasPrefix("preserved=kept files=1 name=Seafile-admin (Preserved)"))
+        let p = try #require(k.problem(account: "admin"))
+        #expect(p.action == .reveal(full) && p.button == "Show in Finder")
+
+        #expect(PreservedOnUpgrade.handle(nil) == .none && PreservedOnUpgrade.none.logLine == "preserved=none")
+        let gone = base.appendingPathComponent("gone")
+        #expect(PreservedOnUpgrade.handle(gone) == .missing(gone))
+
+        let dc = try Self.src("App/DomainController.swift")
+        let step = MacBatchTests.slice(dc, from: "case .removeAndAdd:", to: "log.notice(\"domain upgrade: removeAndAdd added\")")
+        #expect(step.contains("PreservedOnUpgrade.handle(kept)") && step.contains("\\(outcome.logLine, privacy: .public)"))
+        #expect(step.contains("path=\\(kept?.path ?? \"\", privacy: .private)"))
+        #expect(try Self.src("App/AppModel.swift").contains("case .reveal(let u): NSWorkspace.shared.activateFileViewerSelecting([u])"))
+    }
+
+    /// Finding 185: the open panel's checks never ran (the main queue doesn't run while it is modal);
+    /// they are timers in the modal-panel run-loop mode now.
+    @Test func f185_panelChecksRunWhileModal() throws {
+        let imp = try Self.src("App/ImportController.swift")
+        let choose = MacBatchTests.slice(imp, from: "func chooseFolder()", to: "p.runModal()")
+        #expect(choose.contains("RunLoop.main.add(t, forMode: mode)") && !choose.contains("Task.sleep"))
+        #expect(imp.contains("static let modes: [RunLoop.Mode] = [.modalPanel, .common]"))
+    }
 }
 

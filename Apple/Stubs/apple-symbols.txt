@@ -165,3 +165,4 @@ swiftui/menustyle/button
 swiftui/buttonmenustyle
 swiftui/scene/windowresizability(_:)
 swiftui/windowresizability
+foundation/runloop/mode/modalpanel

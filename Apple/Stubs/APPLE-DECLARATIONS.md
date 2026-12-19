@@ -5003,3 +5003,11 @@ struct WindowResizability
   ```swift
   static var contentSize: WindowResizability { get set }
   ```
+
+## modalPanel
+
+`foundation/runloop/mode/modalpanel` · macOS 10.0+
+
+```swift
+static let modalPanel: RunLoop.Mode
+```

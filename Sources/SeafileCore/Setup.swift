@@ -36,6 +36,8 @@ public enum SetupAction: Sendable, Equatable {
     case openLoginItemsSettings
     case signIn
     case addDomainAgain
+    /// Shows a folder in Finder (finding 184: files macOS kept during an upgrade).
+    case reveal(URL)
 }
 
 /// Something the person should know or do, shown in the menu and in onboarding.

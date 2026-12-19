@@ -52,7 +52,8 @@ final class AppModel {
         Task { [weak self] in
             guard let self else { return }
             await DomainController.reconcile(try? AppGroup.accounts.loadIfPresent())
-            await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()) // older domains (finding 82)
+            // older domains (finding 82); a folder macOS kept meanwhile is shown in the menu (finding 184)
+            if let kept = await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()).first { problem = kept }
             self.reload() // names may have followed their domains (finding 99)
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110)
@@ -98,6 +99,7 @@ final class AppModel {
         case .openFileProviderSettings: if let u = URL(string: Setup.fileProviderSettingsURL) { NSWorkspace.shared.open(u) }
         case .openLoginItemsSettings: SMAppService.openSystemSettingsLoginItems()
         case .signIn: showSignIn(account)
+        case .reveal(let u): NSWorkspace.shared.activateFileViewerSelecting([u])
         case .addDomainAgain:
             Task {
                 do { try await DomainController.add(account); clearProblem() } catch { problem = AppProblem(OnboardingFailure(.addDomain, error).description) }

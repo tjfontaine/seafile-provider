@@ -52,18 +52,20 @@ final class ImportController {
         p.allowsMultipleSelection = false
         p.prompt = "Import"
         p.message = "Choose a folder to copy into Seafile. Nothing on this Mac is changed or deleted."
-        // the open panel is not a window of our scenes, so the activation's window lookup never found it
-        // (finding 183): once it is up, activate and make the panel itself key; the main queue still runs
-        // while the panel is modal
-        Task { @MainActor in
-            for wait in [100, 300] {
-                try? await Task.sleep(for: .milliseconds(wait))
-                guard p.isVisible else { continue }
-                NSApplication.shared.activate()
-                p.makeKeyAndOrderFront(nil)
-                AppModel.log.notice("import panel: made key=\(p.isKeyWindow) active=\(NSApplication.shared.isActive) after \(wait) ms")
-                if p.isKeyWindow && NSApplication.shared.isActive { return }
+        // the open panel is not a window of our scenes (finding 183), and while it is modal the main queue
+        // doesn't run (finding 185: the 183 checks never fired). Timers in the modal-panel run-loop mode
+        // ("the mode set when waiting for input from a modal panel, such as a save or open panel") do: once
+        // the panel is up, activate and make it key.
+        for wait in ImportPanelKey.checksMS {
+            let t = Timer(timeInterval: Double(wait) / 1000, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    guard p.isVisible, !(p.isKeyWindow && NSApplication.shared.isActive) else { return }
+                    NSApplication.shared.activate()
+                    p.makeKeyAndOrderFront(nil)
+                    AppModel.log.notice("import panel: made key=\(p.isKeyWindow) active=\(NSApplication.shared.isActive) after \(wait) ms")
+                }
             }
+            for mode in ImportPanelKey.modes { RunLoop.main.add(t, forMode: mode) }
         }
         return p.runModal() == .OK ? p.url : nil
     }
@@ -154,3 +156,10 @@ final class ImportController {
         saveSoon(stateChanged: before.0 != jobs[i].outcome || before.1 != jobs[i].isRunning)
     }
 }
+
+/// When and in which run-loop modes the open panel is made key (findings 183, 185).
+enum ImportPanelKey {
+    static let checksMS = [50, 300]
+    static let modes: [RunLoop.Mode] = [.modalPanel, .common]
+}
+
