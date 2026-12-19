@@ -159,7 +159,9 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    server's name, noted in Needs a look); a name the person chose is (196, 196b). A create the person
    deletes before it finishes (the system then asks again by the create's template identifier: a create
    into the Trash, or a delete) is stopped wherever it runs, its upload session deleted on the server, and
-   closed as not sent; one the server already finished is deleted as asked (246).
+   closed as not sent; one the server already finished is deleted as asked (246). macOS 27.4 sends
+   neither: it holds the delete until the create finishes, so such a file goes to the server trash after
+   its upload (258).
    A failure a retry can't fix (quota, read-only, a name refused, too large) is final at once: one row in
    Needs a look. When the server has room again, the extension tells the system its insufficientQuota is
    resolved, since the system waits for that before it retries (247).
@@ -173,6 +175,10 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    the folder (or a keep-both copy) and sends the tree. A re-run sends only what is missing, and a
    create never replaces or removes anything. An edit sends the changed files against the versions it
    replaces and moves the gone ones to the library trash. A fetch rebuilds the tree in a directory (250).
+   Nothing inside a package is ever listed to the system as an item. A change inside reports the
+   package, whose content version is a digest of its interior, and a fetch never hands over an empty
+   server folder. While a create is in flight, what a sync finds at or under its path is held until it
+   finishes, then added under its own parents (257).
 
 ## App and extension
 

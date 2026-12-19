@@ -131,9 +131,30 @@ public struct IdentityMap: Sendable, Codable {
     public mutating func release(repo: RepoID, path: String) -> ItemRecord? {
         let k = Self.key(repo, path)
         reserved[k] = nil
-        guard let d = deferred.removeValue(forKey: k), byPath[k] == nil else { return nil }
-        let parent = id(repo: repo, path: Self.parentPath(d.path)) ?? .library(repo)
-        return add(repo: repo, path: d.path, entry: d.entry, parent: parent)
+        // the held folder (unless our create took the path), then what was held under it, parents first,
+        // each under its own parent (finding 257: they had gone to the library's top level)
+        let prefix = k + "/"
+        var root: ItemRecord?
+        for (dk, d) in deferred.filter({ $0.key == k || $0.key.hasPrefix(prefix) }).sorted(by: { $0.key.count < $1.key.count }) {
+            if heldBy(dk) != nil { continue } // still under another create in flight
+            deferred[dk] = nil
+            guard byPath[dk] == nil else { continue }
+            let pp = Self.parentPath(d.path)
+            guard let parent = (pp.isEmpty || pp == "/") ? .library(repo) : id(repo: repo, path: pp) else { continue } // its folder is gone
+            let r = add(repo: repo, path: d.path, entry: d.entry, parent: parent)
+            if dk == k { root = r }
+        }
+        return root
+    }
+
+    /// The reserved, not yet recorded path that holds `key`: itself or a folder above it.
+    func heldBy(_ key: String) -> String? {
+        var k = key
+        while true {
+            if reserved[k] != nil, byPath[k] == nil { return k }
+            guard let slash = k.lastIndex(of: "/"), let colon = k.firstIndex(of: ":"), slash > k.index(after: colon) else { return nil }
+            k = String(k[..<slash])
+        }
     }
 
     public mutating func expect(_ id: ItemID, fileID: ObjectID?) {
@@ -290,7 +311,8 @@ public struct IdentityMap: Sendable, Codable {
         /// item until the create finishes (release), so the path never gets two ids.
         func held(_ path: String, _ entry: Dirent) -> Bool {
             let k = Self.key(repo, path)
-            guard reserved[k] != nil, byPath[k] == nil else { return false }
+            // at a path a create holds, or under one: never given a parent it doesn't have (257)
+            guard heldBy(k) != nil else { return false }
             deferred[k] = (repo, path, entry)
             return true
         }

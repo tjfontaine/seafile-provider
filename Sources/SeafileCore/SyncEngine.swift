@@ -175,6 +175,29 @@ public actor SyncEngine {
                             local: localMeta[id] ?? .init())
     }
 
+    /// Which names are packages (finding 257). The system keeps a package as one document, so what is in
+    /// its server folder is never listed as items of its own.
+    public private(set) var isPackageName: @Sendable (String) -> Bool = PackageTree.defaultIsPackageName
+    public func setPackageRule(_ f: @escaping @Sendable (String) -> Bool) { isPackageName = f }
+
+    func isPackage(_ r: ItemRecord) -> Bool { r.entry.isDirectory && isPackageName(r.name) }
+
+    /// A digest of what is inside the package: each path below it with its object id.
+    func packageVersion(_ r: ItemRecord) -> Data {
+        let prefix = r.path + "/"
+        let lines = map.subtree(of: r.id).filter { $0.path.hasPrefix(prefix) }
+            .map { "\(nfc(String($0.path.dropFirst(prefix.count))))\u{0}\($0.entry.isDirectory ? "d" : $0.entry.id)" }.sorted()
+        return Data(SHA1.digest(Data(lines.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined().utf8)
+    }
+
+    /// The outermost package `r` is inside (not `r` itself), nil when none.
+    func packageAncestor(_ r: ItemRecord) -> ItemRecord? {
+        var found: ItemRecord?
+        var p = r.parent
+        while let pr = map.record(p) { if isPackage(pr) { found = pr }; p = pr.parent }
+        return found
+    }
+
     func providerItem(_ r: ItemRecord) -> ProviderItem {
         let ro = libraries[r.repo]?.isReadOnly ?? true
         var item = ProviderItem(id: r.id, parent: r.parent, filename: r.name, kind: r.entry.isDirectory ? .folder : .file, size: r.entry.size,
@@ -183,6 +206,9 @@ public actor SyncEngine {
                             repo: r.repo, path: r.path, fileID: r.entry.isDirectory ? nil : ObjectID(r.entry.id),
                             local: localMeta[r.id] ?? .init())
         item.keptCopy = !r.entry.isDirectory && keptCopies.contains(KeptCopies.key(repo: r.repo, path: r.path))
+        // a package's version is its contents' (257): an edit inside changes it, so the system fetches it
+        // again; the folder's own record is not updated when only something inside changes
+        if isPackage(r) { item.contentVersion = packageVersion(r) }
         return item
     }
 
@@ -202,7 +228,8 @@ public actor SyncEngine {
     public func item(_ id: ItemID) -> ProviderItem? {
         if id == .root { return nil }
         if let repo = id.libraryRepo { return libraries[repo].flatMap { isVisible(repo) ? libraryItem($0) : nil } }
-        if let r = map.record(id) { return isVisible(r.repo) ? providerItem(r) : nil }
+        // inside a package: not an item the system has (257)
+        if let r = map.record(id) { return isVisible(r.repo) && packageAncestor(r) == nil ? providerItem(r) : nil }
         if let k = trashKid(id) { return isVisible(k.repo) ? trashChildItem(k) : nil } // finding 171
         return trashedRecord(id).flatMap { isVisible($0.repo) ? trashedItem($0) : nil } // finding 151
     }
@@ -223,6 +250,8 @@ public actor SyncEngine {
             try await listFirst(r.repo, path: r.path)
         }
         guard id.libraryRepo != nil || map.record(id) != nil else { throw EngineError.noSuchItem(id) }
+        // a package is a document: no children (257); nor has anything inside one
+        if let r = map.record(id), isPackage(r) || packageAncestor(r) != nil { return [] }
         return map.children(of: id).map(providerItem)
     }
 
@@ -272,7 +301,7 @@ public actor SyncEngine {
 
     /// Every known item (the working set's first enumeration).
     public func allItems() -> [ProviderItem] {
-        visibleLibraries.map(libraryItem) + map.allRecords.filter { isVisible($0.repo) }.map(providerItem)
+        visibleLibraries.map(libraryItem) + map.allRecords.filter { isVisible($0.repo) && packageAncestor($0) == nil }.map(providerItem)
     }
 
     /// Libraries the person chose to hide, and encrypted ones (listed in Needs a look instead), are not shown.
@@ -316,7 +345,15 @@ public actor SyncEngine {
         case .changes(let up, let del, let upTo, let more):
             // an id logged as updated may have been removed (or hidden) since: report what is true now
             var updated: [ProviderItem] = [], deleted: [ItemID] = []
-            for id in up { if let i = item(id) { updated.append(i) } else { deleted.append(id) } }
+            var seen = Set<ItemID>()
+            for id in up {
+                // a change inside a package is a change of the package (257): its version moved with it
+                if let r = map.record(id), let pkg = packageAncestor(r) {
+                    if seen.insert(pkg.id).inserted, let i = item(pkg.id) { updated.append(i) }
+                    continue
+                }
+                if let i = item(id) { if seen.insert(id).inserted { updated.append(i) } } else { deleted.append(id) }
+            }
             // a trashed item left the tree but is in Finder's Trash: an update, not a delete (finding 151)
             // so is what a trashed folder held (finding 177)
             for id in del { if isTrashed(id) || trashKid(id) != nil, let i = item(id) { updated.append(i) } else { deleted.append(id) } }
@@ -1188,8 +1225,19 @@ public actor SyncEngine {
             throw EngineError.excludedFromSync
         }
         if let prior = try await replayed(repo: repo, path: path, isDirectory: isDirectory, expected: expected, template: template) {
+            // the reason in the clear, so the Mac can tell which item it was (257)
+            let why = isDirectory ? "same template and path" : "same content and path"
+            if isDirectory, let f = stagedFile, PackageTree.isPackage(f), let pr = map.record(prior.id), pr.entry.isDirectory {
+                // the repeat brings the package's contents: they go into the item, whatever an earlier call
+                // left there (257: "the existing item kept" settled a package on an empty folder)
+                _ = try await executor.putPackage(repo, path: pr.path, local: URL(fileURLWithPath: f), prune: false)
+                _ = try? await sync(repo)
+                await diagnostics.log(.info, "write", "\(path): same create again, with the package's contents: sent into it",
+                                      public: "create repeated by the system with package contents (\(why)); tree sent into \(prior.id.raw)")
+                return item(prior.id) ?? prior
+            }
             await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept",
-                                  public: "create repeated by the system; the existing item \(prior.id.raw) kept")
+                                  public: "create repeated by the system (\(why)); the existing item \(prior.id.raw) kept")
             return prior
         }
         var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
@@ -1494,6 +1542,13 @@ public actor SyncEngine {
         // inside a trashed folder (finding 171): it goes with the folder; the server's trash keeps it
         if trashKid(id) != nil { trashKids[id] = nil; return true }
         let r = try record(id)
+        // inside a package (an id an earlier build listed, 257): the system keeps packages as documents,
+        // so this is not a person's delete; nothing is sent, and the package keeps its file
+        if packageAncestor(r) != nil {
+            await diagnostics.log(.info, "write", "delete of \(r.path) inside a package not sent",
+                                  public: "delete of \(id.raw) inside a package not sent (the package is one document)")
+            return true
+        }
         try checkWritable(r.repo)
         let base = r.entry.isDirectory ? nil : (baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))
         if r.entry.isDirectory { try await settleInside(r) }

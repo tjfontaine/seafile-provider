@@ -141,6 +141,7 @@ actor ExtensionRuntime {
         })
         let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName, diagnostics: diagnostics)
         await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
+        await engine.setPackageRule { FileProviderItem.isPackageName($0) } // UTType, as the items' type (257)
         // the status file follows the journal, not only the 15 s loop: the extension exits a few seconds
         // after its last request, and the app showed "Syncing" for over an hour (finding 203)
         let statusSoon = SignalDebouncer(delay: .milliseconds(500)) { [weak self] in await self?.writeStatus(engine) }

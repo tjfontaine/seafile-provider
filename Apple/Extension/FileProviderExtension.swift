@@ -118,9 +118,17 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let type: UTType? = itemTemplate.contentType
         // public.directory, not public.folder: a package (.rtfd, Pages, .band, a Photos or iMovie library)
         // is a directory that is not a folder, and comes without contents like any directory (finding 198)
-        let isFolder = type?.conforms(to: .directory) ?? false
+        // contents that are a directory are a package whatever type came with them (257): sent as a file,
+        // a directory body has nowhere to go
+        let bodyIsDirectory = url.map { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true } ?? false
+        let isFolder = (type?.conforms(to: .directory) ?? false) || bodyIsDirectory
         // a package comes as a document: with its directory as contents (finding 250), logged publicly
         if isFolder, url != nil { runtime.log.notice("create: package \(type?.identifier ?? "?", privacy: .public) with contents") }
+        // every directory create in the clear, with whether contents came and the system's template, so a
+        // package that arrives without them can be told (finding 257, the photoslibrary on the Mac)
+        if isFolder {
+            runtime.log.notice("create: directory type \(type?.identifier ?? "none", privacy: .public) contents \(url == nil ? "none" : "given", privacy: .public) template \(itemTemplate.itemIdentifier.rawValue, privacy: .public)")
+        }
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)

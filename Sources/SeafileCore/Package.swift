@@ -28,6 +28,16 @@ public enum PackageTree {
     }
 
     /// Whether a staged body is a package (a directory) rather than a file.
+    /// Names macOS shows as packages, for Linux and tests; the extension sets the engine's rule from
+    /// UTType (conforms to com.apple.package), the same rule its items' content type follows.
+    public static let knownExtensions: Set<String> = ["rtfd", "pages", "numbers", "key", "band", "logicx", "photoslibrary",
+                                                       "imovielibrary", "fcpbundle", "app", "bundle", "framework", "plugin", "xcodeproj",
+                                                       "playground", "scriptd", "pkg", "mpkg", "lproj"]
+    public static func defaultIsPackageName(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && knownExtensions.contains(ext)
+    }
+
     public static func isPackage(_ staged: String?) -> Bool {
         guard let staged else { return false }
         var isDir: ObjCBool = false
@@ -115,6 +125,13 @@ extension SyncEngine {
         let r = try record(id)
         guard r.entry.isDirectory else { throw EngineError.notAllowed("not a package") }
         let tree = try await client.subtreeByFolders(r.repo, path: r.path)
+        // an empty server folder is never handed over as the package: the system put it in place of a
+        // full local one (finding 257, Mac VERIFY 133 rerun)
+        guard tree.values.contains(where: { !$0.isDirectory }) else {
+            await diagnostics.log(.warning, "fetch", "\(r.path): package fetch refused: nothing in it on the server",
+                                  public: "package fetch of \(id.raw) refused: its server folder has no files")
+            throw EngineError.notAllowed("This package has no files on the server yet, so the copy on this Mac is kept.")
+        }
         do {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             for (rel, d) in tree.sorted(by: { $0.key.count < $1.key.count }) where d.isDirectory {

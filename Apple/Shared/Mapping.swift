@@ -147,12 +147,20 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
     public var itemIdentifier: NSFileProviderItemIdentifier { item.id.fileProviderIdentifier }
     public var parentItemIdentifier: NSFileProviderItemIdentifier { item.parent.fileProviderIdentifier }
     public var filename: String { item.filename }
+    /// A name macOS shows as a package (finding 198), the one rule for the item's type and for the
+    /// engine, which then keeps what is inside a package out of every listing (finding 257).
+    public static func isPackageName(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension
+        guard !ext.isEmpty, let t = UTType(filenameExtension: ext, conformingTo: .directory) else { return false }
+        return t.conforms(to: .package)
+    }
+
     public var contentType: UTType {
         let ext = (item.filename as NSString).pathExtension
         if item.isDirectory {
             // a server folder named like a package (.rtfd, .pages, .band...) is shown as that package, as on
             // a local disk (finding 198); every other directory is a folder
-            if !ext.isEmpty, let t = UTType(filenameExtension: ext, conformingTo: .directory), t.conforms(to: .package) { return t }
+            if Self.isPackageName(item.filename), let t = UTType(filenameExtension: ext, conformingTo: .directory) { return t }
             return .folder
         }
         return ext.isEmpty ? .data : (UTType(filenameExtension: ext) ?? .data)
