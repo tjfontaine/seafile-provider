@@ -625,8 +625,8 @@ extension MacRetestTests {
         try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
         try Data("x".utf8).write(to: kept.appendingPathComponent("notes.txt"))
         let o = RemovedAccount.outcome(kept)
-        #expect(o == .keptChanges(kept) && o.folder == kept)
-        #expect(o.message == "Changes that weren't uploaded were saved to “Seafile-Collide (kept)” in \(dir.path).")
+        #expect(o == .kept(kept, files: 1) && o.folder == kept)
+        #expect(o.message == "Removed. 1 file that wasn't on the server was kept in “Seafile-Collide (kept)” in \(dir.path).")
         #expect(RemovedAccount.nothingKept.message == "Removed. Everything was already on the server.")
         #expect(RemovedAccount.nothingKept.folder == nil)
     }
@@ -875,9 +875,9 @@ extension MacRetestTests {
     /// Finding 119: the confirmation says what happens, including changes not uploaded yet.
     @Test func f119_removeSaysWhatHappens() {
         #expect(RemoveAccountText.title("Seafile – h") == "Remove “Seafile – h” from this Mac?")
-        #expect(RemoveAccountText.message(pending: 0) == "Its files will no longer appear in Finder on this Mac. Everything already uploaded stays on the server.")
-        #expect(RemoveAccountText.message(pending: 3).hasSuffix("3 changes haven't been uploaded yet. They will be saved in a folder on this Mac."))
-        #expect(RemoveAccountText.message(pending: 1).hasSuffix("1 change hasn't been uploaded yet. It will be saved in a folder on this Mac."))
+        #expect(RemoveAccountText.message(pending: 0).hasPrefix("Its files will no longer appear in Finder on this Mac. Everything already uploaded stays on the server."))
+        #expect(RemoveAccountText.message(pending: 3).contains("3 changes haven't been uploaded yet. They will be saved in a folder on this Mac."))
+        #expect(RemoveAccountText.message(pending: 1).contains("1 change hasn't been uploaded yet. It will be saved in a folder on this Mac."))
         #expect(RemoveAccountText.done(folder: "Seafile (Removed)") == "Changes that weren't uploaded were saved to “Seafile (Removed)”.")
     }
 

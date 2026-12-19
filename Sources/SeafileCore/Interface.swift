@@ -325,12 +325,18 @@ public enum AlternateAddress {
 public enum RemoveAccountText {
     public static func title(_ name: String) -> String { "Remove “\(name)” from this Mac?" }
 
-    /// `pending`: changes not uploaded yet (nil: unknown).
-    public static func message(pending: Int?) -> String {
+    /// `pending`: changes not uploaded yet (nil: unknown). `notUploaded`: items that couldn't be uploaded
+    /// (Needs a look: failed, refused, read-only; finding 272). Files chosen not to upload are not counted
+    /// here, so the last sentence always says where such files go.
+    public static func message(pending: Int?, notUploaded: Int = 0) -> String {
         var s = "Its files will no longer appear in Finder on this Mac. Everything already uploaded stays on the server."
         if let p = pending, p > 0 {
             s += " \(Wording.count(p, "change")) \(p == 1 ? "hasn't" : "haven't") been uploaded yet. \(p == 1 ? "It" : "They") will be saved in a folder on this Mac."
         }
+        if notUploaded > 0 {
+            s += " \(Wording.count(notUploaded, "item")) couldn't be uploaded (see Needs a look)."
+        }
+        s += " Files that aren't on the server, including ones you chose not to upload, are kept in a folder on this Mac."
         return s
     }
 
@@ -339,36 +345,101 @@ public enum RemoveAccountText {
         "Changes that weren't uploaded were saved to “\(folder)” in \(location)."
     }
     public static let doneNothingKept = "Removed. Everything was already on the server."
+    public static func done(files: Int, folder: String, in location: String) -> String {
+        "Removed. \(Wording.count(files, "file")) that \(files == 1 ? "wasn't" : "weren't") on the server \(files == 1 ? "was" : "were") kept in “\(folder)” in \(location)."
+    }
+    public static func doneUnreadable(folder: String) -> String {
+        "Removed. Files that weren't on the server may have been kept in “\(folder)”. Seafile couldn't look inside it."
+    }
 }
 
-/// What Remove Account tells the person afterwards (finding 142). The system returns a URL for the
+/// What Remove Account tells the person afterwards (findings 142, 272). The system returns a URL for the
 /// preserved changes even when there were none, and that folder may not exist (seen on the Mac: a
-/// "Seafile-Collide (<date>)" that was nowhere). Only a folder that exists and holds something is named.
+/// "Seafile-Collide (<date>)" that was nowhere). Apple documents neither the URL nor when the folder is
+/// filled. On the Mac (272) the kept files were in a folder named after the account's own, with the date
+/// of the removal: "<account folder> (<date>)". The returned URL said empty or missing, and the alert
+/// said everything was on the server, though a Don't Upload file and a file refused for quota were kept.
+/// So the outcome looks at the returned URL and at every such dated sibling of the account's folder made
+/// since the removal began. It counts every file below each one, at any depth.
 public enum RemovedAccount: Equatable, Sendable {
     case nothingKept
-    case keptChanges(URL)
+    /// Files that weren't on the server, kept by macOS in `folder`.
+    case kept(URL, files: Int)
+    /// A folder is there but couldn't be read (the sandbox): it is named, and the count is unknown.
+    case unreadable(URL)
 
-    public static func outcome(_ returned: URL?, fileManager: FileManager = .default) -> RemovedAccount {
-        guard let u = returned else { return .nothingKept }
+    /// Every file below `dir` (.DS_Store aside); nil when it can't be read.
+    public static func fileCount(_ dir: URL, fileManager: FileManager = .default) -> Int? {
         var isDir: ObjCBool = false
-        guard fileManager.fileExists(atPath: u.path, isDirectory: &isDir) else { return .nothingKept }
+        guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDir) else { return 0 }
         if !isDir.boolValue {
-            let size = (try? fileManager.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.intValue ?? 0
-            return size > 0 ? .keptChanges(u) : .nothingKept
+            let size = (try? fileManager.attributesOfItem(atPath: dir.path)[.size] as? NSNumber)?.intValue ?? 0
+            return size > 0 ? 1 : 0
         }
-        let entries = ((try? fileManager.contentsOfDirectory(atPath: u.path)) ?? []).filter { $0 != ".DS_Store" }
-        return entries.isEmpty ? .nothingKept : .keptChanges(u)
+        guard (try? fileManager.contentsOfDirectory(atPath: dir.path)) != nil,
+              let e = fileManager.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return nil }
+        var n = 0
+        for case let u as URL in e where u.lastPathComponent != ".DS_Store" {
+            if (try? u.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { n += 1 }
+        }
+        return n
+    }
+
+    /// `returned`: what remove(_:mode:) gave back. `accountFolder`: the account's folder in Finder, read
+    /// before the removal. `since`: when the removal began (a dated sibling older than that is another one).
+    public static func outcome(_ returned: URL?, accountFolder: URL? = nil, since: Date = .distantPast,
+                               fileManager: FileManager = .default) -> RemovedAccount {
+        var candidates: [URL] = returned.map { [$0] } ?? []
+        var unread: URL?
+        if let a = accountFolder {
+            let parent = a.deletingLastPathComponent(), prefix = a.lastPathComponent + " ("
+            let listed = try? fileManager.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.creationDateKey])
+            // the folder that holds the accounts' folders can't be read (the sandbox): never "nothing kept"
+            if listed == nil { unread = parent }
+            let siblings = listed ?? []
+            for found in siblings where found.lastPathComponent.hasPrefix(prefix) {
+                let s = parent.appendingPathComponent(found.lastPathComponent) // the same URL form as the caller's
+                let made = (try? found.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantFuture
+                if made >= since.addingTimeInterval(-60), !candidates.contains(where: { $0.standardizedFileURL == s.standardizedFileURL }) { candidates.append(s) }
+            }
+        }
+        var best: (URL, Int)?
+        for c in candidates {
+            switch fileCount(c, fileManager: fileManager) {
+            case nil: if fileManager.fileExists(atPath: c.path) { unread = c }
+            case let n? where n > 0: if n > (best?.1 ?? 0) { best = (c, n) }
+            default: break
+            }
+        }
+        if let (u, n) = best { return .kept(u, files: n) }
+        if let u = unread { return .unreadable(u) }
+        return .nothingKept
     }
 
     public var message: String {
         switch self {
         case .nothingKept: RemoveAccountText.doneNothingKept
-        case .keptChanges(let u): RemoveAccountText.done(folder: u.lastPathComponent, in: u.deletingLastPathComponent().path)
+        case .kept(let u, let n): RemoveAccountText.done(files: n, folder: u.lastPathComponent, in: u.deletingLastPathComponent().path)
+        case .unreadable(let u): RemoveAccountText.doneUnreadable(folder: u.lastPathComponent)
         }
     }
 
     /// The folder for Show in Finder; nil when nothing was kept.
-    public var folder: URL? { if case .keptChanges(let u) = self { u } else { nil } }
+    public var folder: URL? {
+        switch self {
+        case .nothingKept: nil
+        case .kept(let u, _), .unreadable(let u): u
+        }
+    }
+
+    /// For the public log line: a count, no names.
+    public var logLine: String {
+        switch self {
+        case .nothingKept: "removed domain: nothing kept"
+        case .kept(_, let n): "removed domain: kept \(n) file(s) not on the server"
+        case .unreadable: "removed domain: a kept folder could not be read"
+        }
+    }
 }
 
 extension AccountConfig {

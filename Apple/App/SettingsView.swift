@@ -127,7 +127,7 @@ struct AccountsSettings: View {
                     .accessibilityIdentifier(A11yID.Settings.removeCancel(a.id))
             }
         } message: {
-            Text(RemoveAccountText.message(pending: account.flatMap { model.pendingChanges($0) }))
+            Text(RemoveAccountText.message(pending: account.flatMap { model.pendingChanges($0) }, notUploaded: account.map { model.notUploaded($0) } ?? 0))
         }
     }
 }

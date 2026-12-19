@@ -408,14 +408,27 @@ final class AppModel {
 
     /// Changes not uploaded yet, for the Remove confirmation (finding 119); nil when unknown.
     func pendingChanges(_ account: AccountConfig) -> Int? { status[account.id]?.pendingUploads }
+    /// Items that couldn't be uploaded, for the same confirmation (272).
+    func notUploaded(_ account: AccountConfig) -> Int {
+        DomainFormat.unsynced(pendingUploads: 0, needsALook: status[account.id]?.needsALook ?? [])
+    }
 
     /// Removes the account and its domain. The system keeps changes not yet uploaded in a folder it
     /// returns; that folder is kept and shown (finding 119: it was discarded).
     func remove(_ account: AccountConfig) async {
+        // the account's folder, read before it goes: the kept files land in a dated folder beside it (272)
+        let folder = await DomainController.rootURL(account)
+        let since = Date()
         do {
             let url = try await DomainController.remove(account)
-            removed = RemovedAccount.outcome(url)
-            Self.log.notice("removed domain: preserved \(url == nil ? "none" : (self.removed?.folder == nil ? "empty or missing" : "kept"), privacy: .public)")
+            // Apple documents neither the returned URL nor when the folder is filled: look a few times
+            var outcome = RemovedAccount.outcome(url, accountFolder: folder, since: since)
+            for _ in 0..<5 where outcome == .nothingKept {
+                try? await Task.sleep(for: .seconds(1))
+                outcome = RemovedAccount.outcome(url, accountFolder: folder, since: since)
+            }
+            removed = outcome
+            Self.log.notice("\(outcome.logLine, privacy: .public) (returned \(url == nil ? "none" : "a URL", privacy: .public))")
         } catch { Self.log.error("remove domain: \(Redact.code(error), privacy: .public)") }
         do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
         catch { Self.log.error("sign out on remove: \(Redact.code(error), privacy: .public)") }
