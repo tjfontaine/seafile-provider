@@ -17,7 +17,7 @@ Seafile server on every change, and the macOS side is being brought up now. Expe
   connection; conflicting edits keep both copies (`Report (MacBook, 17 Dec 3.04 pm).pdf`); deletes go to the
   library trash and are refused if the file changed on the server.
 - **Fast transfers**: parallel block downloads, partial reads (video scrubbing without downloading the whole
-  file), block-level deduplicated uploads for large files, resumable uploads.
+  file), block-level deduplicated uploads for large files (a re-sent upload skips what the server has).
 - **Keep downloaded / allow removing download** from Finder's context menu; libraries list lazily, pinned
   folders eagerly (macOS 27 namespace policy).
 - **Near-instant updates** when the server runs Seafile's notification server, polling otherwise.

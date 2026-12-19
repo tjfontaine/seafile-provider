@@ -28,8 +28,10 @@ Reads use Seafile's sync protocol (`/seafhttp`), writes use the server-built upl
 | Upload | Client must build commits (merge on concurrent change): the data-loss surface | Server builds the commit; simpler, safer |
 | Auth | Per-library sync token | Account token |
 
-So: enumerate and download over the sync protocol; upload through `upload-api`/`update-api` (chunked and
-resumable), and for large files through `upload-blks-api` with `check-blocks` so only new blocks are sent.
+So: enumerate and download over the sync protocol; upload through `upload-api`/`update-api` (chunked),
+and for new files larger than one chunk and large files through `upload-blks-api` with `check-blocks`, so
+only new blocks are sent. A create never resumes the server's partial upload, which is keyed by folder and
+name only and may hold someone else's bytes (finding 188); a re-sent create skips the blocks the server has.
 The client never builds commits itself.
 
 Notes from testing against Seafile 13:

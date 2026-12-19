@@ -425,16 +425,17 @@ import Testing
             if let p = pong(r) { return p }
             biggest.withLock { $0 = max($0, r.body?.count ?? 0) }
             let path = r.url.rawPath
-            if path.hasSuffix("/file/detail/") { return HTTPResponse(status: 404) }
-            if path.hasSuffix("/upload-link/") { return HTTPResponse(status: 200, body: Data(#""https://seafile.example.org/seafhttp/upload-api/u1""#.utf8)) }
-            if path.hasSuffix("/file-uploaded-bytes/") { return HTTPResponse(status: 200, body: Data(#"{"uploadedBytes":0}"#.utf8)) }
-            if path.contains("/upload-api/") {
+            // an update: chunked (creates this size go by blocks since finding 188, each block at most 8 MiB)
+            if path.hasSuffix("/file/detail/") { return HTTPResponse(status: 200, body: Data(#"{"id":"\#(String(repeating: "d", count: 40))"}"#.utf8)) }
+            if path.hasSuffix("/update-link/") { return HTTPResponse(status: 200, body: Data(#""https://seafile.example.org/seafhttp/update-api/u1""#.utf8)) }
+            if path.contains("/update-api/") {
                 return HTTPResponse(status: 200, body: Data(#"[{"name":"big.bin","id":"\#(String(repeating: "e", count: 40))","size":41943040}]"#.utf8))
             }
             throw Down()
         }
         let c = SeafileClient(endpoints: EndpointSelector(candidates: [home], transport: t), transport: t, accountToken: "x", retry: fast)
-        _ = try await c.upload(repo, parentDir: "/", name: "big.bin", source: DataSource(Data(count: 40 << 20)), precondition: .mustNotExist)
+        _ = try await c.upload(repo, parentDir: "/", name: "big.bin", source: DataSource(Data(count: 40 << 20)),
+                               precondition: .expectFileID(ObjectID(String(repeating: "d", count: 40))!))
         #expect(biggest.withLock { $0 } <= (8 << 20) + (64 << 10))
     }
 

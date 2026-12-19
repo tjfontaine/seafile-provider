@@ -454,7 +454,7 @@ extension WebLinks {
         var c = URLComponents(url: server, resolvingAgainstBaseURL: false)
         let base = c?.path.hasSuffix("/") == true ? String(c!.path.dropLast()) : (c?.path ?? "")
         c?.path = base + "/repo/\(repo.value)/trash/"
-        if path != "/" { c?.queryItems = [URLQueryItem(name: "path", value: path)] }
+        if path != "/" { c?.percentEncodedQueryItems = FormEncoding.items([URLQueryItem(name: "path", value: path)]) }
         return c?.url
     }
 

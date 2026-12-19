@@ -195,6 +195,26 @@ public struct GuardedTransport: HTTPTransport {
 }
 
 /// Errors in words the app can show (plain-words mapping lives in the app; these carry the facts).
+/// Query strings and form bodies encoded the way the server decodes them (finding 187). Django reads
+/// both as `application/x-www-form-urlencoded`, where "+" is a space; Foundation's query items leave
+/// "+" (and "&", "=", ";" in some places) as they are, so a path with "+" named another file. Only
+/// ASCII letters, digits and "-._~/" go out as they are; everything else is percent-encoded as UTF-8.
+public enum FormEncoding {
+    static let allowed: CharacterSet = {
+        var s = CharacterSet()
+        s.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/")
+        return s
+    }()
+    public static func encode(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+    /// For `URLComponents.percentEncodedQueryItems`.
+    public static func items(_ q: [URLQueryItem]) -> [URLQueryItem] {
+        q.map { URLQueryItem(name: encode($0.name), value: $0.value.map(encode)) }
+    }
+    public static func body(_ fields: [(String, String)]) -> Data {
+        Data(fields.map { encode($0.0) + "=" + encode($0.1) }.joined(separator: "&").utf8)
+    }
+}
+
 public enum SeafileError: Error, Equatable, Sendable {
     case transport(String)                 // could not talk to the server at all
     case unreachable([String])             // no endpoint answered (hosts tried)

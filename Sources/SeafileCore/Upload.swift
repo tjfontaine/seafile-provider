@@ -141,20 +141,27 @@ extension SeafileClient {
             fields.append(("expected_file_id", (options.probeExpectedFileID ?? expected).hex))
         }
         if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
+        let chunkSize = min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize)
+        if !isUpdate && source.size > Int64(chunkSize) {
+            // Never resume a create from the server's partial upload (finding 188): it is keyed by folder
+            // and name only, so it may hold another export's (or another client's) bytes, and resuming
+            // committed their prefix with our tail. Blocks are content-addressed: what the server already
+            // has is skipped, and nothing of anyone else's partial upload is used or touched.
+            try await options.beforePost?()
+            return try await uploadByBlocks(repo, parentDir: dir, name: name, source: source, mtime: options.mtime,
+                                            replace: false, progress: options.progress)
+        }
         let url = try await link(isUpdate ? "update" : "upload", repo, dir)
         try await options.beforePost?()
         let q = [URLQueryItem(name: "ret-json", value: "1")]
 
         var last: HTTPResponse
-        let chunkSize = min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize)
         if source.size <= Int64(chunkSize) {
             let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: try source.read(offset: 0, count: Int(source.size)))
             last = try await post(url, query: q, headers: ["Content-Type": ct], body: body)
             options.progress?(source.size)
         } else {
-            var off: Int64 = isUpdate ? 0 : try await uploadedBytes(repo, parentDir: dir, name: name)
-            if off < 0 || off >= source.size { off = 0 }
-            if off > 0 { options.progress?(off) }
+            var off: Int64 = 0 // an update always starts at the beginning; creates take the block path above
             repeat {
                 let chunk = try source.read(offset: off, count: chunkSize)
                 guard !chunk.isEmpty else { throw SeafileError.corrupt("short read at \(off)") }
@@ -172,7 +179,7 @@ extension SeafileClient {
 
     private func post(_ url: URL, query: [URLQueryItem], headers: [String: String], body: Data) async throws -> HTTPResponse {
         var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        c.queryItems = query
+        c.percentEncodedQueryItems = (c.percentEncodedQueryItems ?? []) + FormEncoding.items(query)
         var h = headers
         h["User-Agent"] = userAgent
         // A POST that fails mid-way may still have landed: no blind retry (RetryPolicy); the caller's

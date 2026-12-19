@@ -22,8 +22,7 @@ public struct SearchHit: Sendable, Equatable {
 /// trash (ARCHITECTURE.md, D4), moves keep history.
 extension SeafileClient {
     func form(_ fields: [(String, String)]) -> Data {
-        var c = URLComponents(); c.queryItems = fields.map { URLQueryItem(name: $0.0, value: $0.1) }
-        return Data((c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
+        FormEncoding.body(fields)
     }
     static let formHeaders = ["Content-Type": "application/x-www-form-urlencoded"]
 
@@ -119,8 +118,7 @@ extension SeafileClient {
 
     /// One folder's entries as the server spells them.
     public func listDirectory(_ repo: RepoID, path: String) async throws -> [Dirent] {
-        let o = try json(try await send("api/v2.1/repos/\(repo.value)/dir/", query: [.init(name: "p", value: path)])) as? [String: Any]
-        return (o?["dirent_list"] as? [[String: Any]] ?? []).compactMap(Self.webDirent)
+        try await listEntries(repo, path: path).map(\.dirent)
     }
 
     /// Every entry below a folder, keyed by path relative to it ("a/b.txt"), from one recursive listing.

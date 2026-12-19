@@ -23,7 +23,7 @@ public struct DeviceInfo: Sendable, Equatable {
     /// The same, as the query Seafile's SSO completion reads (`shib_` prefixed) to issue a device token.
     public func ssoLink(_ url: URL) -> URL {
         var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        c.queryItems = (c.queryItems ?? []) + formFields.map { URLQueryItem(name: "shib_" + $0.0, value: $0.1) }
+        c.percentEncodedQueryItems = (c.percentEncodedQueryItems ?? []) + FormEncoding.items(formFields.map { URLQueryItem(name: "shib_" + $0.0, value: $0.1) })
         return c.url!
     }
 }
@@ -31,6 +31,8 @@ public struct DeviceInfo: Sendable, Equatable {
 public struct ServerInfo: Sendable, Equatable {
     public var version: String
     public var features: [String]
+    /// `file_id_version` (the house fork's stable ids; nil on stock servers).
+    public var fileIDVersion: Int? = nil
     /// OIDC/SAML single sign-on through the system browser (Seafile's client SSO).
     public var supportsClientSSO: Bool { features.contains("client-sso-via-local-browser") }
 }
@@ -163,7 +165,7 @@ public actor SeafileClient {
         }
         let base = try await endpoints.select()
         var comps = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { comps.queryItems = query }
+        if !query.isEmpty { comps.percentEncodedQueryItems = FormEncoding.items(query) }
         let req = HTTPRequest(method: method, url: comps.url!, headers: h, body: body, timeout: timeout, maxResponseBytes: maxResponseBytes)
         let t = transport
         let r: HTTPResponse
@@ -205,15 +207,14 @@ public actor SeafileClient {
 
     public func serverInfo() async throws -> ServerInfo {
         let o = try json(try await send("api2/server-info/", auth: .none)) as? [String: Any] ?? [:]
-        return ServerInfo(version: o["version"] as? String ?? "", features: o["features"] as? [String] ?? [])
+        return ServerInfo(version: o["version"] as? String ?? "", features: o["features"] as? [String] ?? [],
+                          fileIDVersion: (o["file_id_version"] as? NSNumber)?.intValue)
     }
 
     /// Username/password sign-in (scratch tests; accounts without SSO). Returns and keeps the token.
     @discardableResult
     public func signIn(username: String, password: String, device: DeviceInfo? = nil) async throws -> String {
-        var f = URLComponents(); f.queryItems = [.init(name: "username", value: username), .init(name: "password", value: password)]
-        if let device { f.queryItems! += device.formFields.map { URLQueryItem(name: $0.0, value: $0.1) } }
-        let body = Data((f.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
+        let body = FormEncoding.body([("username", username), ("password", password)] + (device?.formFields ?? []))
         let r = try await send("api2/auth-token/", method: "POST", auth: .none,
                                headers: ["Content-Type": "application/x-www-form-urlencoded"], body: body)
         guard let token = (try json(r) as? [String: Any])?["token"] as? String else { throw SeafileError.unauthorized }

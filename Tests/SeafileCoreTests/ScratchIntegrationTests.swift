@@ -92,7 +92,8 @@ struct ScratchIntegrationTests {
             let again = try await c.upload(repo, parentDir: "/", name: "Café.txt", source: DataSource(Data("other\n".utf8)), precondition: .mustNotExist)
             #expect(again.keptBoth && again.name != "Café.txt")
 
-            // chunked, resumable upload of a 3-block file into a new folder, with an interruption
+            // a 3-block file into a new folder, with an interruption; the retry sends it whole (a create
+            // goes by blocks and never resumes the server's partial upload: finding 188)
             let big = pseudoRandom(20 * 1024 * 1024 + 4321, seed: 7)
             var opts = UploadOptions(); opts.chunkSize = 6 << 20; opts.mtime = Date(timeIntervalSince1970: 1_700_000_000)
             _ = try await c.send("api2/repos/\(repo.value)/dir/", method: "POST", query: [.init(name: "p", value: "/Videos")],
@@ -102,8 +103,6 @@ struct ScratchIntegrationTests {
                 try await c.upload(repo, parentDir: "/Videos", name: "clip.mov", source: FlakySource(inner: DataSource(big), failAfter: 12 << 20),
                                    precondition: .mustNotExist, options: opts)
             }
-            let resumeAt = try await c.uploadedBytes(repo, parentDir: "/Videos", name: "clip.mov")
-            #expect(resumeAt == 12 << 20)
             let up = try await c.upload(repo, parentDir: "/Videos", name: "clip.mov", source: DataSource(big), precondition: .mustNotExist, options: opts)
             #expect(up.size == Int64(big.count))
 
