@@ -11,6 +11,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case signInNeeded
         case caseTwin            // two names differ only in case; this Mac shows one under another name
         case refusedHere         // never sent: not allowed where it is, or a name this server can't store (252)
+        case stuckFolder         // a folder an earlier build answered as a package; the system holds it (268)
     }
     /// `dismiss` is kept for old status files; the list offers `markResolved` (a notice only) and
     /// `dontUpload` (stops the change, confirmed first) instead (finding 123).
@@ -41,6 +42,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .signInNeeded: [.signIn]
         case .caseTwin: [.openInBrowser, .markResolved]
         case .refusedHere: [.revealInFinder, .markResolved]
+        case .stuckFolder: [.retry, .revealInFinder, .markResolved]
         }
     }
 
@@ -60,6 +62,10 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .readOnlyEdit: return "“\(library)” is read-only, so your change to “\(name)” stays on this Mac only."
         case .signInNeeded: return "Sign in again to keep your files up to date."
         case .caseTwin: return "“\(name)” has a neighbour whose name differs only in upper and lower case, so this Mac can’t rename it. Rename one of them in the web interface."
+        case .stuckFolder:
+            let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+            let copy = ext.isEmpty ? "\(stem) 2" : "\(stem) 2.\(ext)"
+            return "“\(name)” didn't finish syncing: an earlier version of this app took it for a package. Its files may be in “\(copy)” beside it, on this Mac only. Choose Try Again to upload that copy, then move its files into “\(name)”."
         case .refusedHere:
             switch detail {
             case Refusal.Why.topLevel.rawValue:
@@ -171,6 +177,7 @@ extension SyncEngine {
             out.append(NeedsALookItem(id: "r\(r.key)", kind: .refusedHere, library: r.library, path: r.path, copyPath: nil,
                                       itemID: r.itemID, detail: r.why.rawValue, date: r.date))
         }
+        out += await stuckFolderRows() // 268
         // one row per encrypted library the person shows, until they mark it resolved (finding 199)
         for l in libs.values where l.encrypted && !hiddenLibraries.contains(l.id) {
             if (try? await store.meta(Self.encryptedNotedKey(l.id))) != nil { continue }
@@ -210,12 +217,15 @@ extension SyncEngine {
 
     /// "Can't upload N items (<reason>)" for the refused-here rows (252), nil when there are none.
     static func refusedMessage(_ look: [NeedsALookItem]) -> String? {
-        let refused = look.filter { $0.kind == .refusedHere }
+        // a stuck folder (268) is not on the server either: never "Syncing" for good
+        let refused = look.filter { $0.kind == .refusedHere || $0.kind == .stuckFolder }
         guard !refused.isEmpty else { return nil }
         // a folder's and a file's refused name are one reason here (265)
-        let whys = Set(refused.map { $0.detail == Refusal.Why.fileNameRefused.rawValue ? Refusal.Why.nameRefused.rawValue : $0.detail })
+        let whys = Set(refused.map { $0.kind == .stuckFolder ? "stuck"
+                                     : $0.detail == Refusal.Why.fileNameRefused.rawValue ? Refusal.Why.nameRefused.rawValue : $0.detail })
         let why = whys.count > 1 ? "see Needs a look"
-            : whys.first == Refusal.Why.topLevel.rawValue ? "only libraries can be at the top level" : "the server doesn't accept a name"
+            : whys.first == Refusal.Why.topLevel.rawValue ? "only libraries can be at the top level"
+            : whys.first == "stuck" ? "see Needs a look" : "the server doesn't accept a name"
         return "Can't upload \(Wording.count(refused.count, "item")) (\(why))"
     }
 
@@ -260,6 +270,7 @@ extension SyncEngine {
             try await store.setMeta(Self.encryptedNotedKey(repo), "1")
         }
         if item.id.hasPrefix("r") { await clearRefusals([String(item.id.dropFirst())]) } // 252
+        if item.id.hasPrefix("s") { await clearStuckFolder(String(item.id.dropFirst())) } // 268
         if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row); await conflictsChanged() }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
             // Don't Upload: this content at this path is not sent when the system offers it again (finding 202)
@@ -275,6 +286,7 @@ extension SyncEngine {
 
     /// Retries a failed write.
     public func retry(_ item: NeedsALookItem) async throws {
+        if item.id.hasPrefix("s") { try await retryStuckFolder(String(item.id.dropFirst())); return } // 268
         guard item.id.hasPrefix("j") else { return }
         try await retryEntry(String(item.id.dropFirst()))
     }

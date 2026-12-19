@@ -152,6 +152,13 @@ actor ExtensionRuntime {
         await engine.startRecovery()
         let inUse = (try? await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile)) ?? []
         staging.removeOrphans(keeping: Set(inUse))
+        // Try Again on a stuck folder's row (268): the system re-offers what is on disk below its parent
+        await engine.setReimportBelow { [domainID, displayName] id in
+            let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+            guard let m else { throw EngineError.notAllowed("no manager for the domain") }
+            try await m.reimportItems(below: id.fileProviderIdentifier)
+            AppGroup.log.notice("re-import below \(id.raw, privacy: .public) requested")
+        }
         startBackground(engine, client)
         engineReady = true
         log.info("engine ready for domain \(self.accountID, privacy: .public)")

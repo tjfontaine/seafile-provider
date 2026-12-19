@@ -65,7 +65,7 @@ public enum DomainFormat {
     /// libraries and sign-in rows are not: counting them deferred the upgrade for good.
     public static func unsynced(pendingUploads: Int, needsALook: [NeedsALookItem]) -> Int {
         // refused-here items (252) are only on this Mac too
-        pendingUploads + needsALook.filter { $0.kind == .uploadFailed || $0.kind == .readOnlyEdit || $0.kind == .refusedHere }.count
+        pendingUploads + needsALook.filter { $0.kind == .uploadFailed || $0.kind == .readOnlyEdit || $0.kind == .refusedHere || $0.kind == .stuckFolder }.count
     }
 
     /// `stored`: the recorded format (nil: none, which for a domain that exists means one made before this

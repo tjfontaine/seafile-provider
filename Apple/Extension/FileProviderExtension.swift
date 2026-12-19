@@ -90,6 +90,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 // a plain folder has no contents to fetch (259): only a package is rebuilt here
                 if item.kind == .folder, !item.isPackage {
                     rt.log.notice("fetch of folder \(id.raw, privacy: .public) refused: a folder, not a package")
+                    // the system still holds it as a document from an earlier build: a row says so (268)
+                    await engine.noteStuckFolder(id)
                     throw EngineError.notAllowed("a folder")
                 }
                 if item.kind == .folder {

@@ -182,6 +182,9 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    What is a package follows the system, not the name: a folder the system creates as public.folder
    (macOS 27 does this for a .photoslibrary) is a plain folder end to end, recorded per item
    (`plain_folders`): typed public.folder, its children listed and uploaded, never fetched whole (259).
+   A folder an earlier build answered as a package, which the system still asks for as a document, is a
+   Needs a look row. Its Try Again asks the system to re-import the parent (`reimportItems(below:)`),
+   which re-offers the local copy the system kept beside it; nothing is moved or deleted (268).
 
 ## App and extension
 

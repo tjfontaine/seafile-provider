@@ -135,6 +135,10 @@ public actor SyncEngine {
     func setPreconditionKnown(_ v: Bool) { executor.precondition.set(v) }
 
     public func setOnChange(_ f: (@Sendable () -> Void)?) { onChange = f }
+    /// Asks the system to re-import what is on disk below an item (the extension's
+    /// `reimportItems(below:)`; finding 268). nil where there is no system to ask.
+    public var reimportBelow: (@Sendable (ItemID) async throws -> Void)?
+    public func setReimportBelow(_ f: (@Sendable (ItemID) async throws -> Void)?) { reimportBelow = f }
     /// Called after every journal transition (a write starts, fails, finishes, is cancelled), so the
     /// extension can write the status file then rather than on its 15 s loop only (finding 203).
     public var onJournalChange: (@Sendable () -> Void)?
