@@ -267,6 +267,10 @@ public actor StateStore {
     public func serverID(_ id: ItemID) throws -> ServerFileID? {
         try db.query("SELECT uuid FROM server_ids WHERE item_id=?", [.text(id.raw)]).first?[0].text.flatMap(ServerFileID.init)
     }
+    /// The items of a library whose server id is known.
+    public func itemsWithServerIDs(_ repo: RepoID) throws -> Set<ItemID> {
+        Set(try db.query("SELECT item_id FROM server_ids WHERE repo=?", [.text(repo.value)]).compactMap { $0[0].text.map { ItemID(raw: $0) } })
+    }
     /// Records ids learned from the log or a listing. An id moves to the item that has it now.
     public func setServerIDs(_ ids: [(ItemID, RepoID, ServerFileID)]) throws {
         guard !ids.isEmpty else { return }
@@ -300,6 +304,10 @@ public actor StateStore {
     /// The creates made from one createItem template, newest first (finding 81).
     public func journal(templateID: String) throws -> [JournalEntry] {
         try db.query("SELECT * FROM journal WHERE template_id=? ORDER BY created DESC", [.text(templateID)]).compactMap(JournalEntry.init(row:))
+    }
+    /// One item's entries, newest first (finding 189: the versions our own writes sent).
+    public func journal(itemID: ItemID, limit: Int = 50) throws -> [JournalEntry] {
+        try db.query("SELECT * FROM journal WHERE item_id=? ORDER BY created DESC LIMIT ?", [.text(itemID.raw), .int(Int64(limit))]).compactMap(JournalEntry.init(row:))
     }
     public func journalEntry(_ id: String) throws -> JournalEntry? {
         try db.query("SELECT * FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))

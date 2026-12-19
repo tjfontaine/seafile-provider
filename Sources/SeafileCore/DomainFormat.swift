@@ -49,6 +49,13 @@ public enum DomainFormat {
         public init(_ steps: [Step], deferred: Bool = false) { self.steps = steps; self.deferred = deferred }
     }
 
+    /// What may not be on the server yet, for the re-registration's deferral (finding 197): open writes,
+    /// and failed ones (their content is still only here). Kept-both notes, refused deletes, encrypted
+    /// libraries and sign-in rows are not: counting them deferred the upgrade for good.
+    public static func unsynced(pendingUploads: Int, needsALook: [NeedsALookItem]) -> Int {
+        pendingUploads + needsALook.filter { $0.kind == .uploadFailed || $0.kind == .readOnlyEdit }.count
+    }
+
     /// `stored`: the recorded format (nil: none, which for a domain that exists means one made before this
     /// check, format 1). `escalated`: removeAndAdd was already done. `registeredSyncsTrash`: what the
     /// registered domain reports (nil: unknown). `pending`: items not on the server yet, the system's

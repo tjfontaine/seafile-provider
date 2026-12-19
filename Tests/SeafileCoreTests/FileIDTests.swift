@@ -118,14 +118,15 @@ import Testing
         var paired: Int, split: Int
     }
 
-    static func known(_ m: IdentityMap) -> FileIDPairing.Known {
+    static func known(_ m: IdentityMap, hasServerID: (@Sendable (String) -> Bool)? = nil) -> FileIDPairing.Known {
         FileIDPairing.Known(kind: { p in m.id(repo: repo, path: p).flatMap { m.record($0) }?.entry.isDirectory },
-                            below: { p in m.id(repo: repo, path: p).map { m.subtree(of: $0).map(\.path).filter { $0 != p } } ?? [] })
+                            below: { p in m.id(repo: repo, path: p).map { m.subtree(of: $0).map(\.path).filter { $0 != p } } ?? [] },
+                            hasServerID: hasServerID)
     }
 
     /// Applies before, then the diff to after (rewritten with `log` unless nil), and returns ids by path.
     static func run(_ before: [String: String?], _ after: [String: String?], log: [FileIDChange]?,
-                    dirty: [String] = []) async throws -> Outcome {
+                    dirty: [String] = [], hasServerID: (@Sendable (String) -> Bool)? = nil) async throws -> Outcome {
         let s = MemoryStore()
         let a = s.build(before), b = s.build(after)
         var m = IdentityMap()
@@ -136,7 +137,7 @@ import Testing
         var changes = try await TreeDiff(source: s).diff(old: a, new: b)
         var paired = 0, split = 0
         if let log {
-            let r = FileIDPairing.rewrite(changes, log: FileIDPairing.steps(log), known: known(m))
+            let r = FileIDPairing.rewrite(changes, log: FileIDPairing.steps(log), known: known(m, hasServerID: hasServerID))
             changes = r.changes; paired = r.paired; split = r.split
         }
         let up = m.apply(changes, repo: repo)

@@ -241,9 +241,13 @@ extension SeafileClient {
         return UploadResult(name: finalName, fileID: fid, size: hashed.size, keptBoth: !finalName.unicodeScalars.elementsEqual(name.unicodeScalars))
     }
 
-    func findName(_ repo: RepoID, dir: String, fileID: ObjectID, like: String) async throws -> String? {
+    /// Where a write of ours landed under another name: a file with our content whose name is a keep-both
+    /// name of `like` (finding 193): the server's "name (n).ext", or ours, "name (device, date).ext" when
+    /// `device` is given. A name that merely starts the same ("IMG_1 2.JPG") is someone else's file.
+    func findName(_ repo: RepoID, dir: String, fileID: ObjectID, like: String, device: String? = nil) async throws -> String? {
         let o = try json(try await send("api/v2.1/repos/\(repo.value)/dir/", query: [.init(name: "p", value: dir)])) as? [String: Any]
-        let (base, _) = ConflictNamer.split(like)
-        return (o?["dirent_list"] as? [[String: Any]])?.first { ($0["id"] as? String) == fileID.hex && (($0["name"] as? String) ?? "").hasPrefix(base) }?["name"] as? String
+        return (o?["dirent_list"] as? [[String: Any]])?.first {
+            ($0["id"] as? String) == fileID.hex && ConflictNamer.isKeepBoth(($0["name"] as? String) ?? "", of: like, device: device)
+        }?["name"] as? String
     }
 }

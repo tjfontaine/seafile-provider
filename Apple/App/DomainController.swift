@@ -72,7 +72,7 @@ enum DomainController {
             // nothing may be waiting to upload while the domain is re-imported (finding 85): the system's
             // pending set and our journal (the status file: open writes and failed ones)
             let status = AppGroup.status(a.id).read()
-            let journal = status.map { $0.pendingUploads + $0.needsALook.count }
+            let journal = status.map { DomainFormat.unsynced(pendingUploads: $0.pendingUploads, needsALook: $0.needsALook) }
             let system = registered == nil ? 0 : await systemPending(a)
             let pending: Int? = journal.flatMap { j in system.map { j + $0 } }
             let plan = DomainFormat.plan(registered: registered != nil, stored: stored, escalated: defaults.bool(forKey: resetKey),

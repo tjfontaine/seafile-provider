@@ -93,10 +93,12 @@ extension SyncEngine {
     }
 
     /// The identity map as it stands, for the pairing.
-    func knownView(_ repo: RepoID) -> FileIDPairing.Known {
+    func knownView(_ repo: RepoID) async -> FileIDPairing.Known {
         let m = map
+        let withID = (try? await store.itemsWithServerIDs(repo)) ?? []
         return FileIDPairing.Known(kind: { p in m.id(repo: repo, path: p).flatMap { m.record($0) }?.entry.isDirectory },
-                                   below: { p in m.id(repo: repo, path: p).map { id in m.subtree(of: id).map(\.path).filter { $0 != p } } ?? [] })
+                                   below: { p in m.id(repo: repo, path: p).map { id in m.subtree(of: id).map(\.path).filter { $0 != p } } ?? [] },
+                                   hasServerID: { p in m.id(repo: repo, path: p).map { withID.contains($0) } ?? false })
     }
 
     /// One step's changes, paired with the log where it has evidence; and the log entries to learn ids
@@ -115,7 +117,7 @@ extension SyncEngine {
             else { log = g.steps(for: step.to) }
         }
         if !log.isEmpty {
-            let r = FileIDPairing.rewrite(step.changes, log: log, known: knownView(repo))
+            let r = FileIDPairing.rewrite(step.changes, log: log, known: await knownView(repo))
             if r.paired + r.split > 0 {
                 await diagnostics.log(.info, "fileid", "\(step.to.hex.prefix(8)): \(r.paired) move(s) found by id, \(r.split) content match(es) split")
             }
@@ -147,7 +149,7 @@ extension SyncEngine {
             moves.append(FileIDChange(seq: 0, commitID: nil, op: .move, uuid: u, isDirectory: dir, path: now, oldPath: p))
         }
         guard !moves.isEmpty else { return changes }
-        let r = FileIDPairing.rewrite(changes, log: [FileIDPairing.Step(commit: nil, changes: moves)], known: knownView(repo))
+        let r = FileIDPairing.rewrite(changes, log: [FileIDPairing.Step(commit: nil, changes: moves)], known: await knownView(repo))
         await diagnostics.log(.info, "fileid", "\(r.paired) move(s) found by id lookup (\(asked) asked)")
         return r.changes
     }

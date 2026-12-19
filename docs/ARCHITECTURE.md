@@ -101,7 +101,9 @@ per-library log of id-level changes ("file-id" in server-info, `file_id_version`
   while its contents changed, and items moved out of a moved folder keep their identifiers; two files the
   diff paired only because their content was equal are split. Where the log says nothing about a path (a
   name the server keeps no id for, a commit it has not processed), the diff's own answer stands, so the
-  worst case is today's behaviour. Changes inside a paired folder that is gone are deleted (rule 4 holds:
+  worst case is today's behaviour. A split needs the source's id to be known: a file made and renamed
+  inside one span the log took in one go shows only as an add, which is no evidence against the diff
+  (finding 244). Changes inside a paired folder that is gone are deleted (rule 4 holds:
   edits under it go through the modified path and still conflict with local edits).
 - **A diff across many commits** (long gap, merge) uses the whole log only when it covers exactly the
   synced span (taken at our anchor, processed up to our head). Otherwise, and after `reset_required` or a
@@ -138,14 +140,21 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    one small request per account per 30 s; after a failure the wait doubles up to 5 minutes; nothing runs
    while the Mac sleeps, and waking polls at once. The app never opens the extension's database.
 2. **Apply.** For a changed library, `SyncEngine.sync` walks commits from the stored anchor to the head,
-   diffs trees, updates the identity map and appends to a change log (SQLite).
+   diffs trees, updates the identity map and appends to a change log (SQLite). If the anchor commit is gone on the
+   server (a restore, or history cleaned up), the sync compares the whole library instead: items still at
+   their path keep their identifiers, clean ones not in the tree go, local changes stay (finding 192).
 3. **Report.** The extension signals the working set; the system asks for changes since its anchor (a change
    log generation) and gets updated and deleted identifiers.
 4. **Fetch.** On open, the extension fetches blocks in parallel straight into a file; partial reads fetch only
    the blocks covering the range.
 5. **Write.** The system hands over a file; the extension copies it to its staging area, journals the write,
    and runs it: create (never replacing), update (checked against the base version; keep-both on mismatch),
-   move/rename (batch move API), delete (to trash, refused if changed).
+   move/rename (batch move API), delete (to trash, refused if changed). One write per item runs at a time (a second
+   waits for the first, finding 191); a write goes to the item's current path, so a rename on the server
+   since it was recorded is followed (190); an earlier write of ours that may have landed is asked about
+   first, and a version our own writes sent counts as the base (189); a move under way is finished, never
+   cancelled under a new write (195). Moves and renames of one of two names that differ only in case are
+   refused, as the Mac's disk can't hold both (196).
 
 ## App and extension
 

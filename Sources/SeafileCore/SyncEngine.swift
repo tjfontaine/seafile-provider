@@ -374,12 +374,33 @@ public actor SyncEngine {
         let known = try await store.anchor(repo)
         let head = try await client.headCommitID(repo)
         if known == head { return 0 }
-        // first full sync after a quick listing (listFirst): what was listed but is not in the tree goes
-        let listedBefore = known == nil ? Set(map.records(inLibrary: repo).map(\.id)) : []
         let feed = ChangeFeed(client: client, repo: repo, source: source(repo))
-        let steps = try await feed.changes(since: known, to: head)
+        var steps: [ChangeFeed.Step]
+        var rebuilt = false
+        do { steps = try await feed.changes(since: known, to: head) }
+        catch {
+            guard let known, Self.historyGone(error) ? true : ((try? await anchorMissing(repo, known)) ?? false) else { throw error }
+            // the commit we last synced to (or its folders) is gone: a restore, or a cleanup that keeps
+            // limited history. Compare the whole library instead of being stuck here (finding 192).
+            await diagnostics.log(.warning, "sync", "\(lib.name): the version last synced is gone on the server (\(Redact.error(error))); comparing the whole library")
+            steps = try await feed.changes(since: nil, to: head)
+            rebuilt = true
+            // what is still at its path is the same item; a server edit of something edited here is a
+            // keep-both, as in any sync (rule 4), so those come as modifications
+            for i in steps.indices {
+                steps[i].changes = steps[i].changes.map { c in
+                    if case .added(let p, let e) = c, let id = map.id(repo: repo, path: p), map.record(id)?.entry.isDirectory == e.isDirectory {
+                        return .modified(path: p, old: e, new: e)
+                    }
+                    return c
+                }
+            }
+        }
+        // first full sync after a quick listing (listFirst), or a rebuild: what is not in the tree goes
+        let listedBefore = known == nil || rebuilt ? Set(map.records(inLibrary: repo).map(\.id)) : []
+        let since = rebuilt ? nil : known
         // the server's id log for the same span, where it has one (finding 186)
-        let guide = known == nil ? nil : await readFileIDLog(repo)
+        let guide = since == nil ? nil : await readFileIDLog(repo)
         // what Finder's Trash shows from this library: restored on the server (or by Put Back), it comes
         // back under the same identifiers, and leaves the trash (finding 170)
         let restoring = Dictionary(trashed.values.filter { $0.repo == repo && map.record($0.id) == nil }.map { (nfc($0.path), $0) },
@@ -392,7 +413,7 @@ public actor SyncEngine {
         var n = 0
         var dropIDs: [ServerFileID] = []
         for s in steps {
-            let (changes, learn) = await pairWithServer(s, repo: repo, known: known, head: head, guide: guide)
+            let (changes, learn) = await pairWithServer(s, repo: repo, known: since, head: head, guide: guide)
             let u = map.apply(changes, repo: repo, reuse: restoring.isEmpty ? { _, _ in nil } : { p, e in Self.reusedID(p, e, restoring, kids: restoringKids) })
             n += u.updated.count + u.deleted.count
             for c in u.conflicts {
@@ -428,10 +449,20 @@ public actor SyncEngine {
             try await removeFromTrash(t.id)
             await diagnostics.log(.info, "trash", "\(t.path) is in the library under another identifier; stale trash entry dropped")
         }
-        if known == nil, !listedBefore.isEmpty {
+        if since == nil, !listedBefore.isEmpty {
             var inTree = Set<String>()
-            for s in steps { for c in s.changes { if case .added(let p, _) = c { inTree.insert(nfc(p)) } } }
-            for id in listedBefore { if let r = map.record(id), !r.dirty, !inTree.contains(nfc(r.path)) { map.removeLocal(id); n += 1 } }
+            for s in steps {
+                for c in s.changes {
+                    switch c {
+                    case .added(let p, _), .modified(let p, _, _): inTree.insert(nfc(p))
+                    default: break
+                    }
+                }
+            }
+            for id in listedBefore {
+                // never with something inside that has changes not on the server (rule 4)
+                if let r = map.record(id), !r.dirty, !inTree.contains(nfc(r.path)), !map.subtree(of: id).contains(where: \.dirty) { map.removeLocal(id); n += 1 }
+            }
         }
         try await persist()
         try await store.setAnchor(repo, head)
@@ -692,10 +723,14 @@ public actor SyncEngine {
     }
 
     /// What the executor needs that the journal row doesn't carry.
-    func context(_ e: JournalEntry, mtime: Date?, failOnConflict: Bool, recursive: Bool) -> OperationExecutor.Context {
+    func context(_ e: JournalEntry, mtime: Date?, failOnConflict: Bool, recursive: Bool) async -> OperationExecutor.Context {
         var c = OperationExecutor.Context(mtime: mtime)
         c.failOnConflict = failOnConflict
         c.recursive = recursive
+        if e.kind == .modify, let mine = try? await store.journal(itemID: e.itemID) {
+            // what our own earlier writes of this item sent or stored (finding 189)
+            c.ownVersions = Set(mine.filter { $0.opID != e.opID }.flatMap { [$0.expectedFileID, $0.resultFileID].compactMap { $0 } })
+        }
         if e.kind == .delete, map.record(e.itemID)?.entry.isDirectory == true, let r = map.record(e.itemID) {
             var known: [String: String] = [:]
             for d in map.subtree(of: e.itemID) { known[String(d.path.dropFirst(r.path.count + 1))] = d.entry.id }
@@ -713,17 +748,17 @@ public actor SyncEngine {
         guard !executing.contains(e0.opID) else { throw EngineError.notAllowed("already running") }
         executing.insert(e0.opID)
         defer { executing.remove(e0.opID) }
-        var e = e0
+        var e = await following(e0)
         e.state = .sent; e.attempts += 1; e.updated = Date()
         try await store.journalUpdate(e)
         do {
-            var ctx = context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
+            var ctx = await context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
             ctx.progress = progress
             let out = try await executor.execute(e, ctx)
             try await finish(&e, out)
             return out
         } catch {
-            if !Self.isCancellation(error), let rec = try? await executor.recover(e), case .alreadyDone(let out) = rec {
+            if !Self.isCancellation(error), let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec {
                 try await finish(&e, out)
                 await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) landed despite \(error)")
                 return out
@@ -739,6 +774,53 @@ public actor SyncEngine {
                 await diagnostics.log(.error, "write", "gave up on \(e.kind.rawValue) \(e.path): \(error); local copy kept")
             }
             throw error
+        }
+    }
+
+    /// The entry, aimed at where its item is now. A rename or move on the server since the entry was
+    /// recorded moved the record (sync): the write follows it rather than going to the old name, where it
+    /// brought the old file back and left the renamed one without a record (finding 190). An item parked
+    /// by an interrupted move of ours keeps the recorded path: the move finds its parking name itself.
+    func following(_ e0: JournalEntry) async -> JournalEntry {
+        var e = e0
+        guard [.modify, .delete, .move, .moveAcross].contains(e.kind), let r = map.record(e.itemID), r.repo == e.repo,
+              nfc(r.path) != nfc(e.path), !r.name.hasPrefix(".sfp-moving-") else { return e }
+        await diagnostics.log(.info, "write", "\(e.path) is now \(r.path) on the server; the \(e.kind.rawValue) follows it")
+        e.path = r.path
+        return e
+    }
+
+    /// The server's answer to "did this write land?", minus one it can't vouch for (finding 193): a
+    /// keep-both copy at a path the map already gives another item is that item, not our copy.
+    func recoverOwn(_ e: JournalEntry) async throws -> OperationExecutor.Recovery {
+        let rec = try await executor.recover(e)
+        if case .alreadyDone(.keptBoth(_, let copyPath, _)) = rec, let other = map.id(repo: e.repo, path: copyPath), other != e.itemID {
+            await diagnostics.log(.info, "recover", "\(copyPath) has the same content but is another item; \(e.path) is sent again")
+            return .retry
+        }
+        return rec
+    }
+
+    /// Another item in the same folder whose name differs only in case (finding 196).
+    func caseTwin(of r: ItemRecord) -> ItemRecord? {
+        let key = Self.caseKey(r.name)
+        return map.children(of: r.parent).first { $0.id != r.id && Self.caseKey($0.name) == key }
+    }
+    static func caseKey(_ name: String) -> String { nfc(name).folding(options: [.caseInsensitive], locale: nil) }
+
+    /// Whether the commit last synced to is gone from the server (finding 192). Asked after a delta from it
+    /// fails: Seafile answers the fs-id-list for an unknown client head with a bare 500, the commit
+    /// itself with a 404 (measured on the scratch server, stock 13.0).
+    func anchorMissing(_ repo: RepoID, _ known: ObjectID) async throws -> Bool {
+        do { _ = try await client.commit(repo, known); return false }
+        catch SeafileError.notFound { return true }
+    }
+
+    /// The server no longer has a commit or folder object the sync started from (finding 192).
+    static func historyGone(_ error: any Error) -> Bool {
+        switch error {
+        case SeafileError.notFound, SeafileError.corrupt: return true
+        default: return false
         }
     }
 
@@ -831,13 +913,30 @@ public actor SyncEngine {
     /// rest are cancelled and their staged copies removed, so nothing stale replays later.
     func begin(_ e: JournalEntry) async throws {
         let isCreate = e.kind == .createFile || e.kind == .createDirectory
+        func related(_ old: JournalEntry) -> Bool {
+            old.itemID == e.itemID
+                || (isCreate && (old.kind == .createFile || old.kind == .createDirectory) && old.repo == e.repo && nfc(old.path) == nfc(e.path))
+        }
+        // One write per item at a time (finding 191): a write of the same item that is running now is
+        // waited for, so this one starts from what it left (and never races it to the same name).
+        while try await store.journal(states: Self.openStates).contains(where: { executing.contains($0.opID) && related($0) }) {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
         var superseded: [JournalEntry] = []
         for var old in try await store.journal(states: Self.openStates) where !executing.contains(old.opID) {
-            let sameItem = old.itemID == e.itemID
-            let samePath = isCreate && (old.kind == .createFile || old.kind == .createDirectory) && old.repo == e.repo && nfc(old.path) == nfc(e.path)
-            guard sameItem || samePath else { continue }
-            if old.state == .sent, let rec = try? await executor.recover(old), case .alreadyDone(let out) = rec {
+            guard related(old) else { continue }
+            // Sent, or run before (a cancellation after the commit leaves it pending): ask the server
+            // whether it landed (findings 4, 189)
+            if old.state == .sent || old.attempts > 0 || old.lastError != nil, let rec = try? await recoverOwn(old), case .alreadyDone(let out) = rec {
                 try await finish(&old, out)
+                continue
+            }
+            if old.state == .sent, old.kind == .move || old.kind == .moveAcross {
+                // a move that was under way may have parked the item under a temporary name: finish it
+                // rather than cancel it, which left the item there (finding 195)
+                do { try await resume(old) } catch { await diagnostics.log(.warning, "write", "finishing an earlier move of \(old.path): \(Redact.error(error))") }
+                // finished, or still open because it could not finish now: never cancelled under the new write
                 continue
             }
             old.state = .cancelled; old.lastError = "superseded by \(e.opID)"; old.updated = Date()
@@ -919,7 +1018,11 @@ public actor SyncEngine {
             c.kind == kind && c.repo == repo && nfc(c.path) == nfc(path) && (isDirectory || (expected != nil && c.expectedFileID == expected))
         }
         var candidates: [JournalEntry] = []
-        if let template { candidates += try await store.journal(templateID: template).filter { usable.contains($0.state) && same($0) } }
+        var byTemplate = Set<String>()
+        if let template {
+            let t = try await store.journal(templateID: template).filter { usable.contains($0.state) && same($0) }
+            candidates += t; byTemplate.formUnion(t.map(\.opID))
+        }
         if !isDirectory, expected != nil {
             let now = Date()
             candidates += try await store.journal(states: [.pending, .sent, .done]).reversed()
@@ -938,8 +1041,11 @@ public actor SyncEngine {
                 guard let again = try await store.journalEntry(c.opID) else { continue }
                 cur = again
             }
-            guard cur.state == .done else { continue }
-            if let i = try? await createdItem(cur.itemID, opID: cur.opID) { return i }
+            guard cur.state == .done, let i = try? await createdItem(cur.itemID, opID: cur.opID) else { continue }
+            // matched by content only: the item must still be where that create put it, or this is a new
+            // file that happens to be the same (dropped again after a rename: finding 194)
+            if !byTemplate.contains(cur.opID), i.repo != repo || nfc(i.path) != nfc(path) { continue }
+            return i
         }
         return nil
     }
@@ -996,6 +1102,13 @@ public actor SyncEngine {
         if toParent == .trash { return try await trash(id) }
         let r = try record(id)
         try checkWritable(r.repo)
+        if let twin = caseTwin(of: r), nfc(newName) != nfc(r.name) || toParent != r.parent {
+            // The Mac's disk ignores case, the server doesn't (finding 196). Moving or renaming one of two
+            // names that differ only in case may be the system making room for the other, which would
+            // rename someone else's file on the server: refused, and said why.
+            await diagnostics.log(.warning, "write", "\(r.path): not moved or renamed, \(twin.name) next to it differs only in case")
+            throw EngineError.notAllowed("“\(r.name)” and “\(twin.name)” differ only in upper and lower case. This Mac can’t keep both in one folder; rename one of them in the web interface.")
+        }
         let (repo, target) = try path(in: toParent, name: newName)
         guard repo == r.repo else { return try await moveAcross(r, toRepo: repo, target: target) }
         if target == r.path && target.unicodeScalars.elementsEqual(r.path.unicodeScalars) { return providerItem(r) }
@@ -1071,9 +1184,10 @@ public actor SyncEngine {
         guard !executing.contains(e0.opID) else { return }
         // what the store says now, not what a list read earlier said: a new write may have superseded it
         guard var e = try await store.journalEntry(e0.opID), [.pending, .sent].contains(e.state), !executing.contains(e.opID) else { return }
+        e = await following(e) // recovery asks about the item where it is now (finding 190)
         executing.insert(e.opID)
         let rec: OperationExecutor.Recovery
-        do { rec = try await executor.recover(e); executing.remove(e.opID) } catch { executing.remove(e.opID); throw error }
+        do { rec = try await recoverOwn(e); executing.remove(e.opID) } catch { executing.remove(e.opID); throw error }
         switch rec {
         case .alreadyDone(let out):
             try await finish(&e, out)

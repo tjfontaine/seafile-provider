@@ -33,8 +33,12 @@ public enum FileIDPairing {
         public var kind: @Sendable (String) -> Bool?
         /// The recorded paths below a folder, at any depth.
         public var below: @Sendable (String) -> [String]
-        public init(kind: @escaping @Sendable (String) -> Bool?, below: @escaping @Sendable (String) -> [String]) {
-            self.kind = kind; self.below = below
+        /// Whether the server's id of the recorded item at a path is known (learned from the log or a
+        /// listing). nil: not asked, treated as known (finding 244).
+        public var hasServerID: (@Sendable (String) -> Bool)?
+        public init(kind: @escaping @Sendable (String) -> Bool?, below: @escaping @Sendable (String) -> [String],
+                    hasServerID: (@Sendable (String) -> Bool)? = nil) {
+            self.kind = kind; self.below = below; self.hasServerID = hasServerID
         }
         public static let none = Known(kind: { _ in nil }, below: { _ in [] })
     }
@@ -119,7 +123,12 @@ public enum FileIDPairing {
             let y = nfc(s.path)
             switch origin(s.path, log) {
             case .untouched: continue
-            case .new: decision[i] = .add
+            case .new:
+                // The log calls it new. That splits the diff's content rename only when the log could have
+                // known the source: an item whose id we never learned (made and renamed inside one span
+                // the server's log took in one go) leaves the diff's answer standing (finding 244).
+                if let f = s.tdFrom, let has = known.hasServerID, !has(nfc(f)) { continue }
+                decision[i] = .add
             case .from(let x):
                 if x == y { continue }
                 if let fm = folderMoves.last(where: { y != $0.to && under(y, $0.to) }), x == fm.from + y.dropFirst(fm.to.count) {

@@ -122,6 +122,9 @@ public struct OperationExecutor: Sendable {
         public var knownSubtree: [String: String]?
         /// Bytes sent so far, as they go (Finder's upload progress, review finding 40).
         public var progress: (@Sendable (Int64) -> Void)?
+        /// Versions our own earlier writes of the item sent (finding 189). Found on the server instead of
+        /// the base, one of them landed (a kill or a cancellation after the commit): it is the base.
+        public var ownVersions: Set<ObjectID> = []
         public init(mtime: Date? = nil) { self.mtime = mtime }
     }
 
@@ -226,7 +229,7 @@ public struct OperationExecutor: Sendable {
     // MARK: modify
 
     func modify(_ e: JournalEntry, _ ctx: Context) async throws -> WriteOutcome {
-        guard let base = e.baseFileID else { throw SeafileError.corrupt("modify without a base version") }
+        guard var base = e.baseFileID else { throw SeafileError.corrupt("modify without a base version") }
         let (dir, name) = Self.split(e.path)
         let src = try source(e)
         let expected = e.expectedFileID
@@ -244,6 +247,9 @@ public struct OperationExecutor: Sendable {
                 return .done(path: Self.join(dir, r.name), entry: try verified(r))
             }
             if let x = expected, current.id == x { return .done(path: e.path, entry: current) } // already there
+            if current.id != base, ctx.ownVersions.contains(current.id) {
+                base = current.id // our own earlier save of this item is there: build on it (finding 189)
+            }
             guard current.id == base else { throw SeafileError.conflict(serverFileID: current.id) }
             let target = current.name
             var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
@@ -275,6 +281,8 @@ public struct OperationExecutor: Sendable {
             if ctx.failOnConflict { throw ExecutorError.serverVersionConflict }
             // Someone else saved first (web, another Mac). Keep both: theirs keeps the name, ours is a copy.
             let server = try await client.dirent(e.repo, path: e.path)
+            // unless what is there now is exactly ours (another write of ours landed it): done (finding 191)
+            if let x = expected, let server, server.id == x { return .done(path: e.path, entry: server) }
             let copyName = try await freeName(e.repo, dir: dir, for: name)
             var opts = UploadOptions(); opts.mtime = ctx.mtime; opts.progress = ctx.progress
             let r = try await client.upload(e.repo, parentDir: dir, name: copyName, source: src, precondition: .mustNotExist, options: opts)
@@ -428,8 +436,8 @@ public struct OperationExecutor: Sendable {
                 }
                 return .alreadyDone(.done(path: e.path, entry: d))
             }
-            // a keep-both copy of ours that landed before the interruption (finding 15)
-            if let exp = e.expectedFileID, let n = try await client.findName(e.repo, dir: dir, fileID: exp, like: name), nfc(n) != nfc(name) {
+            // a keep-both copy of ours that landed before the interruption (finding 15): our namer's name
+            if let exp = e.expectedFileID, let n = try await client.findName(e.repo, dir: dir, fileID: exp, like: name, device: namer.deviceName), nfc(n) != nfc(name) {
                 let p = Self.join(dir, n)
                 return .alreadyDone(.keptBoth(serverEntry: d, copyPath: p, copyEntry: try await client.dirent(e.repo, path: p)))
             }

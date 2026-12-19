@@ -48,6 +48,21 @@ public struct ConflictNamer: Sendable {
         return Self.fit("\(base) (\(device), \(UUID().uuidString.prefix(8)))" + (ext.map { "." + $0 } ?? ""), ext: ext)
     }
 
+    /// Whether `candidate` is a keep-both name of `name`: the server's "base (n).ext" (n a number), or,
+    /// with `device`, ours: "base (device, …).ext". Compared in NFC (finding 193).
+    public static func isKeepBoth(_ candidate: String, of name: String, device: String?) -> Bool {
+        let (base, ext) = split(nfc(name))
+        let c = nfc(candidate), tail = ext.map { "." + $0 } ?? ""
+        guard c.hasPrefix(base + " ("), c.hasSuffix(")" + tail) else { return false }
+        let inner = c.dropFirst(base.count + 2).dropLast(tail.count + 1)
+        if !inner.isEmpty, inner.allSatisfy({ $0.isASCII && $0.isNumber }) { return true }
+        if let device {
+            let d = nfc(device.replacingOccurrences(of: "/", with: "-"))
+            return inner.hasPrefix(d + ", ") && inner.count > d.count + 2
+        }
+        return false
+    }
+
     /// Seafile limits names to 255 bytes; shorten the base, never the extension.
     static func fit(_ name: String, ext: String?) -> String {
         guard name.utf8.count > 255 else { return name }
