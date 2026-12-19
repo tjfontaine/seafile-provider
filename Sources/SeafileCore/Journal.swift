@@ -87,6 +87,9 @@ public enum ExecutorError: Error, Equatable, Sendable {
     case targetExists
     /// Our write committed something other than what we sent (never recorded as ours).
     case resultMismatch(String)
+    /// The item is not at the entry's path any more, it is at this one (finding 190b): the engine aims
+    /// the entry there and runs it again.
+    case moved(to: String)
 }
 
 /// Executes journal entries against the server and decides recovery. Stateless apart from what it learns
@@ -125,6 +128,9 @@ public struct OperationExecutor: Sendable {
         /// Versions our own earlier writes of the item sent (finding 189). Found on the server instead of
         /// the base, one of them landed (a kill or a cancellation after the commit): it is the base.
         public var ownVersions: Set<ObjectID> = []
+        /// Where the item is now on the server, asked when nothing is at the entry's path (finding 190b);
+        /// nil: not found anywhere, gone.
+        public var relocate: (@Sendable () async -> String?)?
         public init(mtime: Date? = nil) { self.mtime = mtime }
     }
 
@@ -190,13 +196,17 @@ public struct OperationExecutor: Sendable {
             return try await modify(e, ctx)
 
         case .move:
-            return try await move(e)
+            return try await move(e, ctx)
 
         case .moveAcross:
             return try await moveAcross(e)
 
         case .delete:
-            guard let current = try await client.dirent(e.repo, path: e.path) else { return .done(path: e.path, entry: nil) }
+            guard let current = try await client.dirent(e.repo, path: e.path) else {
+                // renamed or moved on the server before we heard of it: the delete follows (190b)
+                if let p = await ctx.relocate?(), nfc(p) != nfc(e.path) { throw ExecutorError.moved(to: p) }
+                return .done(path: e.path, entry: nil)
+            }
             if !current.isDirectory, let base = e.baseFileID, current.id != base {
                 return .deleteRefused(serverEntry: current) // changed elsewhere since the person last saw it
             }
@@ -239,6 +249,8 @@ public struct OperationExecutor: Sendable {
         }
         do {
             guard let current = try await client.dirent(e.repo, path: e.path) else {
+                // renamed or moved on the server before we heard of it: the edit follows (190b)
+                if let p = await ctx.relocate?(), nfc(p) != nfc(e.path) { throw ExecutorError.moved(to: p) }
                 // Deleted on the server while edited here (finding 12): put it back where it was.
                 if ctx.failOnConflict { throw ExecutorError.serverVersionConflict }
                 try await ensureFolders(e.repo, dir)
@@ -354,7 +366,7 @@ public struct OperationExecutor: Sendable {
         return .done(path: target, entry: done)
     }
 
-    func move(_ e: JournalEntry) async throws -> WriteOutcome {
+    func move(_ e: JournalEntry, _ ctx: Context = Context()) async throws -> WriteOutcome {
         guard let target = e.targetPath else { throw SeafileError.corrupt("move without a target") }
         let (dir, name) = Self.split(e.path)
         let (tdir, tname) = Self.split(target)
@@ -381,6 +393,7 @@ public struct OperationExecutor: Sendable {
         } else if let t = try await client.dirent(e.repo, path: target) {
             return .done(path: target, entry: t) // finished before
         } else {
+            if let p = await ctx.relocate?(), nfc(p) != nfc(e.path) { throw ExecutorError.moved(to: p) } // 190b
             throw SeafileError.notFound
         }
         if at == srcPark && tdir != dir {
@@ -410,7 +423,10 @@ public struct OperationExecutor: Sendable {
     }
 
     /// Decides, by asking the server, whether an interrupted write happened.
-    public func recover(_ e: JournalEntry) async throws -> Recovery {
+    /// `relocate`: where the item is now when nothing is at its path (finding 190b); then the write is
+    /// run again (and follows it), never called done or abandoned.
+    public func recover(_ e: JournalEntry, relocate: (@Sendable () async -> String?)? = nil) async throws -> Recovery {
+        func elsewhere() async -> Bool { if let p = await relocate?() { return nfc(p) != nfc(e.path) }; return false }
         let (dir, name) = Self.split(e.path)
         switch e.kind {
         case .createFile:
@@ -451,9 +467,11 @@ public struct OperationExecutor: Sendable {
             let src = try await client.dirent(e.repo, path: e.path), dst = try await client.dirent(e.repo, path: t)
             if src == nil, let dst { return .alreadyDone(.done(path: t, entry: dst)) }
             if src != nil { return .retry }
+            if await elsewhere() { return .retry }
             return .abandon("neither source nor target exists")
         case .delete:
-            return try await client.dirent(e.repo, path: e.path) == nil ? .alreadyDone(.done(path: e.path, entry: nil)) : .retry
+            if try await client.dirent(e.repo, path: e.path) != nil { return .retry }
+            return await elsewhere() ? .retry : .alreadyDone(.done(path: e.path, entry: nil))
         case .moveAcross:
             guard let t = e.targetPath, let tRepo = e.targetRepo else { return .abandon("no target") }
             let src = try await client.dirent(e.repo, path: e.path), dst = try await client.dirent(tRepo, path: t)

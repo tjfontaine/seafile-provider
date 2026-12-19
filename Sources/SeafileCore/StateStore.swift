@@ -460,6 +460,8 @@ public struct ConflictRecord: Sendable, Equatable {
     public enum Reason: String, Sendable { case editedOnBoth, deletedOnServerWhileEdited, nameTaken, uploadRejected
         /// A server version our commit replaced, put back beside ours (finding 153): the copy is theirs.
         case savedElsewhere
+        /// A rename or move of one of two names that differ only in case, not applied (finding 196b).
+        case caseTwin
     }
     public var rowID: Int64?
     public var itemID: ItemID

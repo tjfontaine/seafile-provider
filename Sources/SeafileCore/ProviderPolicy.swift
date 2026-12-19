@@ -62,6 +62,7 @@ public enum ProviderErrors {
             case .directoryNotEmpty: return .directoryNotEmpty
             case .resultMismatch(let why): return .cannotSynchronize("server stored something else: \(why)")
             case .targetExists: return .filenameCollision
+            case .moved: return .cannotSynchronize("the item moved on the server; tried again") // run handles it
             }
         case is CancellationError: return .userCancelled
         default:

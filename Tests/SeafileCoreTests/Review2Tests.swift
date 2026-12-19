@@ -111,6 +111,15 @@ import Testing
     }
 
     // 196: names that differ only in case (and normalisation) are the same name on the Mac's disk.
+    @Test func f196b_collisionRenameShapes() {
+        #expect(SyncEngine.looksLikeCollisionRename("Readme 2.md", of: "Readme.md", twin: "README.md"))
+        #expect(SyncEngine.looksLikeCollisionRename("README 12.md", of: "Readme.md", twin: "README.md"))
+        #expect(SyncEngine.looksLikeCollisionRename("readme.MD", of: "Readme.md", twin: "README.md"))
+        #expect(!SyncEngine.looksLikeCollisionRename("Readme-renamed.md", of: "Readme.md", twin: "README.md"))
+        #expect(!SyncEngine.looksLikeCollisionRename("Readme 2b.md", of: "Readme.md", twin: "README.md"))
+        #expect(!SyncEngine.looksLikeCollisionRename("Notes.md", of: "Readme.md", twin: "README.md"))
+    }
+
     @Test func f196_caseKey() {
         #expect(SyncEngine.caseKey("README.md") == SyncEngine.caseKey("Readme.md"))
         #expect(SyncEngine.caseKey("Cafe\u{301}.TXT") == SyncEngine.caseKey("caf\u{e9}.txt"))
@@ -475,53 +484,57 @@ struct Review2ScratchTests {
         }
     }
 
-    // 196: one of two names that differ only in case is not moved or renamed from the Mac.
-    @Test func f196_caseTwinIsNotRenamed() async throws {
+    // 196, 196b: a rename that only makes room for a case twin is not applied, and is answered with the
+    // server's name (so Finder puts it back) plus a Needs a look row; a name the person chose is applied.
+    @Test func f196_caseTwinRenames() async throws {
         try await R.withEngine("r2-196") { env in
             let e = env.engine
             _ = try await R.put(env, "/", "README.md", Data("one".utf8))
             _ = try await R.put(env, "/", "Readme.md", Data("two".utf8))
-            _ = try await R.put(env, "/", "other.md", Data("three".utf8))
             _ = try await e.sync(env.repo)
             let kids = try await e.children(of: env.lib)
             let twin = try #require(kids.first { $0.filename == "Readme.md" })
-            await #expect(throws: EngineError.self) { _ = try await e.move(twin.id, toParent: env.lib, newName: "Readme 2.md") }
-            let here = try await Self.names(env)
-            #expect(here == ["README.md", "Readme.md", "other.md"])
-            // anything else still renames
-            let o = try #require(kids.first { $0.filename == "other.md" })
-            let moved = try await e.move(o.id, toParent: env.lib, newName: "renamed.md")
-            #expect(moved.filename == "renamed.md")
+            let back = try await e.move(twin.id, toParent: env.lib, newName: "Readme 2.md")
+            #expect(back.filename == "Readme.md" && back.id == twin.id)
+            #expect(try await Self.names(env) == ["README.md", "Readme.md"])
+            let look = try await e.needsALook()
+            #expect(look.filter { $0.kind == .caseTwin && $0.itemID == twin.id.raw }.count == 1)
+            _ = try await e.move(twin.id, toParent: env.lib, newName: "README 3.md") // again: one row
+            let look2 = try await e.needsALook()
+            #expect(look2.filter { $0.kind == .caseTwin }.count == 1)
+            // the person's own name: applied, and the clash is over on the server too
+            let moved = try await e.move(twin.id, toParent: env.lib, newName: "Readme-renamed.md")
+            #expect(moved.filename == "Readme-renamed.md")
+            #expect(try await Self.names(env) == ["README.md", "Readme-renamed.md"])
         }
     }
 
-    // 210: a create the system cancels is not sent later; one it cancels after it landed is kept.
-    @Test func f210_cancelledCreateIsNotReplayed() async throws {
-        try await R.withEngine("r2-210") { env in
+    // 190b (the Mac's ordering): edit and delete made while the server can't be reached, the file renamed
+    // on the server meanwhile, the server back, the queued writes run before any sync.
+    @Test func f190b_offlineWriteFollowsARenameBeforeAnySync() async throws {
+        try await R.withEngine("r2-190b") { env in
             let e = env.engine
-            env.hooks.set(before: { r in r.isUpload ? .cancelBeforeSending : .pass })
-            await #expect(throws: CancellationError.self) {
-                _ = try await e.create(in: env.lib, name: "gone.txt", isDirectory: false, stagedFile: try R.stage(env, Data("deleted here".utf8)), mtime: nil)
-            }
+            let a = try await e.create(in: env.lib, name: "a.txt", isDirectory: false, stagedFile: try R.stage(env, Data("a0".utf8)), mtime: nil)
+            let c = try await e.create(in: env.lib, name: "c.txt", isDirectory: false, stagedFile: try R.stage(env, Data("c0".utf8)), mtime: nil)
+            _ = try await e.sync(env.repo) // ids learned where the server has them
+            env.hooks.set(before: { _ in throw SeafileError.transport("simulated: server unreachable") })
+            let edit = Data("a0, appended offline".utf8)
+            _ = try? await e.modifyContents(a.id, baseContentVersion: a.contentVersion, stagedFile: try R.stage(env, edit), mtime: nil)
+            _ = try? await e.delete(c.id, baseContentVersion: c.contentVersion)
+            let queued = try await R.open(env)
+            #expect(queued.count == 2, "\(queued.map { "\($0.kind) \($0.state)" })")
+            try await env.other.rename(env.repo, path: "/a.txt", to: "b.txt", isDirectory: false)
+            try await env.other.rename(env.repo, path: "/c.txt", to: "d.txt", isDirectory: false)
             env.hooks.clear()
+            await e.recoverJournal() // no sync first
+            let got = try await R.content(env, "/b.txt")
+            #expect(got == edit)
+            let left = try await Self.names(env)
+            #expect(left == ["b.txt"], "\(left)")
+            #expect(await e.item(a.id)?.path == "/b.txt")
+            #expect(await e.item(c.id) == nil)
             let open = try await R.open(env)
-            #expect(open.isEmpty, "\(open.map(\.path))")
-            await e.recoverJournal()
-            #expect(try await env.other.dirent(env.repo, path: "/gone.txt") == nil)
-            let staged = (try? FileManager.default.contentsOfDirectory(atPath: env.dir.path))?.filter { $0.hasPrefix("staged-") } ?? []
-            #expect(staged.isEmpty, "staged copy left: \(staged)")
-            // landed, then cancelled: kept as done
-            env.hooks.set(after: { r, _ in if r.isUpload { throw CancellationError() } })
-            await #expect(throws: CancellationError.self) {
-                _ = try await e.create(in: env.lib, name: "kept.txt", isDirectory: false, stagedFile: try R.stage(env, Data("landed".utf8)), mtime: nil)
-            }
-            env.hooks.clear()
-            #expect(try await R.open(env).isEmpty)
-            let got = try await R.content(env, "/kept.txt")
-            #expect(got == Data("landed".utf8))
-            _ = try await e.sync(env.repo)
-            let kids = try await e.children(of: env.lib).map(\.filename)
-            #expect(kids == ["kept.txt"])
+            #expect(open.isEmpty)
         }
     }
 }

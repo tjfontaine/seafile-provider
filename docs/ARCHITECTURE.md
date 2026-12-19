@@ -153,8 +153,10 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    waits for the first, finding 191); a write goes to the item's current path, so a rename on the server
    since it was recorded is followed (190); an earlier write of ours that may have landed is asked about
    first, and a version our own writes sent counts as the base (189); a move under way is finished, never
-   cancelled under a new write (195). Moves and renames of one of two names that differ only in case are
-   refused, as the Mac's disk can't hold both (196).
+   cancelled under a new write (195). A write that finds nothing at its path asks where the item is (the
+   fork's file id, else a sync) before re-creating it or calling a delete done (190b). Of two names that
+   differ only in case, a rename that only makes room for the other is not applied (answered with the
+   server's name, noted in Needs a look); a name the person chose is (196, 196b).
 
 ## App and extension
 

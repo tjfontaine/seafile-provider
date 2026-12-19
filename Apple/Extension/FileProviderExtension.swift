@@ -238,6 +238,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     try await engine.setLocalMetadata(id, m)
                     current = await engine.item(id) ?? current
                 }
+                if changed.contains(.filename), current.filename != name {
+                    // answered with the server's name, which Finder puts back (finding 196b); public reason
+                    rt.log.notice("rename not applied: case twin on the server; item answered with its server name")
+                }
                 done.value(FileProviderItem(current), [], false, nil)
                 rt.signalWorkingSetSoon()
             } catch {

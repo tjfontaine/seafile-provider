@@ -754,7 +754,18 @@ public actor SyncEngine {
         do {
             var ctx = await context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
             ctx.progress = progress
-            let out = try await executor.execute(e, ctx)
+            let probe = e
+            ctx.relocate = { [weak self] in await self?.relocate(probe) }
+            var out: WriteOutcome
+            do { out = try await executor.execute(e, ctx) }
+            catch ExecutorError.moved(let p) {
+                // the item was renamed or moved on the server before any sync told us (finding 190b)
+                await diagnostics.log(.info, "write", "\(e.path) is now \(p) on the server; the \(e.kind.rawValue) follows it")
+                e.path = p; e.updated = Date()
+                try await store.journalUpdate(e)
+                ctx.relocate = nil // once
+                out = try await executor.execute(e, ctx)
+            }
             try await finish(&e, out)
             return out
         } catch {
@@ -790,10 +801,27 @@ public actor SyncEngine {
         return e
     }
 
+    /// Where an item whose recorded path is empty on the server is now (finding 190b: a write queued
+    /// offline ran before any sync saw the rename, so it re-created the old name or deleted nothing).
+    /// The fork's file id answers directly; otherwise the library is synced and the map asked. nil:
+    /// gone, or not found.
+    func relocate(_ e: JournalEntry) async -> String? {
+        if await fileIDOn(), let u = try? await store.serverID(e.itemID) {
+            switch try? await client.resolveFileID(u, repo: e.repo) {
+            case .live(let r, let p, let dir)? where r == e.repo && dir == (map.record(e.itemID)?.entry.isDirectory ?? dir): return p
+            case .deleted?: return nil
+            default: break
+            }
+        }
+        _ = try? await sync(e.repo)
+        guard let r = map.record(e.itemID), r.repo == e.repo, nfc(r.path) != nfc(e.path), !r.name.hasPrefix(".sfp-moving-") else { return nil }
+        return r.path
+    }
+
     /// The server's answer to "did this write land?", minus one it can't vouch for (finding 193): a
     /// keep-both copy at a path the map already gives another item is that item, not our copy.
     func recoverOwn(_ e: JournalEntry) async throws -> OperationExecutor.Recovery {
-        let rec = try await executor.recover(e)
+        let rec = try await executor.recover(e, relocate: { [weak self] in await self?.relocate(e) })
         if case .alreadyDone(.keptBoth(_, let copyPath, _)) = rec, let other = map.id(repo: e.repo, path: copyPath), other != e.itemID {
             await diagnostics.log(.info, "recover", "\(copyPath) has the same content but is another item; \(e.path) is sent again")
             return .retry
@@ -807,6 +835,21 @@ public actor SyncEngine {
         return map.children(of: r.parent).first { $0.id != r.id && Self.caseKey($0.name) == key }
     }
     static func caseKey(_ name: String) -> String { nfc(name).folding(options: [.caseInsensitive], locale: nil) }
+
+    /// Whether `newName` only makes room for a case twin: the twin's name or the item's own in other case,
+    /// or either with " <number>" before the extension, as a system resolving a collision names it.
+    static func looksLikeCollisionRename(_ newName: String, of name: String, twin: String) -> Bool {
+        let n = caseKey(newName)
+        for base in [name, twin] {
+            if n == caseKey(base) { return true }
+            let (b, ext) = ConflictNamer.split(caseKey(base))
+            let tail = ext.map { "." + $0 } ?? ""
+            guard n.hasPrefix(b + " "), n.hasSuffix(tail) else { continue }
+            let mid = n.dropFirst(b.count + 1).dropLast(tail.count)
+            if !mid.isEmpty, mid.allSatisfy({ $0.isASCII && $0.isNumber }) { return true }
+        }
+        return false
+    }
 
     /// Whether the commit last synced to is gone from the server (finding 192). Asked after a delta from it
     /// fails: Seafile answers the fs-id-list for an unknown client head with a bare 500, the commit
@@ -1126,12 +1169,20 @@ public actor SyncEngine {
         if toParent == .trash { return try await trash(id) }
         let r = try record(id)
         try checkWritable(r.repo)
-        if let twin = caseTwin(of: r), nfc(newName) != nfc(r.name) || toParent != r.parent {
-            // The Mac's disk ignores case, the server doesn't (finding 196). Moving or renaming one of two
-            // names that differ only in case may be the system making room for the other, which would
-            // rename someone else's file on the server: refused, and said why.
-            await diagnostics.log(.warning, "write", "\(r.path): not moved or renamed, \(twin.name) next to it differs only in case")
-            throw EngineError.notAllowed("“\(r.name)” and “\(twin.name)” differ only in upper and lower case. This Mac can’t keep both in one folder; rename one of them in the web interface.")
+        if let twin = caseTwin(of: r), nfc(newName) != nfc(r.name) || toParent != r.parent,
+           Self.looksLikeCollisionRename(newName, of: r.name, twin: twin.name) {
+            // The Mac's disk ignores case, the server doesn't (finding 196). A rename that only makes room
+            // for the twin (its name with " 2", or the twin's own name in other case) may be the system's,
+            // and would rename someone else's file on the server: not applied. The item is answered as the
+            // server has it, so Finder puts the name back (finding 196b: an error left Finder's new name
+            // waiting to upload for good), and Needs a look says why. A name of the person's own choosing
+            // is applied: it is their item, and it ends the clash on the server too.
+            await diagnostics.log(.warning, "write", "\(r.path): rename not applied, \(twin.name) next to it differs only in case")
+            if !(try await store.openConflicts()).contains(where: { $0.itemID == id && $0.reason == .caseTwin }) {
+                try await store.addConflict(ConflictRecord(itemID: id, repo: r.repo, path: r.path, copyPath: nil, reason: .caseTwin))
+                await conflictsChanged()
+            }
+            return providerItem(r)
         }
         let (repo, target) = try path(in: toParent, name: newName)
         guard repo == r.repo else { return try await moveAcross(r, toRepo: repo, target: target) }

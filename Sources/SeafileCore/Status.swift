@@ -9,6 +9,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case encryptedLibrary    // never synced; open in the browser instead
         case readOnlyEdit        // edited inside a read-only library
         case signInNeeded
+        case caseTwin            // two names differ only in case; this Mac shows one under another name
     }
     /// `dismiss` is kept for old status files; the list offers `markResolved` (a notice only) and
     /// `dontUpload` (stops the change, confirmed first) instead (finding 123).
@@ -37,6 +38,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .encryptedLibrary: [.openInBrowser, .markResolved]
         case .readOnlyEdit: [.revealInFinder, .dontUpload]
         case .signInNeeded: [.signIn]
+        case .caseTwin: [.openInBrowser, .markResolved]
         }
     }
 
@@ -55,6 +57,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .encryptedLibrary: return "“\(library)” is encrypted. Open it on the website to use it."
         case .readOnlyEdit: return "“\(library)” is read-only, so your change to “\(name)” stays on this Mac only."
         case .signInNeeded: return "Sign in again to keep your files up to date."
+        case .caseTwin: return "“\(name)” has a neighbour whose name differs only in upper and lower case, so this Mac can’t rename it. Rename one of them in the web interface."
         }
     }
 }
@@ -132,6 +135,7 @@ extension SyncEngine {
             case .editedOnBoth, .nameTaken, .savedElsewhere: kind = .keptBoth
             case .deletedOnServerWhileEdited: kind = .keptBoth
             case .uploadRejected: kind = .uploadFailed
+            case .caseTwin: kind = .caseTwin
             }
             out.append(NeedsALookItem(id: "c\(c.rowID ?? 0)", kind: kind, library: libs[c.repo]?.name ?? c.repo.value, path: c.path,
                                       copyPath: c.copyPath, itemID: c.itemID.raw,
