@@ -54,6 +54,14 @@ extension SyncEngine {
         for (raw, date) in await stuckFolders() {
             let id = ItemID(raw: raw)
             guard let r = try? record(id) else { continue }
+            // over once the system hands it over as a package again, or its server folder has files (269)
+            let filled = map.records(inLibrary: r.repo).contains { !$0.entry.isDirectory && $0.path.hasPrefix(r.path + "/") }
+            if !plainFolders.contains(id) || filled {
+                await clearStuckFolder(raw)
+                await diagnostics.log(.info, "write", "stuck folder \(raw): complete on the server; row cleared",
+                                      public: "stuck folder \(raw): \(filled ? "its server folder has files" : "a package again"); row cleared")
+                continue
+            }
             out.append(NeedsALookItem(id: "s\(raw)", kind: .stuckFolder, library: libraries[r.repo]?.name ?? r.repo.value, path: r.path,
                                       itemID: raw, detail: nil, date: date))
         }

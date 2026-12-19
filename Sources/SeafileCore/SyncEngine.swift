@@ -1211,6 +1211,16 @@ public actor SyncEngine {
                        template: String? = nil, systemPackage: Bool? = nil, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
                                         template: template, progress: progress)
+        // the system hands a folder we keep as plain over as a package now: it is one again (269, the
+        // filled photoslibrary after the 268 re-import), so its type and fetch follow the system
+        if isDirectory, systemPackage == true, stagedFile != nil, plainFolders.remove(made.id) != nil {
+            try? await store.setMeta(Self.plainFoldersKey, plainFolders.map(\.raw).sorted().joined(separator: ","))
+            try? await store.logChanges([made.id])
+            await clearStuckFolder(made.id.raw)
+            await diagnostics.log(.info, "write", "\(made.path): handed over as a package now",
+                                  public: "create of \(made.id.raw): the system hands it over as a package now; answered as one")
+            return item(made.id) ?? made
+        }
         guard isDirectory, systemPackage == false, made.repo != nil, made.id.libraryRepo == nil, isPackageName(name) else { return made }
         await notePlainFolder(made.id)
         await diagnostics.log(.info, "write", "\(made.path): a folder as the system made it, not a package",
@@ -1261,6 +1271,15 @@ public actor SyncEngine {
         if let prior = try await replayed(repo: repo, path: path, isDirectory: isDirectory, expected: expected, template: template) {
             // the reason in the clear, so the Mac can tell which item it was (257)
             let why = isDirectory ? "same template and path" : "same content and path"
+            // a template whose item no longer holds the id (269): the system gave it to another of its
+            // items, so this is a leftover. Without contents it is kept on this Mac only, for good.
+            if isDirectory, stagedFile == nil, let template, let holder = await owner(of: prior.id), holder != template {
+                await noteLeftover(Leftover(template: template, library: libraries[repo]?.name ?? repo.value, path: path,
+                                            heldBy: prior.id.raw, date: Date()))
+                await diagnostics.log(.warning, "write", "\(path): a second local item for \(prior.id.raw)'s folder; kept on this Mac only",
+                                      public: "create of \(template): \(prior.id.raw) is held by another item (\(holder)); kept on this Mac only")
+                throw EngineError.excludedFromSync
+            }
             if isDirectory, let f = stagedFile, PackageTree.isPackage(f), let pr = map.record(prior.id), pr.entry.isDirectory {
                 // the repeat brings the package's contents: they go into the item, whatever an earlier call
                 // left there (257: "the existing item kept" settled a package on an empty folder)
@@ -1268,10 +1287,12 @@ public actor SyncEngine {
                 _ = try? await sync(repo)
                 await diagnostics.log(.info, "write", "\(path): same create again, with the package's contents: sent into it",
                                       public: "create repeated by the system with package contents (\(why)); tree sent into \(prior.id.raw)")
+                await noteOwner(prior.id, template: template)
                 return item(prior.id) ?? prior
             }
             await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept",
                                   public: "create repeated by the system (\(why)); the existing item \(prior.id.raw) kept")
+            if let template, await owner(of: prior.id) == nil { await noteOwner(prior.id, template: template) }
             return prior
         }
         var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
@@ -1290,7 +1311,10 @@ public actor SyncEngine {
             throw error
         }
         switch out {
-        case .done, .keptBoth, .doneRescued: return try await createdItem(id, opID: e.opID)
+        case .done, .keptBoth, .doneRescued:
+            let made = try await createdItem(id, opID: e.opID)
+            await noteOwner(made.id, template: template) // the system's item for this template holds it now (269)
+            return made
         case .deleteRefused: throw EngineError.notAllowed("unexpected")
         }
     }
@@ -1336,6 +1360,14 @@ public actor SyncEngine {
     /// server finished first is reported as landed, for the caller to delete as asked.
     public func dropCreate(template: String) async -> DroppedCreate {
         await clearRefusals([template]) // a refused create the person deleted (252)
+        // a leftover, or a template whose item no longer holds the id it was answered with (269): its delete
+        // stays on this Mac; the server folder belongs to another item
+        if await leftovers().contains(where: { $0.template == template }) {
+            await clearLeftover(template)
+            await diagnostics.log(.info, "write", "delete of leftover \(template): local only",
+                                  public: "delete of \(template): a leftover with nothing of its own on the server; local only")
+            return .none
+        }
         guard let entries = try? await store.journal(templateID: template) else { return .none }
         var result = DroppedCreate.none
         for e in entries where [.createFile, .createDirectory].contains(e.kind) {
@@ -1348,15 +1380,25 @@ public actor SyncEngine {
                 while settling.contains(e.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
                 switch try? await store.journalEntry(e.opID)?.state {
                 case .cancelled?: if result == .none { result = .notSent }
-                case .done?: result = .landed(e.itemID)
+                case .done?: if await holds(template, e) { result = .landed(e.itemID) }
                 default: break
                 }
             case .done where Date().timeIntervalSince(e.updated) < Self.replayWindow:
-                if result == .none, map.record(e.itemID) != nil { result = .landed(e.itemID) }
+                if result == .none, map.record(e.itemID) != nil, await holds(template, e) { result = .landed(e.itemID) }
             default: break
             }
         }
         return result
+    }
+
+    /// Whether `template`'s item still holds the id its create `e` was answered with (269). Another
+    /// template holding it: the delete is local only, with a public line.
+    func holds(_ template: String, _ e: JournalEntry) async -> Bool {
+        let id = e.resultName.map { ItemID(raw: $0) } ?? e.itemID
+        guard let holder = await owner(of: id), holder != template else { return true }
+        await diagnostics.log(.info, "write", "delete of \(template): \(id.raw) is held by another item; local only",
+                              public: "delete of \(template): \(id.raw) is held by another item (\(holder)); local only")
+        return false
     }
 
     /// How long a finished create still answers a replay of itself that carries no template (finding 81).

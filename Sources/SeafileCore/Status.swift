@@ -12,6 +12,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case caseTwin            // two names differ only in case; this Mac shows one under another name
         case refusedHere         // never sent: not allowed where it is, or a name this server can't store (252)
         case stuckFolder         // a folder an earlier build answered as a package; the system holds it (268)
+        case leftover            // a second local item for a folder another item holds; kept on this Mac (269)
     }
     /// `dismiss` is kept for old status files; the list offers `markResolved` (a notice only) and
     /// `dontUpload` (stops the change, confirmed first) instead (finding 123).
@@ -43,6 +44,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .caseTwin: [.openInBrowser, .markResolved]
         case .refusedHere: [.revealInFinder, .markResolved]
         case .stuckFolder: [.retry, .revealInFinder, .markResolved]
+        case .leftover: [.revealInFinder, .markResolved]
         }
     }
 
@@ -62,6 +64,8 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .readOnlyEdit: return "“\(library)” is read-only, so your change to “\(name)” stays on this Mac only."
         case .signInNeeded: return "Sign in again to keep your files up to date."
         case .caseTwin: return "“\(name)” has a neighbour whose name differs only in upper and lower case, so this Mac can’t rename it. Rename one of them in the web interface."
+        case .leftover:
+            return "A second “\(name)” on this Mac (named with a number, from an earlier version of this app) stays on this Mac only. The one on the server is the other. Check this copy is empty, then delete it in Finder: that doesn't touch the server."
         case .stuckFolder:
             let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
             let copy = ext.isEmpty ? "\(stem) 2" : "\(stem) 2.\(ext)"
@@ -178,6 +182,7 @@ extension SyncEngine {
                                       itemID: r.itemID, detail: r.why.rawValue, date: r.date))
         }
         out += await stuckFolderRows() // 268
+        out += await leftoverRows() // 269
         // one row per encrypted library the person shows, until they mark it resolved (finding 199)
         for l in libs.values where l.encrypted && !hiddenLibraries.contains(l.id) {
             if (try? await store.meta(Self.encryptedNotedKey(l.id))) != nil { continue }
@@ -271,6 +276,7 @@ extension SyncEngine {
         }
         if item.id.hasPrefix("r") { await clearRefusals([String(item.id.dropFirst())]) } // 252
         if item.id.hasPrefix("s") { await clearStuckFolder(String(item.id.dropFirst())) } // 268
+        if item.id.hasPrefix("l") { await clearLeftover(String(item.id.dropFirst())) } // 269
         if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row); await conflictsChanged() }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
             // Don't Upload: this content at this path is not sent when the system offers it again (finding 202)

@@ -185,6 +185,10 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    A folder an earlier build answered as a package, which the system still asks for as a document, is a
    Needs a look row. Its Try Again asks the system to re-import the parent (`reimportItems(below:)`),
    which re-offers the local copy the system kept beside it; nothing is moved or deleted (268).
+   Each create's answer records which of the system's templates holds the id (`create_owners`). A
+   contents-none create from a template that no longer holds the id is a leftover: excludedFromSync and
+   a Needs a look row, and its delete stays local (269). A package handed over for a plain folder makes
+   it a package again.
 
 ## App and extension
 
