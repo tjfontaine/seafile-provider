@@ -81,6 +81,32 @@ public actor StateStore {
         else { try db.query("DELETE FROM meta WHERE key=?", [.text(key)]) }
     }
 
+    // MARK: trash anchors (finding 212)
+
+    /// How many earlier trash generations an anchor can name; older ones have expired.
+    static let trashGenerationsKept: UInt64 = 16
+
+    /// The generation for the trash holding `ids`: the latest one when it holds the same, else a new one
+    /// (the oldest beyond the kept number pruned).
+    public func trashGeneration(for ids: Set<String>) throws -> UInt64 {
+        let joined = ids.sorted().joined(separator: "\n")
+        let latest = try meta("trash.gen").flatMap(UInt64.init) ?? 0
+        if latest > 0, try meta("trash.ids.\(latest)") == joined { return latest }
+        let next = latest + 1
+        try db.transaction {
+            try setMeta("trash.ids.\(next)", joined)
+            try setMeta("trash.gen", String(next))
+            if next > Self.trashGenerationsKept { try setMeta("trash.ids.\(next - Self.trashGenerationsKept)", nil) }
+        }
+        return next
+    }
+
+    /// The ids a trash generation held; nil: not kept (expired).
+    public func trashIDs(generation: UInt64) throws -> Set<String>? {
+        guard let s = try meta("trash.ids.\(generation)") else { return nil }
+        return Set(s.split(separator: "\n").map(String.init))
+    }
+
     // MARK: libraries
 
     /// Rewrites the library list, only when it differs from what is stored (it is refreshed often, review

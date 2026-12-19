@@ -6,10 +6,16 @@
 final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, @unchecked Sendable {
     let domain: NSFileProviderDomain
     let runtime: ExtensionRuntime
+    /// invalidate releases the shared runtime once, however often it is called.
+    private let released = Mutexed(false)
 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
-        runtime = ExtensionRuntime(domainID: domain.identifier, displayName: domain.displayName)
+        // shared with an instance for the same domain that is still alive or closing (finding 213)
+        let id = domain.identifier, name = domain.displayName
+        runtime = ExtensionRuntime.shared.acquire(id.rawValue) { previous in
+            ExtensionRuntime(domainID: id, displayName: name, previousClose: previous)
+        }
         super.init()
         let rt = runtime
         Task {
@@ -31,8 +37,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     }
 
     func invalidate() {
-        let rt = runtime
-        Task { await rt.invalidate() }
+        guard !released.with({ let was = $0; $0 = true; return was }) else { return }
+        // the last instance of the domain tears the runtime down; a new one waits for that (finding 213)
+        ExtensionRuntime.shared.release(domain.identifier.rawValue) { await $0.invalidate() }
     }
 
     /// Runs `body` on a Task, reports progress as one unit, and lets the system cancel it.

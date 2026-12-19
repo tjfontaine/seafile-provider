@@ -186,14 +186,12 @@ enum DomainController {
         let e = m.enumeratorForPendingItems()
         let counter = PendingCounter()
         e.enumerateItems(for: counter, startingAt: NSFileProviderPage(rawValue: Data()))
-        // an enumerator that never answers counts as unknown (the re-import then waits), not a hang
-        let n = await withTaskGroup(of: Int??.self) { g in
-            g.addTask { .some(await counter.result()) }
-            g.addTask { try? await Task.sleep(for: .seconds(10)); return nil }
-            let first = await g.next() ?? nil
-            g.cancelAll()
-            return first ?? nil
-        }
+        // an enumerator that never answers counts as unknown (the re-import then waits), not a hang: the
+        // timeout ends the counter itself (finding 209: a task group waited for the answer that never came,
+        // and launch stopped there)
+        let timeout = Task { try? await Task.sleep(for: .seconds(10)); counter.end(nil) }
+        let n = await counter.result()
+        timeout.cancel()
         e.invalidate()
         return n
     }
@@ -225,7 +223,8 @@ final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchec
     func finishEnumerating(upTo nextPage: NSFileProviderPage?) { end(count) } // one page is enough to know "some"
     func finishEnumeratingWithError(_ error: any Error) { end(nil) }
 
-    private func end(_ n: Int?) {
+    /// The first call wins: the enumerator's answer, its error, or the timeout.
+    func end(_ n: Int?) {
         lock.lock()
         if finished != nil { lock.unlock(); return }
         finished = .some(n)

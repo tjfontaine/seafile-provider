@@ -337,7 +337,8 @@ extension SyncEngine {
         let dir = try await source(repo).directory(dirID)
         // an item kept at the trash (177) keeps its identifier; one never seen gets a derived one (171)
         let known = Dictionary(trashKids.values.filter { $0.trashID == trashID }.map { (nfc($0.path), $0.id) }, uniquingKeysWith: { a, _ in a })
-        return dir.entries.sorted { $0.name < $1.name }.map { e in
+        // unsafe names never reach Finder, here as in the library (finding 211)
+        return dir.entries.filter { NameRules.serverProblem($0.name) == nil }.sorted { $0.name < $1.name }.map { e in
             let p = base + "/" + e.name
             let k = TrashChild(id: known[nfc(p)] ?? TrashChild.id(in: trashID, path: p), parent: id, trashID: trashID, repo: repo, path: p, entry: e)
             trashKids[k.id] = k
@@ -380,19 +381,39 @@ extension SyncEngine {
     /// Finder's Trash changes since an anchor (finding 160). What left the trash and is in the library
     /// again (Put Back, or restored on the server) is reported updated with its new parent: a delete
     /// would make the system drop the item it just moved back (finding 170).
-    public func trashChanges(since anchor: Data) -> TrashChanges.Result {
-        var r = TrashChanges.since(anchor, current: trashedItems())
+    /// What changed in Finder's Trash since `anchor`. nil: the anchor names a generation no longer kept
+    /// (the system then enumerates the trash again: syncAnchorExpired).
+    public func trashChanges(since anchor: Data) async -> TrashChanges.Result? {
+        let current = trashedItems()
+        let before: Set<String>
+        if let g = TrashChanges.generation(anchor) {
+            guard let ids = try? await store.trashIDs(generation: g) else { return nil }
+            before = ids
+        } else {
+            before = TrashChanges.ids(anchor) ?? [] // an anchor from before generations (or none): everything
+        }
+        var r = TrashChanges.since(before, current: current)
+        if let a = await trashAnchor(current) { r.anchor = a }
         let back = r.deleted.compactMap { item($0) }.filter { $0.parent != .trash }
         let ids = Set(back.map(\.id))
         r.updated += back
         r.deleted.removeAll { ids.contains($0) }
         return r
     }
+
+    /// The trash's anchor now: a small generation number, whatever the trash holds (finding 212: the
+    /// anchor carried every trashed id and grew with the trash). nil: the store could not record it.
+    public func trashAnchor(_ items: [ProviderItem]? = nil) async -> Data? {
+        let ids = Set((items ?? trashedItems()).map(\.id.raw))
+        guard let g = try? await store.trashGeneration(for: ids) else { return nil }
+        return TrashChanges.anchor(generation: g)
+    }
 }
 
 /// Change enumeration for Finder's Trash (finding 160: the trash container reported no changes, and the
-/// Trash window stayed empty). The anchor carries the trashed ids last reported, so what left the trash
-/// since is reported deleted; everything in it now is reported updated.
+/// Trash window stayed empty). The anchor names a generation whose ids the store keeps (finding 212;
+/// the first form carried the ids themselves), so what left the trash since is reported deleted;
+/// everything in it now is reported updated.
 public enum TrashChanges {
     public struct Result: Sendable, Equatable {
         public var updated: [ProviderItem]
@@ -414,8 +435,28 @@ public enum TrashChanges {
     }
 
     public static func since(_ anchor: Data, current: [ProviderItem]) -> Result {
+        since(ids(anchor) ?? [], current: current)
+    }
+
+    /// Against the ids reported before. The anchor in the result is the id form; the engine replaces it
+    /// with a generation.
+    public static func since(_ before: Set<String>, current: [ProviderItem]) -> Result {
         let now = Set(current.map(\.id.raw))
-        let gone = (ids(anchor) ?? []).subtracting(now).sorted().map { ItemID(raw: $0) }
+        let gone = before.subtracting(now).sorted().map { ItemID(raw: $0) }
         return Result(updated: current, deleted: gone, anchor: Self.anchor(current))
+    }
+
+    static let magic2 = Data("trash2\n".utf8)
+
+    /// A generation anchor: "trash2\n" and 8 bytes, big-endian (finding 212).
+    public static func anchor(generation: UInt64) -> Data {
+        var g = generation.bigEndian
+        return magic2 + Data(bytes: &g, count: 8)
+    }
+
+    /// The generation an anchor names; nil for any other anchor.
+    public static func generation(_ anchor: Data) -> UInt64? {
+        guard anchor.count == magic2.count + 8, anchor.starts(with: magic2) else { return nil }
+        return anchor.suffix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
     }
 }

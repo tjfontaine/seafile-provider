@@ -999,11 +999,35 @@ public actor SyncEngine {
         e.templateID = template
         try await begin(e)
         journaled = true
-        let out = try await run(e, mtime: mtime, progress: progress)
+        let out: WriteOutcome
+        do { out = try await run(e, mtime: mtime, progress: progress) }
+        catch where Self.isCancellation(error) {
+            // The system cancelled the create (the file was deleted or replaced here meanwhile). Left
+            // pending, recovery uploaded it later and the deleted file came back (finding 210): settle it
+            // now, outside the cancelled task, and keep it only if the server already has it.
+            let opID = e.opID
+            await Task { await self.settleCancelledCreate(opID) }.value
+            throw error
+        }
         switch out {
         case .done, .keptBoth, .doneRescued: return try await createdItem(id, opID: e.opID)
         case .deleteRefused: throw EngineError.notAllowed("unexpected")
         }
+    }
+
+    /// A create the system cancelled: done if it landed on the server (it is there; nothing of the
+    /// person's is deleted), otherwise cancelled and its staged copy removed, so no recovery sends it
+    /// later. A replay of the create by the system starts afresh (finding 210).
+    func settleCancelledCreate(_ opID: String) async {
+        guard !shutDown, var e = try? await store.journalEntry(opID), e.state == .pending, !executing.contains(opID) else { return }
+        if let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec {
+            try? await finish(&e, out)
+            await diagnostics.log(.info, "write", "\(e.path): create cancelled by the system after it landed; kept")
+            return
+        }
+        e.state = .cancelled; e.lastError = "cancelled by the system"; e.updated = Date()
+        try? await closed(e, removeStaged: true)
+        await diagnostics.log(.info, "write", "\(e.path): create cancelled by the system; not sent")
     }
 
     /// How long a finished create still answers a replay of itself that carries no template (finding 81).

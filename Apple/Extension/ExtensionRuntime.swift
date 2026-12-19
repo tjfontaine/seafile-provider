@@ -24,7 +24,14 @@ actor ExtensionRuntime {
     /// at start (the engine is then retried on the next request).
     private var engineReady = false
 
-    init(domainID: NSFileProviderDomainIdentifier, displayName: String) {
+    /// One runtime per domain in the process, shared by overlapping extension instances (finding 213).
+    static let shared = SharedByKey<ExtensionRuntime>()
+    /// The previous runtime's teardown for this domain, still running when this one was made: the engine
+    /// is built only after it (one engine per state database).
+    private let previousClose: Task<Void, Never>?
+
+    init(domainID: NSFileProviderDomainIdentifier, displayName: String, previousClose: Task<Void, Never>? = nil) {
+        self.previousClose = previousClose
         self.domainID = domainID
         self.displayName = displayName
         accountID = domainID.rawValue
@@ -89,6 +96,7 @@ actor ExtensionRuntime {
     }
 
     private func bootstrap() async throws -> SyncEngine {
+        await previousClose?.value // the last instance's engine has shut down (finding 213)
         // sealed by the app only; before the app has made the seal this throws and the domain waits (finding 67)
         guard let account = try AppGroup.extensionAccounts.account(accountID) else { throw SeafileError.unauthorized }
         self.account = account
@@ -183,14 +191,10 @@ actor ExtensionRuntime {
         let work = Task { () -> Int in
             do { let n = try await engine.catchUp(); self.noteSynced(); return n } catch { self.noteError(error); return 0 }
         }
-        let waited = await withTaskGroup(of: Bool.self) { g in
-            g.addTask { _ = await work.value; return true }
-            g.addTask { try? await Task.sleep(for: Self.catchUpWait); return false }
-            let first = await g.next() ?? false
-            g.cancelAll()
-            return first
+        // really at most catchUpWait: a task group waited for the whole catch-up (finding 208)
+        if await waitAtMost(Self.catchUpWait, for: work) == nil {
+            Task { if await work.value > 0 { self.signalWorkingSetSoon() } }
         }
-        if !waited { Task { if await work.value > 0 { self.signalWorkingSetSoon() } } }
     }
 
     /// Coalesced: many calls within half a second signal the system once.

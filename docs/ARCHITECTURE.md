@@ -164,6 +164,13 @@ Provider domain, shows the status the extension writes, and runs folder imports.
 (sync now, pin, retry, dismiss, hide libraries) through a command inbox file plus a working-set signal, so
 nothing is lost if the extension isn't running.
 
+In the extension process there is one runtime (engine, staging area, watcher) per domain, shared by every
+extension instance the system makes for it and torn down by the last one's invalidate; a runtime made while
+the previous one is still closing builds its engine only after that close, so one state database never has
+two engines (finding 213). A change enumeration waits at most 8 s for the catch-up, really (finding 208).
+Finder's Trash uses a small generation anchor; the ids each generation held are kept in state.db (the last
+16), and an older anchor is answered syncAnchorExpired (finding 212).
+
 ### Platform limits in the app
 
 - **Finder's Trash** (findings 151, 160, 167, 175-177). The domain syncs the trash (`supportsSyncingTrash`),

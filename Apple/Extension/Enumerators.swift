@@ -148,7 +148,10 @@ final class TrashEnumerator: NSObject, NSFileProviderEnumerator, @unchecked Send
         Task {
             do {
                 let engine = try await rt.ready()
-                let r = await engine.trashChanges(since: anchor.value.rawValue) // back in the library: updated (finding 170)
+                // back in the library: updated (finding 170); a generation no longer kept: expired (212)
+                guard let r = await engine.trashChanges(since: anchor.value.rawValue) else {
+                    obs.value.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired) as NSError); return
+                }
                 rt.log.notice("trash changes: \(r.updated.count) in, \(r.deleted.count) out")
                 if !r.updated.isEmpty { obs.value.didUpdate(r.updated.map(FileProviderItem.init)) }
                 if !r.deleted.isEmpty { obs.value.didDeleteItems(withIdentifiers: r.deleted.map(\.fileProviderIdentifier)) }
@@ -161,6 +164,11 @@ final class TrashEnumerator: NSObject, NSFileProviderEnumerator, @unchecked Send
 
     func currentSyncAnchor(completionHandler: @escaping @Sendable (NSFileProviderSyncAnchor?) -> Void) {
         let done = Unchecked(completionHandler), rt = runtime
-        Task { done.value((try? await rt.ready().trashedItems()).map { Paging.anchor(TrashChanges.anchor($0)) }) }
+        Task {
+            guard let engine = try? await rt.ready() else { done.value(nil); return }
+            let items = await engine.trashedItems()
+            let a = await engine.trashAnchor(items) ?? TrashChanges.anchor(items)
+            done.value(Paging.anchor(a))
+        }
     }
 }

@@ -165,7 +165,7 @@ struct MacBatch3ScratchTests {
             #expect(try await e.children(of: .trash).isEmpty)
             #expect(await e.item(file.id)?.parent == folder.id)
             // the trash reports it moved out (updated, new parent), not deleted
-            let tc = await e.trashChanges(since: trashAnchor)
+            let tc = try #require(await e.trashChanges(since: trashAnchor))
             #expect(tc.deleted.isEmpty)
             #expect(tc.updated.contains { $0.id == file.id && $0.parent == folder.id })
             // the working set reports the same id at its place, and no second item

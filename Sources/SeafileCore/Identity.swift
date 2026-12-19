@@ -258,6 +258,17 @@ public struct IdentityMap: Sendable, Codable {
     /// Finder's Trash shows, restored on the server, comes back under the identifier the system knows).
     public mutating func apply(_ changes: [TreeChange], repo: RepoID,
                                reuse: (_ path: String, _ entry: Dirent) -> ItemID? = { _, _ in nil }) -> IdentityUpdate {
+        // A name the server sent that is unsafe to show (control characters, bidirectional overrides,
+        // ".", "..", "/", over 255 bytes) is never recorded, whoever listed it: the tree diff filters too,
+        // but a quick listing and other callers did not (finding 211). A rename to such a name is the
+        // item leaving.
+        let changes = changes.compactMap { c -> TreeChange? in
+            switch c {
+            case .added(_, let e), .modified(_, _, let e): return NameRules.serverProblem(e.name) == nil ? c : nil
+            case .renamed(let f, _, let o, let n): return NameRules.serverProblem(n.name) == nil ? c : .deleted(path: f, entry: o)
+            case .deleted: return c
+            }
+        }
         var u = IdentityUpdate()
         func add(repo: RepoID, path: String, entry: Dirent, parent: ItemID) -> ItemRecord {
             let id = reuse(path, entry).flatMap { byID[$0] == nil ? $0 : nil }

@@ -129,6 +129,104 @@ import Testing
                                      pending: DomainFormat.unsynced(pendingUploads: 0, needsALook: notes))
         #expect(!plan.deferred)
     }
+
+    // MARK: 208-213
+
+    /// Something that ignores cancellation and finishes after `after`.
+    static func stubborn(_ after: Duration) -> Task<Int, Never> {
+        Task.detached {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                Thread.detachNewThread { Thread.sleep(forTimeInterval: Double(after.components.seconds) + Double(after.components.attoseconds) / 1e18); c.resume() }
+            }
+            return 7
+        }
+    }
+
+    // 208: the catch-up wait really ends at its limit, even when the work ignores cancellation.
+    @Test func f208_waitAtMostReturnsAtTheLimit() async throws {
+        let clock = ContinuousClock()
+        let slow = Self.stubborn(.seconds(6))
+        let t0 = clock.now
+        let got = await waitAtMost(.milliseconds(200), for: slow)
+        let took = clock.now - t0
+        #expect(got == nil)
+        #expect(took < .seconds(3), "waited \(took)") // generous: the suite runs in parallel
+        let fast = Self.stubborn(.milliseconds(50))
+        #expect(await waitAtMost(.seconds(5), for: fast) == 7)
+        // a cancelled caller is not held either
+        let outer = Task { await waitAtMost(.seconds(30), for: Self.stubborn(.seconds(6))) }
+        outer.cancel()
+        let t1 = clock.now
+        #expect(await outer.value == nil)
+        #expect(clock.now - t1 < .seconds(3))
+        let src = try String(contentsOf: MacBatchTests.apple.appendingPathComponent("Extension/ExtensionRuntime.swift"), encoding: .utf8)
+        #expect(src.contains("waitAtMost(Self.catchUpWait, for: work)") && !src.contains("withTaskGroup"))
+    }
+
+    // 209: the pending-set count can't hang the app's launch: the timeout ends the counter itself.
+    @Test func f209_systemPendingTimeoutEndsTheCounter() throws {
+        let src = try String(contentsOf: MacBatchTests.apple.appendingPathComponent("App/DomainController.swift"), encoding: .utf8)
+        let body = try #require(src.range(of: "static func systemPending").map { String(src[$0.lowerBound...].prefix(1200)) })
+        #expect(body.contains("counter.end(nil)") && !body.contains("withTaskGroup"))
+        #expect(src.contains("    func end(_ n: Int?)") && !src.contains("private func end(_ n: Int?)"))
+    }
+
+    // 211: names the server sent that are unsafe to show are never recorded, whoever lists them.
+    @Test func f211_unsafeServerNamesNeverReachTheMap() {
+        var m = IdentityMap()
+        let bad = ["invoice\u{202E}fdp.app", "..", ".", "a/b", "tab\there", String(repeating: "x", count: 256)]
+        let ok = Dirent(id: .empty, mode: 0o100644, mtime: 1, name: "fine.txt")
+        var changes = bad.map { TreeChange.added(path: "/" + $0, entry: Dirent(id: .empty, mode: 0o100644, mtime: 1, name: $0)) }
+        changes.append(.added(path: "/fine.txt", entry: ok))
+        _ = m.apply(changes, repo: repo)
+        #expect(m.records(inLibrary: repo).map(\.path) == ["/fine.txt"])
+        // renamed to an unsafe name: the item leaves
+        let u = m.apply([.renamed(from: "/fine.txt", to: "/x\u{2066}y.txt", old: ok, new: Dirent(id: .empty, mode: 0o100644, mtime: 1, name: "x\u{2066}y.txt"))], repo: repo)
+        #expect(m.records(inLibrary: repo).isEmpty && u.deleted.count == 1)
+    }
+
+    // 212: the trash anchor is a fixed-size generation, however much is in the trash; old generations
+    // expire.
+    @Test func f212_trashAnchorIsAGeneration() async throws {
+        let store = try StateStore(path: ":memory:")
+        let big = Set((0..<5000).map { _ in "i:\(UUID().uuidString.lowercased())" })
+        let g1 = try await store.trashGeneration(for: big)
+        let same = try await store.trashGeneration(for: big)
+        #expect(same == g1) // unchanged trash, same anchor
+        #expect(TrashChanges.anchor(generation: g1).count == 15)
+        #expect(TrashChanges.generation(TrashChanges.anchor(generation: g1)) == g1)
+        let kept = try await store.trashIDs(generation: g1)
+        #expect(kept == big)
+        var last = g1
+        for i in 0..<20 { last = try await store.trashGeneration(for: ["i:\(i)"]) }
+        #expect(last == g1 + 20)
+        let pruned = try await store.trashIDs(generation: g1)
+        #expect(pruned == nil) // pruned: the system re-enumerates
+        let now = try await store.trashIDs(generation: last)
+        #expect(now == ["i:19"])
+        // an id-form anchor is not a generation (read as before)
+        #expect(TrashChanges.generation(TrashChanges.anchor([])) == nil)
+    }
+
+    // 213: one runtime per domain in the process, closed by its last user; a new one waits for the close.
+    @Test func f213_sharedRuntimePerDomain() async throws {
+        final class Box: Sendable { let n: Int; let after: Task<Void, Never>?; init(_ n: Int, _ a: Task<Void, Never>?) { self.n = n; after = a } }
+        let shared = SharedByKey<Box>()
+        let made = Mutex(0), closed = Mutex<[Int]>([])
+        let a = shared.acquire("d") { p in made.withLock { $0 += 1; return Box($0, p) } }
+        let b = shared.acquire("d") { p in made.withLock { $0 += 1; return Box($0, p) } }
+        #expect(a === b && shared.users("d") == 2 && a.after == nil)
+        shared.release("d") { box in closed.withLock { $0.append(box.n) } }
+        #expect(shared.users("d") == 1 && closed.withLock { $0 }.isEmpty)
+        shared.release("d") { box in try? await Task.sleep(for: .milliseconds(200)); closed.withLock { $0.append(box.n) } }
+        let c = shared.acquire("d") { p in made.withLock { $0 += 1; return Box($0, p) } }
+        #expect(c !== a)
+        let wait = try #require(c.after)
+        await wait.value
+        #expect(closed.withLock { $0 } == [1]) // the old one was closed before the new one may start
+        let src = try String(contentsOf: MacBatchTests.apple.appendingPathComponent("Extension/FileProviderExtension.swift"), encoding: .utf8)
+        #expect(src.contains("ExtensionRuntime.shared.acquire") && src.contains("ExtensionRuntime.shared.release"))
+    }
 }
 
 /// 188 against the scratch server: someone else's interrupted upload of the same name is left alone.
@@ -394,6 +492,36 @@ struct Review2ScratchTests {
             let o = try #require(kids.first { $0.filename == "other.md" })
             let moved = try await e.move(o.id, toParent: env.lib, newName: "renamed.md")
             #expect(moved.filename == "renamed.md")
+        }
+    }
+
+    // 210: a create the system cancels is not sent later; one it cancels after it landed is kept.
+    @Test func f210_cancelledCreateIsNotReplayed() async throws {
+        try await R.withEngine("r2-210") { env in
+            let e = env.engine
+            env.hooks.set(before: { r in r.isUpload ? .cancelBeforeSending : .pass })
+            await #expect(throws: CancellationError.self) {
+                _ = try await e.create(in: env.lib, name: "gone.txt", isDirectory: false, stagedFile: try R.stage(env, Data("deleted here".utf8)), mtime: nil)
+            }
+            env.hooks.clear()
+            let open = try await R.open(env)
+            #expect(open.isEmpty, "\(open.map(\.path))")
+            await e.recoverJournal()
+            #expect(try await env.other.dirent(env.repo, path: "/gone.txt") == nil)
+            let staged = (try? FileManager.default.contentsOfDirectory(atPath: env.dir.path))?.filter { $0.hasPrefix("staged-") } ?? []
+            #expect(staged.isEmpty, "staged copy left: \(staged)")
+            // landed, then cancelled: kept as done
+            env.hooks.set(after: { r, _ in if r.isUpload { throw CancellationError() } })
+            await #expect(throws: CancellationError.self) {
+                _ = try await e.create(in: env.lib, name: "kept.txt", isDirectory: false, stagedFile: try R.stage(env, Data("landed".utf8)), mtime: nil)
+            }
+            env.hooks.clear()
+            #expect(try await R.open(env).isEmpty)
+            let got = try await R.content(env, "/kept.txt")
+            #expect(got == Data("landed".utf8))
+            _ = try await e.sync(env.repo)
+            let kids = try await e.children(of: env.lib).map(\.filename)
+            #expect(kids == ["kept.txt"])
         }
     }
 }
