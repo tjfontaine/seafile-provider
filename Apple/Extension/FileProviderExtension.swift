@@ -139,6 +139,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)
+        // file creates too, by template, with how each was answered (269c: two files in a folder never
+        // finished and left no public line)
+        if !isFolder {
+            runtime.log.notice("create: file contents \(url == nil ? "none" : "given", privacy: .public) mayExist \(mayExist, privacy: .public) template \(itemTemplate.itemIdentifier.rawValue, privacy: .public)")
+        }
         // a re-import is running: no working-set signals until importDidFinish (finding 96)
         if mayExist { let s = runtime.workingSetSignal; Task { await s.hold() } }
         let local = StateStore.LocalMetadata(tagData: flatten(itemTemplate.tagData), lastUsedDate: flatten(itemTemplate.lastUsedDate))
@@ -212,8 +217,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if !local.isEmpty { try? await engine.setLocalMetadata(item.id, local) }
                 // Fields the server can't keep are reported as handled so the system stops retrying them.
                 done.value(FileProviderItem(await engine.item(item.id) ?? item), [], false, nil)
+                rt.log.notice("create answered: template \(template, privacy: .public) is \(item.id.raw, privacy: .public)")
                 rt.signalWorkingSetSoon()
             } catch {
+                rt.log.notice("create answered with an error: template \(template, privacy: .public) \(Redact.code(error), privacy: .public)")
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
             }
         }

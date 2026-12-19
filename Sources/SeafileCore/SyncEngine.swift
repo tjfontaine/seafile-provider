@@ -60,6 +60,22 @@ public enum EngineError: Error, Equatable, Sendable {
     case excludedFromSync           // junk files and symbolic links stay on this Mac (finding 42)
     case nameTaken                  // a move found the target name taken (finding 43)
     case keptLocal                  // a re-import of an item the server never had: kept, retried (finding 85)
+
+    /// A notAllowed reason as a fixed tag for public logs: the known reasons by a phrase they hold, the
+    /// rest "other". No part of the reason's text is copied, so a name in it never reaches the log.
+    public static func reasonTag(_ why: String) -> String {
+        let tags: [(String, String)] = [
+            ("held:", "held delete"), ("already running", "already running"), ("is read-only", "read-only"),
+            ("Docs is read-only", "read-only"), ("not a file", "not a file"), ("not a package", "not a package"),
+            ("no thumbnail", "no thumbnail"), ("in the Trash", "trash"), ("library's trash", "trash"),
+            ("parent is not a folder", "parent not a folder"), ("libraries are", "library"),
+            ("has changes not yet uploaded", "not yet uploaded"), ("no files on the server yet", "package not on server"),
+            ("plain http", "insecure transport"), ("re-import", "re-import"), ("no manager", "no manager"),
+            (RootContainer.addRefusal, "top level"), (NameRules.emojiRefusal, "name refused"),
+            (TrashChild.readOnlyReason, "trash"), ("unexpected", "unexpected"), ("a folder", "a folder"),
+        ]
+        return tags.first { why.contains($0.0) }?.1 ?? "other"
+    }
 }
 
 /// The core of the client: one per File Provider domain (account). Owns the identity map, the state
@@ -922,6 +938,10 @@ public actor SyncEngine {
         e.state = .sent; e.attempts += 1; e.updated = Date()
         try await store.journalUpdate(e)
         onJournalChange?()
+        // every write's start and outcome by op id and kind, no names (269c: the Mac's file creates
+        // left no public line, so a create that never finished could not be told from one never made)
+        await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) sent",
+                              public: "write \(Self.opTag(e.opID)) \(e.kind.rawValue) sent (attempt \(e.attempts))")
         do {
             _ = await fileIDOn() // also what else the fork offers (conditional ops, 245); cached 10 minutes
             var ctx = await context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
@@ -942,6 +962,8 @@ public actor SyncEngine {
             }
             e.uploadSession = nil // committed: the session is spent
             try await finish(&e, out)
+            await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) done",
+                                  public: "write \(Self.opTag(e.opID)) \(e.kind.rawValue) done (attempt \(e.attempts))")
             return out
         } catch {
             // an upload session recorded while this ran is kept for the retry (245)
@@ -957,6 +979,8 @@ public actor SyncEngine {
             e.state = (e.attempts >= 5 || final) ? .failed : .pending
             if final, error is ExecutorError { e.state = error as? ExecutorError == .serverVersionConflict ? .cancelled : .failed }
             if e.state == .cancelled { try await closed(e, removeStaged: true) } else { try await store.journalUpdate(e); onJournalChange?() }
+            await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) \(e.state.rawValue)",
+                                  public: "write \(Self.opTag(e.opID)) \(e.kind.rawValue) \(e.state.rawValue): \(Redact.code(error))\(e.failReason.map { " (\($0.rawValue))" } ?? "")")
             if e.state == .failed {
                 // the journal row is the Needs a look row; no second (conflict) row for the same failure (finding 200)
                 await diagnostics.log(.error, "write", "gave up on \(e.kind.rawValue) \(e.path): \(error); local copy kept")
@@ -1210,7 +1234,8 @@ public actor SyncEngine {
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
                        template: String? = nil, systemPackage: Bool? = nil, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
-                                        template: template, progress: progress)
+                                        template: template, packageWithoutContents: isDirectory && stagedFile == nil && systemPackage == true,
+                                        progress: progress)
         // the system hands a folder we keep as plain over as a package now: it is one again (269, the
         // filled photoslibrary after the 268 re-import), so its type and fetch follow the system
         if isDirectory, systemPackage == true, stagedFile != nil, plainFolders.remove(made.id) != nil {
@@ -1229,7 +1254,8 @@ public actor SyncEngine {
     }
 
     func createItem(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                    template: String?, progress: (@Sendable (Int64) -> Void)?) async throws -> ProviderItem {
+                    template: String?, packageWithoutContents: Bool = false,
+                    progress: (@Sendable (Int64) -> Void)?) async throws -> ProviderItem {
         // The staged copy is ours from the call: removed on every throw before the journal holds it
         // (findings 49, 70), the top-level and junk refusals included.
         var journaled = false
@@ -1273,12 +1299,11 @@ public actor SyncEngine {
             let why = isDirectory ? "same template and path" : "same content and path"
             // a template whose item no longer holds the id (269): the system gave it to another of its
             // items, so this is a leftover. Without contents it is kept on this Mac only, for good.
-            if isDirectory, stagedFile == nil, let template, let holder = await owner(of: prior.id), holder != template {
-                await noteLeftover(Leftover(template: template, library: libraries[repo]?.name ?? repo.value, path: path,
-                                            heldBy: prior.id.raw, date: Date()))
-                await diagnostics.log(.warning, "write", "\(path): a second local item for \(prior.id.raw)'s folder; kept on this Mac only",
-                                      public: "create of \(template): \(prior.id.raw) is held by another item (\(holder)); kept on this Mac only")
-                throw EngineError.excludedFromSync
+            // conservative (269b): unless this template provably holds the id, a filled folder is never
+            // answered to a create that brings nothing
+            if isDirectory, stagedFile == nil, let template,
+               await mustNotAnswer(prior.id, template: template, packageWithoutContents: packageWithoutContents) {
+                try await leftover(template, repo: repo, path: path, heldBy: prior.id)
             }
             if isDirectory, let f = stagedFile, PackageTree.isPackage(f), let pr = map.record(prior.id), pr.entry.isDirectory {
                 // the repeat brings the package's contents: they go into the item, whatever an earlier call
@@ -1287,13 +1312,25 @@ public actor SyncEngine {
                 _ = try? await sync(repo)
                 await diagnostics.log(.info, "write", "\(path): same create again, with the package's contents: sent into it",
                                       public: "create repeated by the system with package contents (\(why)); tree sent into \(prior.id.raw)")
-                await noteOwner(prior.id, template: template)
+                await noteOwner(prior.id, template: template, kind: .contents)
                 return item(prior.id) ?? prior
             }
             await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept",
                                   public: "create repeated by the system (\(why)); the existing item \(prior.id.raw) kept")
-            if let template, await owner(of: prior.id) == nil { await noteOwner(prior.id, template: template) }
+            if let template, await recordedOwner(of: prior.id) == nil {
+                // allowed by mustNotAnswer: an empty folder, or a plain folder from before 269. Given with
+                // nothing while its folder has files, it is "adopted": its delete is held (269c).
+                var adopted = false
+                if isDirectory, stagedFile == nil, let r = map.record(prior.id) { adopted = await hasFiles(r) }
+                await noteOwner(prior.id, template: template, kind: adopted ? .adopted : (isDirectory && stagedFile == nil ? .made : .contents))
+            }
             return prior
+        }
+        // the folder already at that path, for a create that brings nothing (269b): the same rule, so a
+        // template the journal never saw is not given a filled folder either
+        if isDirectory, stagedFile == nil, let template, let there = map.id(repo: repo, path: path),
+           await mustNotAnswer(there, template: template, packageWithoutContents: packageWithoutContents) {
+            try await leftover(template, repo: repo, path: path, heldBy: there)
         }
         var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
                              stagedFile: stagedFile, expectedFileID: expected)
@@ -1313,10 +1350,25 @@ public actor SyncEngine {
         switch out {
         case .done, .keptBoth, .doneRescued:
             let made = try await createdItem(id, opID: e.opID)
-            await noteOwner(made.id, template: template) // the system's item for this template holds it now (269)
+            // the system's item for this template holds it now (269); a folder create that brought nothing
+            // and was answered with a folder that already had files is "adopted" (269c)
+            var adopted = false
+            if isDirectory, stagedFile == nil, made.id != id, let r = map.record(made.id) { adopted = await hasFiles(r) }
+            await noteOwner(made.id, template: template, kind: adopted ? .adopted : (stagedFile != nil ? .contents : .made))
             return made
         case .deleteRefused: throw EngineError.notAllowed("unexpected")
         }
+    }
+
+    /// A directory create kept on this Mac only, for good: `id`'s folder has files and this template does
+    /// not provably hold it (269, 269b). A Needs a look row; its delete stays local (dropCreate).
+    func leftover(_ template: String, repo: RepoID, path: String, heldBy id: ItemID) async throws -> Never {
+        let holder = await recordedOwner(of: id)?.template ?? "none recorded"
+        await noteLeftover(Leftover(template: template, library: libraries[repo]?.name ?? repo.value, path: path,
+                                    heldBy: id.raw, date: Date()))
+        await diagnostics.log(.warning, "write", "\(path): a second local item for \(id.raw)'s folder; kept on this Mac only",
+                              public: "create of \(template): \(id.raw) is held by another item (\(holder)); kept on this Mac only")
+        throw EngineError.excludedFromSync
     }
 
     /// A create the system cancelled: done if it landed on the server (it is there; nothing of the
@@ -1528,6 +1580,9 @@ public actor SyncEngine {
                 await diagnostics.log(.info, "trash", "move to trash of \(r.path) refused: changed on the server; put back with the server's version",
                                       public: "move to trash of \(id.raw) refused: changed on the server; put back with the server's version")
                 return now
+            } catch EngineError.notAllowed(let why) where why.hasPrefix(Self.heldPrefix) {
+                // held (269c): answered as it is on the server, so Finder puts it back, as above
+                return try item(id).orThrow(EngineError.noSuchItem(id))
             }
         }
         await clearRefusals([id.raw]) // 252: renamed again, or refused and noted again
@@ -1618,6 +1673,7 @@ public actor SyncEngine {
         if isTrashed(id) { try await removeFromTrash(id); return true }
         // inside a trashed folder (finding 171): it goes with the folder; the server's trash keeps it
         if trashKid(id) != nil { trashKids[id] = nil; return true }
+        try await holdDeleteIfUnproven(id) // 269c
         let r = try record(id)
         // inside a package (an id an earlier build listed, 257): the system keeps packages as documents,
         // so this is not a person's delete; nothing is sent, and the package keeps its file

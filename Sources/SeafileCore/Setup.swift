@@ -135,7 +135,11 @@ extension Redact {
         case let s as SeafileError:
             if case .server(let status, _) = s { return "SeafileError.server(\(status))" }
             return "SeafileError." + caseName(s)
-        case let x as EngineError: return "EngineError." + caseName(x)
+        case let x as EngineError:
+            // a notAllowed's reason as a fixed tag, never its text (which may hold a name): the Mac's
+            // "notAllowed <private>" could not be told apart (269c)
+            if case .notAllowed(let why) = x { return "EngineError.notAllowed(\(EngineError.reasonTag(why)))" }
+            return "EngineError." + caseName(x)
         case let x as ExecutorError: return "ExecutorError." + caseName(x)
         case is CancellationError: return "CancellationError"
         default:

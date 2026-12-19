@@ -189,6 +189,15 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    contents-none create from a template that no longer holds the id is a leftover: excludedFromSync and
    a Needs a look row, and its delete stays local (269). A package handed over for a plain folder makes
    it a package again.
+   Each record also says how the id was given: made, contents, adopted (a create with no contents
+   answered with a folder that already had files), confirmed, or unknown (recorded by f7f274f, which kept
+   no kind). A contents-none directory create is never given a folder with files (map first, else the
+   server) when another template is the recorded holder, nor, for a package without contents, unless this
+   template is the holder with a known kind. The journal is no witness: a replay that sends a package's
+   tree leaves no create entry (269b). A delete or Move to Trash of a folder with files whose holder is
+   adopted or unknown is held: refused (Finder puts it back), with a Needs a look row whose Mark as
+   Resolved confirms the next delete (269c). Every write logs its start and outcome by op id and kind,
+   every file create its template and answer, and a notAllowed its reason as a fixed tag.
 
 ## App and extension
 
