@@ -5,6 +5,17 @@ import Foundation
 /// older build go on with the old ones, and items an older build left half-fetched (finding 78) keep
 /// failing. The app records the format per account and brings older domains up to date once, at launch.
 public enum DomainFormat {
+    /// The stored format from user defaults: a number when the app wrote it, a string when it came from a
+    /// launch argument (`-domainFormat.<id> 5`), nil when absent or not a whole number (finding 126 nit).
+    public static func storedVersion(_ value: Any?) -> Int? {
+        switch value {
+        case let n as Int: return n
+        case let n as NSNumber: return n.intValue
+        case let s as String: return Int(s.trimmingCharacters(in: .whitespaces))
+        default: return nil
+        }
+    }
+
     /// 1: before finding 75 (trash syncing on). 2: no trash syncing; re-imported once (findings 75, 78, 82).
     /// 3: trash syncing on again, backed by the library trash (finding 151); re-added and re-imported once.
     /// 4: every item re-reported once with its current capabilities (finding 161: items the system had

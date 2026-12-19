@@ -8,7 +8,7 @@ import Foundation
 /// What the menu bar item shows. Each state has its own glyph, so a person can tell them apart without
 /// colour (103); the order is what matters most first.
 public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
-    case notSetUp, signedOut, needsALook, offline, syncing, upToDate
+    case notSetUp, signedOut, needsALook, offline, cantSync, syncing, upToDate
 
     /// `signedOut`: accounts signed out; `states`: each account's status (nil: no status yet).
     public static func derive(accounts: Int, signedOut: Int, needsALook: Int, states: [StatusSnapshot.State?]) -> MenuBarState {
@@ -16,6 +16,8 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
         if signedOut > 0 || states.contains(.signedOut) { return .signedOut }
         if needsALook > 0 { return .needsALook }
         if states.contains(.offline) { return .offline }
+        // writes that keep failing (finding 201): not "Syncing" or "Up to date"
+        if states.contains(.error) { return .cantSync }
         if states.contains(.syncing) { return .syncing }
         return .upToDate
     }
@@ -27,6 +29,7 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
         case .signedOut: "person.fill"
         case .needsALook: "exclamationmark.circle.fill"
         case .offline: "network.slash"
+        case .cantSync: "exclamationmark.triangle.fill"
         case .syncing: "arrow.2.circlepath"
         case .upToDate: nil
         }
@@ -42,6 +45,7 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
         case .signedOut: "signed out"
         case .needsALook: Wording.needsALook(needsALook)
         case .offline: "can't reach the server"
+        case .cantSync: "can't sync some items"
         case .syncing: "syncing"
         case .upToDate: "up to date"
         }
@@ -134,7 +138,8 @@ extension NeedsALookItem {
     public var detailLine: String? {
         switch kind {
         case .keptBoth: copyPath.map { "\(detail == Self.theirsTag ? "Their version" : "Your version"): “\(($0 as NSString).lastPathComponent)”" }
-        case .uploadFailed: "Seafile will keep trying. Choose Try Again to try now."
+        // why, in words (finding 201); the journal row is failed, so "will keep trying" was not true
+        case .uploadFailed: (detail.flatMap(WriteFailure.init(rawValue:)) ?? .other).failedSentence
         default: nil
         }
     }
@@ -202,9 +207,15 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
 
     public init() {}
 
+    /// What makes a row new: a failed upload is the item and the reason, not the journal entry, so the
+    /// system sending the same change again (a new entry each time) doesn't notify again (finding 202).
+    static func key(_ item: NeedsALookItem) -> String {
+        item.kind == .uploadFailed ? "upload:\(item.itemID ?? item.id):\(item.detail ?? "")" : item.id
+    }
+
     public mutating func update(accountID: String, accountName: String, snapshot s: StatusSnapshot, now: Date = Date()) -> [UserNotice] {
         var out: [UserNotice] = []
-        let ids = Set(s.needsALook.map(\.id))
+        let ids = Set(s.needsALook.map(Self.key))
         guard let known = seen[accountID] else {
             seen[accountID] = ids // baseline
             if s.state == .signedOut { signedOutNotified.insert(accountID) }
@@ -221,13 +232,13 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
         } else {
             signedOutNotified.remove(accountID)
         }
-        for item in s.needsALook where !known.contains(item.id) {
+        for item in s.needsALook where !known.contains(Self.key(item)) {
             switch item.kind {
             case .keptBoth:
                 if waitingCopies[accountID, default: []].isEmpty { waitingSince[accountID] = now; waitingItem[accountID] = item.itemID }
                 waitingCopies[accountID, default: []].append(item.fileName)
             case .uploadFailed:
-                out.append(UserNotice(kind: .uploadFailed, accountID: accountID, id: "upload-\(accountID)-\(item.id)",
+                out.append(UserNotice(kind: .uploadFailed, accountID: accountID, id: "upload-\(accountID)-\(Self.key(item))",
                                       title: "Seafile couldn't upload a file",
                                       body: "“\(item.fileName)” couldn't be uploaded to “\(item.library)”.",
                                       action: .retry(needsALookID: item.id), button: "Try Again"))
@@ -566,6 +577,20 @@ public enum SettingsText {
     public static let librariesSignedOut = "Sign in to choose which libraries appear in Finder."
     public static let librariesFailed = "Couldn't load your libraries."
     public static let librariesEmpty = "This account has no libraries yet."
+    // New libraries are made here, not by a folder at the top level in Finder (finding 205)
+    public static let newLibrary = "New Library…"
+    public static let newLibraryTitle = "New Library"
+    public static let newLibraryMessage = "The library appears in Finder and on the website."
+    public static let newLibraryFailed = "Couldn't create the library."
+
+    /// Why a new library name can't be used, or nil.
+    public static func newLibraryProblem(_ name: String, existing: [String]) -> String? {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.isEmpty { return "Enter a name." }
+        if n.contains("/") || n.contains("\\") { return "A library name can't contain / or \\." }
+        if existing.contains(where: { nfc($0).lowercased() == nfc(n).lowercased() }) { return "There is already a library named “\(n)”." }
+        return nil
+    }
 }
 
 public enum OnboardingText {
@@ -675,16 +700,29 @@ extension StatusSnapshot {
     /// file from the extension is out of date (finding 137).
     /// `tokenRefused`: the app's watcher got a 401 for the account (finding 154): signed out now, whatever
     /// the extension last wrote.
-    public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil) -> StatusSnapshot {
+    /// `systemPending`: items the system's pending set holds (not on the server yet; nil: unknown).
+    /// Finding 203: the extension wrote the file only now and then, and exits a few seconds after its last
+    /// request, so a "Syncing" with nothing waiting stayed on screen (73 minutes on the Mac); and "Up to
+    /// date" ignored what the system had not handed us yet.
+    public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil,
+                      systemPending: Int? = nil, now: Date = Date()) -> StatusSnapshot {
         // signed in again since the extension last wrote "signed out": that state is over (finding 166:
         // the finish screen said "Signed out… Sign In…" for 15 s after a good sign-in)
         if let t = signedInAt, state == .signedOut, updated < t { var s = self; s.state = .syncing; return s }
         if tokenRefused { var s = self; s.state = .signedOut; return s }
-        guard serverUnreachable, state == .upToDate || state == .syncing || state == .paused else { return self }
         var s = self
+        let waiting = systemPending ?? 0
+        if s.state == .syncing, s.pendingUploads == 0, waiting == 0, now.timeIntervalSince(s.updated) > Self.staleAfter {
+            s.state = .upToDate; s.activeTransfers = 0 // written while something ran, and nothing is waiting now
+        }
+        if s.state == .upToDate, waiting > 0 { s.state = .syncing; s.pendingUploads = max(s.pendingUploads, waiting) }
+        guard serverUnreachable, s.state == .upToDate || s.state == .syncing || s.state == .paused else { return s }
         s.state = .offline
         return s
     }
+
+    /// How old a "Syncing" with nothing waiting may be before it is taken as over.
+    public static let staleAfter: TimeInterval = 180
 }
 
 extension KeptCopies {

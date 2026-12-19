@@ -220,6 +220,13 @@ extension SyncEngine {
 /// was dr-x------ (not writable), which is what Finder protects. The container now also allows adding
 /// items (moving into it) and says it is owner-writable, as Nextcloud's does ([.userReadable,
 /// .userWritable]; ours keeps execute, which a folder needs to be traversed).
+/// The domain root, whose children are the libraries (finding 205): it can be read and listed, nothing is
+/// added to it from Finder. New libraries are made in the app.
+public enum RootContainer {
+    public static let capabilities: ItemCapabilities = [.read, .enumerate]
+    public static let addRefusal = "Only libraries can be at the top level. Put files in a library, or create a new library in the Seafile app."
+}
+
 public enum TrashContainer {
     public static let capabilities: ItemCapabilities = [.enumerate, .delete, .rename, .reparent, .write, .trash, .addSubItems]
     public static let fileSystemFlags: FileSystemFlags = [.userReadable, .userWritable, .userExecutable]

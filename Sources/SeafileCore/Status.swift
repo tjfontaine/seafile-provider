@@ -76,13 +76,16 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
     public var needsALook: [NeedsALookItem]
     public var message: String?
     public var updated: Date
+    /// For Diagnostics (finding 204): the write journal by state, the open and failed entries, and the
+    /// engine's recent warnings. nil in files from older versions.
+    public var journal: JournalSummary?
 
     public init(accountID: String, state: State, pendingUploads: Int = 0, activeTransfers: Int = 0, lastSync: Date? = nil,
                 endpoint: String? = nil, path: PathReport? = nil, pushConnected: Bool = false, needsALook: [NeedsALookItem] = [],
-                message: String? = nil, updated: Date = Date()) {
+                message: String? = nil, updated: Date = Date(), journal: JournalSummary? = nil) {
         self.accountID = accountID; self.state = state; self.pendingUploads = pendingUploads; self.activeTransfers = activeTransfers
         self.lastSync = lastSync; self.endpoint = endpoint; self.path = path; self.pushConnected = pushConnected
-        self.needsALook = needsALook; self.message = message; self.updated = updated
+        self.needsALook = needsALook; self.message = message; self.updated = updated; self.journal = journal
     }
 
     /// One line for the menu bar, in plain words (finding 106): no route jargon ("direct", "connected");
@@ -97,7 +100,7 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
         case .paused: s = "Paused"
         case .error: s = message ?? "Can't sync right now"
         }
-        if pendingUploads > 0 && state != .syncing { s += ", \(Wording.count(pendingUploads, "item")) waiting to upload" }
+        if pendingUploads > 0 && state != .syncing && state != .error { s += ", \(Wording.count(pendingUploads, "item")) waiting to upload" }
         if state == .offline, let l = lastSync { s += ". Last synced " + RelativeTime.ago(l, now: now) + "." }
         else if let p = path, state != .offline, p.route == .alternate { s += " · Using your other address" }
         return s
@@ -129,7 +132,9 @@ extension SyncEngine {
     public func needsALook() async throws -> [NeedsALookItem] {
         var out: [NeedsALookItem] = []
         let libs = libraries
-        for c in try await store.openConflicts() {
+        // a failed write's own (journal) row says it; older versions also added an uploadRejected conflict
+        // row for the same failure, shown twice and never resolved (finding 200)
+        for c in try await store.openConflicts() where c.reason != .uploadRejected {
             let kind: NeedsALookItem.Kind
             switch c.reason {
             case .editedOnBoth, .nameTaken, .savedElsewhere: kind = .keptBoth
@@ -144,9 +149,11 @@ extension SyncEngine {
         for e in try await store.journal(states: [.failed]) {
             out.append(NeedsALookItem(id: "j\(e.opID)", kind: libs[e.repo]?.isReadOnly == true ? .readOnlyEdit : .uploadFailed,
                                       library: libs[e.repo]?.name ?? e.repo.value, path: e.path, copyPath: nil, itemID: e.itemID.raw,
-                                      detail: e.lastError, date: e.updated))
+                                      detail: e.failReason?.rawValue, date: e.updated)) // a category, never the server's text (201)
         }
-        for l in libs.values where l.encrypted {
+        // one row per encrypted library the person shows, until they mark it resolved (finding 199)
+        for l in libs.values where l.encrypted && !hiddenLibraries.contains(l.id) {
+            if (try? await store.meta(Self.encryptedNotedKey(l.id))) != nil { continue }
             out.append(NeedsALookItem(id: "enc\(l.id.value)", kind: .encryptedLibrary, library: l.name, path: "/", copyPath: nil,
                                       itemID: ItemID.library(l.id).raw, detail: nil, date: Date(timeIntervalSince1970: 0)))
         }
@@ -157,18 +164,64 @@ extension SyncEngine {
     /// date" (finding 91), and "Sign in again" leads the Needs-a-look list.
     public func statusSnapshot(accountID: String, online: Bool, pushConnected: Bool, path: PathReport?, lastSync: Date?, active: Int,
                                signedOut: Bool = false) async -> StatusSnapshot {
-        let pending = (try? await store.journal(states: [.pending, .sent]).count) ?? 0
+        let all = (try? await store.journal(states: [.pending, .sent, .failed, .cancelled, .conflict])) ?? []
+        let open = all.filter { $0.state == .pending || $0.state == .sent }
+        let pending = open.count
         var look = (try? await needsALook()) ?? []
         if signedOut { look.insert(NeedsALookItem.signIn(), at: 0) }
-        let state = StatusSnapshot.State.derive(signedOut: signedOut, online: online, pending: pending, active: active)
+        var state = StatusSnapshot.State.derive(signedOut: signedOut, online: online, pending: pending, active: active)
+        var message: String?
+        // every waiting write has failed more than once and none is running: not "Syncing" (finding 201)
+        if state == .syncing, active == 0, let m = Self.stuckMessage(open, running: executing) { state = .error; message = m }
         return StatusSnapshot(accountID: accountID, state: state, pendingUploads: pending, activeTransfers: active, lastSync: lastSync,
-                              endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look)
+                              endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look,
+                              message: message,
+                              journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)))
     }
 
-    /// Dismisses a Needs-a-look entry (conflict rows are resolved; failed writes are cancelled).
+    /// "Can't upload N items: <reason>" when every open write has failed at least twice and none runs now.
+    static func stuckMessage(_ open: [JournalEntry], running: Set<String>) -> String? {
+        guard !open.isEmpty, open.allSatisfy({ $0.attempts >= 2 && $0.lastError != nil && !running.contains($0.opID) }) else { return nil }
+        let reasons = Set(open.map { $0.failReason ?? .other })
+        let why: String
+        switch reasons.count == 1 ? reasons.first! : .other {
+        case .quota: why = "your storage on the server is full"
+        case .readOnly: why = "the library is read-only"
+        case .badName: why = "the server doesn't accept a name"
+        case .tooLarge: why = "a file is too large for the server"
+        case .unreachable: why = "the server can't be reached"
+        case .serverError: why = "the server has a problem"
+        case .refused: why = "the server refuses the change"
+        case .other: why = "retrying"
+        }
+        return "Can't upload \(Wording.count(open.count, "item")) (\(why))"
+    }
+
+    static func encryptedNotedKey(_ repo: RepoID) -> String { "noted.encrypted.\(repo.value)" }
+    static func declinedKey(_ repo: RepoID, _ path: String) -> String { "declined.\(repo.value).\(nfc(path))" }
+
+    /// Whether the person chose Don't Upload for exactly this content at this path (finding 202). Other
+    /// content there clears the choice: a new edit is offered as usual.
+    func declined(_ repo: RepoID, _ path: String, _ content: ObjectID) async -> Bool {
+        let k = Self.declinedKey(repo, path)
+        guard let v = try? await store.meta(k) else { return false }
+        if v == content.hex { return true }
+        try? await store.setMeta(k, nil)
+        return false
+    }
+
+    /// Dismisses a Needs-a-look entry (conflict rows are resolved; failed writes are cancelled; an encrypted
+    /// library's row is remembered as noted, finding 199).
     public func dismiss(_ item: NeedsALookItem) async throws {
+        if item.id.hasPrefix("enc"), let repo = RepoID(String(item.id.dropFirst(3))) {
+            try await store.setMeta(Self.encryptedNotedKey(repo), "1")
+        }
         if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row); await conflictsChanged() }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
+            // Don't Upload: this content at this path is not sent when the system offers it again (finding 202)
+            if e.kind == .createFile || e.kind == .modify, let x = e.expectedFileID {
+                try await store.setMeta(Self.declinedKey(e.repo, e.path), x.hex)
+            }
             e.state = .cancelled; e.updated = Date()
             // through closed(): the item's dirty mark is derived from what is still open, in the same
             // transaction as the journal row (review finding 32)
@@ -247,5 +300,56 @@ public enum LastSyncSeed {
 
     public static func stateFiles(in directory: URL) -> [URL] {
         ["state.db", "state.db-wal"].map { directory.appendingPathComponent($0) }
+    }
+}
+
+
+/// What the write journal holds, for the diagnostics report (finding 204). Kinds, states, attempts and
+/// failure categories are public; `lastError` is redacted (no tokens) and file names are left out.
+public struct JournalSummary: Codable, Sendable, Equatable {
+    public struct Entry: Codable, Sendable, Equatable {
+        public var kind: String
+        public var state: String
+        public var attempts: Int
+        public var reason: String?
+        public var lastError: String?
+        public var updated: Date
+    }
+    public var counts: [String: Int]
+    public var entries: [Entry]
+    public var recent: [DiagnosticEvent]
+    public static let maxEntries = 30
+
+    public init(_ journal: [JournalEntry], recent: [DiagnosticEvent] = []) {
+        counts = Dictionary(grouping: journal, by: { $0.state == .sent ? "open" : ($0.state == .pending ? "open" : $0.state.rawValue) }).mapValues(\.count)
+        entries = journal.filter { [.pending, .sent, .failed].contains($0.state) }.suffix(Self.maxEntries).map { e in
+            Entry(kind: e.kind.rawValue, state: e.state.rawValue, attempts: e.attempts, reason: e.failReason?.rawValue,
+                  lastError: e.lastError.map { Self.withoutNames(Redact.text($0), paths: [e.path, e.targetPath].compactMap { $0 }) },
+                  updated: e.updated)
+        }
+        self.recent = recent
+    }
+
+    /// The entry's own path and name replaced by placeholders (the report may be shared).
+    static func withoutNames(_ s: String, paths: [String]) -> String {
+        var out = s
+        for p in paths where p.count > 1 {
+            out = out.replacingOccurrences(of: p, with: "<path>")
+            let name = (p as NSString).lastPathComponent
+            if name.count > 1 { out = out.replacingOccurrences(of: name, with: "<name>") }
+        }
+        return out
+    }
+
+    /// Lines for the report.
+    public var lines: [String] {
+        var out = ["  journal: " + ["open", "failed", "cancelled", "done", "conflict"].compactMap { k in counts[k].map { "\(k) \($0)" } }.joined(separator: ", ")]
+        for e in entries {
+            out.append("    \(e.kind) \(e.state) attempts \(e.attempts)\(e.reason.map { " reason \($0)" } ?? "")\(e.lastError.map { ": \($0)" } ?? "")")
+        }
+        if !recent.isEmpty { out.append("  recent warnings and errors:") }
+        let f = ISO8601DateFormatter()
+        for r in recent { out.append("    \(f.string(from: r.time)) \(r.level.rawValue) \(r.category): \(r.message)") }
+        return out
     }
 }

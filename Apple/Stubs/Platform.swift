@@ -7,6 +7,7 @@ private func stub(_ f: String = #function) -> Never { fatalError("AppleStubs: \(
 public struct UTType: Hashable, Sendable {
     public let identifier: String
     public init?(filenameExtension: String) { stub() }
+    public init?(filenameExtension: String, conformingTo supertype: UTType) { stub() }
     public init?(_ identifier: String) { stub() }
     init(id: String) { identifier = id }
     public func conforms(to type: UTType) -> Bool { stub() }
@@ -14,6 +15,7 @@ public struct UTType: Hashable, Sendable {
     public static let data = UTType(id: "public.data")
     public static let folder = UTType(id: "public.folder")
     public static let directory = UTType(id: "public.directory")
+    public static let package = UTType(id: "com.apple.package")
     public static let symbolicLink = UTType(id: "public.symlink")
 }
 
@@ -40,6 +42,7 @@ public struct Logger: Sendable {
     public func debug(_ message: OSLogMessage) {}
     public func info(_ message: OSLogMessage) {}
     public func notice(_ message: OSLogMessage) {}
+    public func warning(_ message: OSLogMessage) {}
     public func error(_ message: OSLogMessage) {}
     public func fault(_ message: OSLogMessage) {}
 }

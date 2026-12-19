@@ -23,6 +23,8 @@ actor ExtensionRuntime {
     /// Set once the engine is built: only a server's 401 closes the gate, not a missing account or token
     /// at start (the engine is then retried on the next request).
     private var engineReady = false
+    /// Writes the status file half a second after a journal transition or the end of a request (finding 203).
+    private var statusSoon: SignalDebouncer?
 
     /// One runtime per domain in the process, shared by overlapping extension instances (finding 213).
     static let shared = SharedByKey<ExtensionRuntime>()
@@ -108,8 +110,24 @@ actor ExtensionRuntime {
         // restart), and sync tokens are kept there across launches (review finding 28)
         let client = account.makeClient(transport: transport, credentials: keychain)
         let store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path)
-        let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName)
+        // the engine's events go to the unified log too (finding 204: the default Diagnostics had no sink).
+        // Categories and levels are public; messages may hold names, so they stay private there.
+        let elog = Logger(subsystem: AppGroup.bundlePrefix, category: "engine")
+        let diagnostics = Diagnostics(sink: { e in
+            switch e.level {
+            case .error: elog.error("\(e.category, privacy: .public): \(e.message, privacy: .private)")
+            case .warning: elog.warning("\(e.category, privacy: .public): \(e.message, privacy: .private)")
+            case .info: elog.notice("\(e.category, privacy: .public): \(e.message, privacy: .private)")
+            case .debug: elog.debug("\(e.category, privacy: .public): \(e.message, privacy: .private)")
+            }
+        })
+        let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName, diagnostics: diagnostics)
         await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
+        // the status file follows the journal, not only the 15 s loop: the extension exits a few seconds
+        // after its last request, and the app showed "Syncing" for over an hour (finding 203)
+        let statusSoon = SignalDebouncer(delay: .milliseconds(500)) { [weak self] in await self?.writeStatus(engine) }
+        self.statusSoon = statusSoon
+        await engine.setOnJournalChange { statusSoon.poke() }
         // interrupted writes finish in the background: the first request of a launch is not held behind
         // them (review finding 27)
         await engine.startRecovery()
@@ -129,7 +147,7 @@ actor ExtensionRuntime {
             // a check that reached the server counts as a sync, also when nothing had changed (finding 173)
             do { if try await engine.catchUp(minInterval: .zero) > 0 { self?.signalWorkingSetSoon() }; await self?.noteSynced() }
             catch { await self?.noteError(error) }
-            await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
+            await w.setRepos(await engine.watchedLibraries())
             for await event in await w.start() {
                 guard let self else { return }
                 switch event {
@@ -153,13 +171,15 @@ actor ExtensionRuntime {
                     lastRefresh = .now
                     do {
                         if try await engine.refreshLibraries() {
-                            await w.setRepos(await engine.libraries.keys.sorted { $0.value < $1.value })
+                            await w.setRepos(await engine.watchedLibraries())
                             self.signalWorkingSetSoon()
                         }
                         // the list carries every library's head: up to date is a sync too (finding 173)
                         await self.noteSynced()
                     } catch { await self.noteError(error) }
                 }
+                // a library opened since (its first sync gave it an anchor) is watched from now on (207)
+                await w.setRepos(await engine.watchedLibraries())
                 await self.writeStatus(engine)
                 try? await Task.sleep(for: .seconds(15))
             }
@@ -225,7 +245,8 @@ actor ExtensionRuntime {
     /// Wraps one system request: counts it as active for the status line and records reachability.
     func track<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
         active += 1
-        defer { active -= 1 }
+        // the status file also at the end of each request (finding 203), not only on the 15 s loop
+        defer { active -= 1; statusSoon?.poke() }
         do { let v = try await body(); online = true; gate.succeeded(); return v }
         catch { noteError(error); throw error }
     }
@@ -255,7 +276,8 @@ actor ExtensionRuntime {
         await watcher?.stop()
         if let t = engineTask {
             t.cancel()
-            if let engine = try? await t.value { await engine.shutdown() }
+            if let engine = try? await t.value { await engine.setOnJournalChange(nil); await engine.shutdown() } // no cycle left
+            statusSoon = nil
         }
         engineTask = nil
     }

@@ -26,6 +26,8 @@ public struct JournalEntry: Sendable, Equatable {
     /// createItem's template identifier: the system replays createItem with the same one after a crash
     /// (Apple: createItem(basedOn:)), so a replay finds the create it repeats (finding 81).
     public var templateID: String?
+    /// Why the last attempt failed, in words that can be shown (finding 201). nil: no failure, or none yet.
+    public var failReason: WriteFailure?
     public var isDirectory: Bool { kind == .createDirectory || (kind != .createFile && kind != .modify && stagedFile == nil && baseFileID == nil) }
 
     public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, targetRepo: RepoID? = nil,
@@ -39,7 +41,7 @@ public struct JournalEntry: Sendable, Equatable {
         func t(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }
         return [.text(opID), .text(kind.rawValue), .text(itemID.raw), .text(repo.value), .text(path), t(targetPath), t(baseFileID?.hex),
                 t(stagedFile), t(expectedFileID?.hex), .text(state.rawValue), .int(Int64(attempts)), .double(created.timeIntervalSinceReferenceDate),
-                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID)]
+                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue)]
     }
 
     init?(row r: SQLiteDB.Row) {
@@ -52,6 +54,7 @@ public struct JournalEntry: Sendable, Equatable {
         lastError = r[13].text; resultFileID = r[14].text.flatMap(ObjectID.init); resultName = r[15].text
         targetRepo = r.count > 16 ? r[16].text.flatMap(RepoID.init) : nil
         templateID = r.count > 17 ? r[17].text : nil
+        failReason = r.count > 18 ? r[18].text.flatMap(WriteFailure.init) : nil
     }
 }
 

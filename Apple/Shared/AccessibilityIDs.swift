@@ -75,6 +75,7 @@ public enum A11yID {
         public static func remove(_ accountID: String) -> String { "\(account(accountID)).remove" }
         /// Restore Deleted Files is in Settings, so its id is too (finding 145: it had the menu's).
         public static func restoreDeleted(_ accountID: String) -> String { "\(account(accountID)).restoreDeleted" }
+        public static func newLibrary(_ account: String) -> String { "\(prefix).newLibrary.\(account)" }
         /// A row of the Accounts list (finding 144).
         public static func accountRow(_ accountID: String) -> String { "\(accounts).row.\(accountID)" }
         public static func removeConfirm(_ accountID: String) -> String { "\(account(accountID)).remove.confirm" }
@@ -148,6 +149,7 @@ public enum A11yID {
         static let prefix = "\(root).diagnostics"
         public static let report = "\(prefix).report"
         public static let copyReport = "\(prefix).copyReport"
+        public static let saveReport = "\(prefix).saveReport"
         public static let syncNow = "\(prefix).syncNow"
         public static let account = "\(prefix).account"
         public static let rescan = "\(prefix).rescan"

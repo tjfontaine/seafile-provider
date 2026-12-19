@@ -216,14 +216,30 @@ final class AppModel {
     /// When each account was last signed in again here (finding 166).
     @ObservationIgnored var signedInAt: [String: Date] = [:]
 
+    /// The system's pending set per account (finding 203), counted at most every 30 s (it is enumerated).
+    @ObservationIgnored var systemPending: [String: Int] = [:]
+    @ObservationIgnored var pendingCheckedAt: Date = .distantPast
+    @ObservationIgnored var pendingCheck: Task<Void, Never>?
+
     func readStatus() {
+        if Date().timeIntervalSince(pendingCheckedAt) >= 30, pendingCheck == nil {
+            pendingCheckedAt = Date()
+            let list = accounts
+            pendingCheck = Task { [weak self] in
+                var n: [String: Int] = [:]
+                for a in list { if let c = await DomainController.systemPending(a) { n[a.id] = c } }
+                self?.systemPending = n
+                self?.pendingCheck = nil
+            }
+        }
         var s: [String: StatusSnapshot] = [:]
         for a in accounts {
             let since = signedInAt[a.id]
             // the watcher's refusal from before a new sign-in no longer counts (its next poll clears it)
             let refused = tokenRefused.contains(a.id) && (since.map { Date().timeIntervalSince($0) > 60 } ?? true)
             let snap = AppGroup.status(a.id).read() ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
-            s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since)
+            s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
+                                  systemPending: systemPending[a.id])
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -474,6 +490,13 @@ final class AppModel {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.
+    func createLibrary(named name: String, for account: AccountConfig) async throws {
+        guard let c = client(for: account.id) else { throw NotSignedIn() }
+        _ = try await c.createLibrary(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        post(.refreshLibraries, to: account) // Finder shows it now, not at the next 5-minute refresh
+    }
+
     /// Top-level folders of a library, for the import destination pop-up (finding 127).
     func topFolders(_ library: Library, account: AccountConfig) async -> [String] {
         guard let c = client(for: account.id) else { return [] }
@@ -491,7 +514,10 @@ final class AppModel {
     // MARK: diagnostics
 
     func diagnosticsReport() -> String {
-        var lines = ["seafile-provider diagnostics", "generated: \(Date())", ""]
+        let info = Bundle.main.infoDictionary
+        var lines = ["seafile-provider diagnostics", "generated: \(Date())",
+                     "app: \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))",
+                     "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)", ""]
         for a in accounts {
             lines.append("account \(a.displayName) (\(a.id))")
             lines.append("  primary: \(a.primaryURL.host ?? "?")  alternate: \(a.alternateURL?.host ?? "none")")
@@ -499,6 +525,8 @@ final class AppModel {
                 lines.append("  state: \(s.state.rawValue)  pending: \(s.pendingUploads)  push: \(s.pushConnected)")
                 lines.append("  endpoint: \(s.endpoint ?? "?")  route: \(s.path?.summary ?? "?")  probes: \(s.path?.probeMillis ?? [:])")
                 lines.append("  needs a look: \(s.needsALook.count)  updated: \(s.updated)")
+                // the journal by state and each open or failed write (finding 204)
+                lines.append(contentsOf: s.journal?.lines ?? ["  journal: not in this status file (older extension)"])
             } else { lines.append("  no status from the extension yet") }
         }
         return lines.joined(separator: "\n")

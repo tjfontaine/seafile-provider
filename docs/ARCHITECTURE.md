@@ -173,6 +173,23 @@ two engines (finding 213). A change enumeration waits at most 8 s for the catch-
 Finder's Trash uses a small generation anchor; the ids each generation held are kept in state.db (the last
 16), and an older anchor is answered syncAnchorExpired (finding 212).
 
+Round 2, daily use (findings 198-207):
+- The root (the list of libraries) allows nothing to be added: a folder made there became a library Finder
+  could not rename or delete, and a file failed quietly. Libraries are created in the app (Settings, New
+  Library…); the extension refuses a create at the root unless it names an existing library, which a
+  re-import does (205, 82).
+- The status file is written after every journal transition and at the end of each request, not only on
+  the 15 s loop; the app takes a "Syncing" file with nothing waiting that is over 3 minutes old as up to
+  date, and counts the system's pending set (enumerated at most every 30 s) (203). The file carries the
+  journal by state and the open and failed writes, for Diagnostics, which can also be saved to a file (204).
+- A failed write has one Needs a look row (no second conflict row), with a public failure category
+  (quota, read-only, name, too large, unreachable, server error, refused) and a sentence for it; writes
+  that keep failing make the state "Can't upload N items", not "Syncing" (200, 201). Don't Upload is kept
+  per path and content: the same content offered again is answered excluded-from-sync (202).
+- Only libraries the system opened are watched (notification tokens, polls); a search reads hits only
+  from them, never loads a whole library, and stops when the system invalidates it; failing polls back off
+  up to 16x (206, 207). Packages (.rtfd, Pages, .band…) are directories, created and shown as such (198).
+
 ### Platform limits in the app
 
 - **Finder's Trash** (findings 151, 160, 167, 175-177). The domain syncs the trash (`supportsSyncingTrash`),
@@ -249,7 +266,9 @@ Finder's Trash uses a small generation anchor; the ids each generation held are 
   `ASWebAuthenticationSession`; the app polls for the token.
 - HTTPS is required unless the person explicitly allows plain HTTP; loopback is exempt for testing.
 - App and extensions are sandboxed with the minimum entitlements: network client, App Group, keychain group;
-  the app also has read-only access to folders the person picks for import (security-scoped bookmarks).
+  the app also has access to files and folders the person picks (user-selected read-write): folders for
+  import (read only in practice; security-scoped bookmarks) and the file "Save Diagnostics…" writes (finding
+  204).
 - Diagnostics redact tokens and query strings; the diagnostics report contains host names and counts, never
   file contents or credentials.
 - Encrypted libraries are not synced (their keys would have to live on the Mac); they are listed with an

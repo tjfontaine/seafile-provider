@@ -148,8 +148,13 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
     public var parentItemIdentifier: NSFileProviderItemIdentifier { item.parent.fileProviderIdentifier }
     public var filename: String { item.filename }
     public var contentType: UTType {
-        if item.isDirectory { return .folder }
         let ext = (item.filename as NSString).pathExtension
+        if item.isDirectory {
+            // a server folder named like a package (.rtfd, .pages, .band...) is shown as that package, as on
+            // a local disk (finding 198); every other directory is a folder
+            if !ext.isEmpty, let t = UTType(filenameExtension: ext, conformingTo: .directory), t.conforms(to: .package) { return t }
+            return .folder
+        }
         return ext.isEmpty ? .data : (UTType(filenameExtension: ext) ?? .data)
     }
     public var capabilities: NSFileProviderItemCapabilities { item.capabilities.fileProvider }

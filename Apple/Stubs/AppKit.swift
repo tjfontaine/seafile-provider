@@ -115,6 +115,8 @@ open class NSBezierPath: NSObject {
 @MainActor public func NSUpdateDynamicServices() { stub() }
 
 @MainActor open class NSSavePanel: NSWindow {
+    public override init() { stub() }
+    open var nameFieldStringValue: String { get { stub() } set { stub() } }
     open var prompt: String { get { stub() } set { stub() } }
     open var message: String { get { stub() } set { stub() } }
     open var url: URL? { stub() }
@@ -122,7 +124,6 @@ open class NSBezierPath: NSObject {
 }
 
 @MainActor open class NSOpenPanel: NSSavePanel {
-    public override init() { stub() }
     open var canChooseDirectories: Bool { get { stub() } set { stub() } }
     open var canChooseFiles: Bool { get { stub() } set { stub() } }
     open var allowsMultipleSelection: Bool { get { stub() } set { stub() } }

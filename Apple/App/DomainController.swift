@@ -68,7 +68,8 @@ enum DomainController {
         for a in accounts {
             let key = DomainFormat.key(a.id), resetKey = DomainFormat.escalatedKey(a.id)
             let registered = have.first { $0.identifier.rawValue == a.id }
-            let stored = defaults.object(forKey: key) as? Int
+            // a launch argument (-domainFormat.<id> 5) arrives as a string: read either (finding 126 nit)
+            let stored = DomainFormat.storedVersion(defaults.object(forKey: key))
             // nothing may be waiting to upload while the domain is re-imported (finding 85): the system's
             // pending set and our journal (the status file: open writes and failed ones)
             let status = AppGroup.status(a.id).read()

@@ -279,10 +279,13 @@ struct EngineScratchTests {
         let e = try await SyncEngine(client: c, store: try StateStore(path: nil), deviceName: "Test Mac")
         _ = try await e.refreshLibraries()
         let name = "engine-root-\(UInt32.random(in: 0...UInt32.max))"
-        let lib = try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil)
-        #expect(lib.kind == .library)
-        let repo = try #require(lib.repo)
+        // a library is made in the app (finding 205: a folder at the root no longer makes one)
+        await #expect(throws: EngineError.self) { _ = try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil) }
+        let repo = try await c.createLibrary(name: name)
         defer { Task { try? await c.deleteLibrary(repo) } }
+        _ = try await e.refreshLibraries()
+        let lib = try #require(try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil) as ProviderItem?) // merges
+        #expect(lib.kind == .library && lib.repo == repo)
         #expect(try await e.children(of: .root).contains { $0.filename == name })
         // deleting a library from Finder is refused
         await #expect(throws: EngineError.self) { _ = try await e.delete(lib.id, baseContentVersion: nil) }

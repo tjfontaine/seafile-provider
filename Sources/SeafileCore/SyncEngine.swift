@@ -72,7 +72,7 @@ public actor SyncEngine {
     private var pins: Set<ItemID> = []
     private var syncing: [RepoID: Task<Int, any Error>] = [:]
     /// Journal entries being executed right now (never run twice at once).
-    private var executing: Set<String> = []
+    var executing: Set<String> = []
     /// Libraries missing from the last library list (removed only when missing twice in a row).
     private var missingOnce: Set<RepoID> = []
     private var sources: [RepoID: RemoteDirectorySource] = [:]
@@ -119,6 +119,10 @@ public actor SyncEngine {
     func setPreconditionKnown(_ v: Bool) { executor.precondition.set(v) }
 
     public func setOnChange(_ f: (@Sendable () -> Void)?) { onChange = f }
+    /// Called after every journal transition (a write starts, fails, finishes, is cancelled), so the
+    /// extension can write the status file then rather than on its 15 s loop only (finding 203).
+    public var onJournalChange: (@Sendable () -> Void)?
+    public func setOnJournalChange(_ f: (@Sendable () -> Void)?) { onJournalChange = f }
     public func setChangeLogKeep(_ n: Int64) { changeLogKeep = n }
 
     /// Starts finishing interrupted writes in the background and returns at once, so the first request
@@ -499,6 +503,17 @@ public actor SyncEngine {
         return n
     }
 
+    /// The libraries worth watching for changes (finding 207): shown, not encrypted, and opened by the system
+    /// (they have an anchor). Each watched library costs a notification token and shows on the server's
+    /// device list; ones nobody opened, hidden and encrypted ones are not watched.
+    public func watchedLibraries() async -> [RepoID] {
+        var out: [RepoID] = []
+        for repo in libraries.keys.sorted(by: { $0.value < $1.value }) where isVisible(repo) {
+            if (try? await store.anchor(repo)) != nil { out.append(repo) }
+        }
+        return out
+    }
+
     /// Syncs a library only if it is shown and the system has opened it (it has an anchor): libraries
     /// nobody opened, and hidden ones, cost nothing (review findings 38, 45).
     @discardableResult
@@ -535,6 +550,7 @@ public actor SyncEngine {
             map.requeue(ups.map(\.id) + dels)
             throw error
         }
+        if !journal.isEmpty { onJournalChange?() }
     }
 
     /// Test seam: runs before each save reaches the store.
@@ -668,9 +684,13 @@ public actor SyncEngine {
     public func search(_ query: String, limit: Int = 200) async throws -> [ProviderItem] {
         var out: [ProviderItem] = []
         var seen = Set<ItemID>() // not out.contains per record: that was O(N x limit) (review finding 59)
-        for repo in libraries.keys where isVisible(repo) {
+        // Only libraries the system has opened (they have an anchor): a search no longer loads the whole
+        // tree of every library with a hit, which then stayed watched for good (finding 206). Hits in
+        // libraries nobody opened are not shown until the library is opened.
+        for repo in libraries.keys.sorted(by: { $0.value < $1.value }) where isVisible(repo) {
+            try Task.checkCancellation() // the system invalidated the search (finding 206)
+            guard try await store.anchor(repo) != nil else { continue }
             guard let hits = try? await client.searchNames(repo, query: query) else { continue }
-            if try await store.anchor(repo) == nil { _ = try? await sync(repo) }
             for h in hits {
                 let p = h.path.hasSuffix("/") && h.path != "/" ? String(h.path.dropLast()) : h.path
                 if let id = map.id(repo: repo, path: p), let r = map.record(id), seen.insert(id).inserted { out.append(providerItem(r)) }
@@ -751,6 +771,7 @@ public actor SyncEngine {
         var e = await following(e0)
         e.state = .sent; e.attempts += 1; e.updated = Date()
         try await store.journalUpdate(e)
+        onJournalChange?()
         do {
             var ctx = await context(e, mtime: mtime, failOnConflict: failOnConflict, recursive: recursive)
             ctx.progress = progress
@@ -763,6 +784,7 @@ public actor SyncEngine {
                 await diagnostics.log(.info, "write", "\(e.path) is now \(p) on the server; the \(e.kind.rawValue) follows it")
                 e.path = p; e.updated = Date()
                 try await store.journalUpdate(e)
+                onJournalChange?()
                 ctx.relocate = nil // once
                 out = try await executor.execute(e, ctx)
             }
@@ -775,13 +797,13 @@ public actor SyncEngine {
                 return out
             }
             e.lastError = Redact.error(error); e.updated = Date()
-            if Self.isCancellation(error) { e.attempts -= 1 }
+            if Self.isCancellation(error) { e.attempts -= 1 } else { e.failReason = WriteFailure.of(error) }
             let final = Self.isFinal(error)
             e.state = (e.attempts >= 5 || final) ? .failed : .pending
             if final, error is ExecutorError { e.state = error as? ExecutorError == .serverVersionConflict ? .cancelled : .failed }
-            if e.state == .cancelled { try await closed(e, removeStaged: true) } else { try await store.journalUpdate(e) }
+            if e.state == .cancelled { try await closed(e, removeStaged: true) } else { try await store.journalUpdate(e); onJournalChange?() }
             if e.state == .failed {
-                try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: e.stagedFile, reason: .uploadRejected)); await conflictsChanged()
+                // the journal row is the Needs a look row; no second (conflict) row for the same failure (finding 200)
                 await diagnostics.log(.error, "write", "gave up on \(e.kind.rawValue) \(e.path): \(error); local copy kept")
             }
             throw error
@@ -1019,20 +1041,24 @@ public actor SyncEngine {
         // .DS_Store, ._* and the like stay on this Mac (review finding 42)
         if NameRules.isJunk(name) { throw EngineError.excludedFromSync }
         if parent == .root {
-            guard isDirectory else { throw EngineError.notAllowed("only folders (libraries) at the top level") }
             // a library of that name is already there (a re-import, finding 82, or a replay): merge into it,
             // as a folder create does, never a second library of the same name
-            if let lib = visibleLibraries.first(where: { nfc($0.name) == nfc(name) }), let i = item(.library(lib.id)) { return i }
-            let repo = try await client.createLibrary(name: name)
-            try await refreshLibraries()
-            guard let i = item(.library(repo)) else { throw EngineError.noSuchItem(.library(repo)) }
-            return i
+            if isDirectory, let lib = visibleLibraries.first(where: { nfc($0.name) == nfc(name) }), let i = item(.library(lib.id)) { return i }
+            // Nothing new is made at the top level (finding 205): a folder there became a library the person
+            // could neither rename nor delete from Finder, and a file failed quietly. Libraries are created
+            // in the app; the root no longer allows adding (RootContainer.capabilities).
+            await diagnostics.log(.info, "write", "refused at the top level: \(isDirectory ? "folder" : "file")")
+            throw EngineError.notAllowed(RootContainer.addRefusal)
         }
         let (repo, path) = try path(in: parent, name: name)
         try checkWritable(repo)
         let id = ItemID.mint()
         var expected: ObjectID?
         if !isDirectory, let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
+        if let x = expected, await declined(repo, path, x) {
+            await diagnostics.log(.info, "write", "\(path): not uploaded (Don't Upload was chosen for this version)")
+            throw EngineError.excludedFromSync
+        }
         if let prior = try await replayed(repo: repo, path: path, isDirectory: isDirectory, expected: expected, template: template) {
             await diagnostics.log(.info, "write", "\(path): same create again, the existing item kept")
             return prior
@@ -1149,6 +1175,10 @@ public actor SyncEngine {
         let expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: stagedFile))).fileID
         if expected == baseID, baseID == base { // nothing changed in content (e.g. touched): no upload
             return providerItem(r)
+        }
+        if await declined(r.repo, r.path, expected) {
+            await diagnostics.log(.info, "write", "\(r.path): not uploaded (Don't Upload was chosen for this version)")
+            throw EngineError.excludedFromSync
         }
         let e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
         try await begin(e)
@@ -1291,6 +1321,7 @@ public actor SyncEngine {
         guard var e = try await store.journalEntry(opID), e.state == .failed || e.state == .pending else { return }
         e.state = .pending; e.lastError = nil; e.attempts = 0; e.updated = Date()
         try await store.journalUpdate(e)
+        onJournalChange?()
         try await resume(e)
     }
 

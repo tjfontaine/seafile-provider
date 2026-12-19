@@ -1,0 +1,270 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import SeafileCore
+
+/// Second review, File Provider and daily use (findings 198-207, docs: seafile-provider-review2/ux-fp-perf.md),
+/// and the 126 nit. 198 is Apple glue only (VERIFY on the Mac).
+@Suite struct Review2UXTests {
+    // 201: a failure is put in a category that can be shown; the row's sentence follows it.
+    @Test func f201_failuresHaveReasons() {
+        #expect(WriteFailure.of(SeafileError.server(status: 443, body: "Out of quota.")) == .quota)
+        #expect(WriteFailure.of(SeafileError.server(status: 400, body: "{\"error_msg\": \"name invalid\"}")) == .badName)
+        #expect(WriteFailure.of(SeafileError.server(status: 413, body: "")) == .tooLarge)
+        #expect(WriteFailure.of(SeafileError.server(status: 500, body: "")) == .serverError)
+        #expect(WriteFailure.of(SeafileError.server(status: 409, body: "")) == .refused)
+        #expect(WriteFailure.of(SeafileError.forbidden) == .readOnly)
+        #expect(WriteFailure.of(SeafileError.transport("x")) == .unreachable)
+        let row = NeedsALookItem(id: "jx", kind: .uploadFailed, library: "L", path: "/a.txt", copyPath: nil, itemID: nil,
+                                 detail: WriteFailure.quota.rawValue, date: Date())
+        #expect(row.detailLine == WriteFailure.quota.failedSentence)
+        #expect(row.detailLine?.contains("will keep trying") == false)
+        // no reason recorded (older rows): still not "will keep trying", the row is failed
+        var old = row; old.detail = "HTTP 500: some server text"
+        #expect(old.detailLine == WriteFailure.other.failedSentence)
+        for f in WriteFailure.allCases { #expect(!f.failedSentence.contains("will keep trying")) }
+    }
+
+    // 201: every open write failing more than once is "Can't upload", not an endless "Syncing".
+    @Test func f201_stuckWritesAreNotSyncing() {
+        let repo = RepoID("11111111-2222-3333-4444-555555555555")!
+        func entry(_ attempts: Int, _ reason: WriteFailure?) -> JournalEntry {
+            var e = JournalEntry(kind: .modify, itemID: .mint(), repo: repo, path: "/a.txt")
+            e.attempts = attempts; e.lastError = attempts > 0 ? "x" : nil; e.failReason = reason
+            return e
+        }
+        #expect(SyncEngine.stuckMessage([entry(2, .quota), entry(3, .quota)], running: []) == "Can't upload 2 items (your storage on the server is full)")
+        #expect(SyncEngine.stuckMessage([entry(2, .quota), entry(0, nil)], running: []) == nil) // one not tried yet
+        let running = entry(4, .serverError)
+        #expect(SyncEngine.stuckMessage([running], running: [running.opID]) == nil)
+        #expect(SyncEngine.stuckMessage([entry(2, .quota), entry(2, .badName)], running: [])?.hasSuffix("(retrying)") == true)
+        #expect(MenuBarState.derive(accounts: 1, signedOut: 0, needsALook: 0, states: [.error]) == .cantSync)
+        #expect(MenuBarState.cantSync.badgeSymbol != nil)
+        let s = StatusSnapshot(accountID: "a", state: .error, pendingUploads: 2, message: "Can't upload 2 items (retrying)")
+        #expect(s.line() == "Can't upload 2 items (retrying)")
+    }
+
+    // 202: a failed upload notifies once per item and reason, however many journal entries the system's
+    // retries make.
+    @Test func f202_oneNoticePerItemAndReason() {
+        var p = NotificationPolicy()
+        func snap(_ op: String, _ reason: WriteFailure) -> StatusSnapshot {
+            StatusSnapshot(accountID: "a", state: .upToDate, needsALook: [
+                NeedsALookItem(id: "j\(op)", kind: .uploadFailed, library: "L", path: "/a.txt", copyPath: nil, itemID: "item1",
+                               detail: reason.rawValue, date: Date())])
+        }
+        _ = p.update(accountID: "a", accountName: "A", snapshot: StatusSnapshot(accountID: "a", state: .upToDate))
+        #expect(p.update(accountID: "a", accountName: "A", snapshot: snap("op1", .quota)).count == 1)
+        #expect(p.update(accountID: "a", accountName: "A", snapshot: snap("op2", .quota)).isEmpty) // the system tried again
+        #expect(p.update(accountID: "a", accountName: "A", snapshot: snap("op3", .badName)).count == 1) // a new reason
+    }
+
+    // 203: a "Syncing" file with nothing waiting goes stale; the system's pending set counts.
+    @Test func f203_staleSyncingAndThePendingSet() {
+        let now = Date()
+        let old = StatusSnapshot(accountID: "a", state: .syncing, activeTransfers: 1, updated: now.addingTimeInterval(-73 * 60))
+        #expect(old.shown(serverUnreachable: false, now: now).state == .upToDate)
+        #expect(old.shown(serverUnreachable: false, systemPending: 2, now: now).state == .syncing)
+        let fresh = StatusSnapshot(accountID: "a", state: .syncing, updated: now.addingTimeInterval(-20))
+        #expect(fresh.shown(serverUnreachable: false, now: now).state == .syncing)
+        var waiting = old; waiting.pendingUploads = 3
+        #expect(waiting.shown(serverUnreachable: false, now: now).state == .syncing) // something is really waiting
+        let up = StatusSnapshot(accountID: "a", state: .upToDate, updated: now)
+        let s = up.shown(serverUnreachable: false, systemPending: 4, now: now)
+        #expect(s.state == .syncing && s.pendingUploads == 4)
+        #expect(up.shown(serverUnreachable: false, systemPending: 0, now: now).state == .upToDate)
+    }
+
+    // 204: the journal summary, by state, with redacted errors that leave out the file's name; older status
+    // files (no summary) still decode.
+    @Test func f204_journalSummary() throws {
+        let repo = RepoID("11111111-2222-3333-4444-555555555555")!
+        var a = JournalEntry(kind: .modify, itemID: .mint(), repo: repo, path: "/Secret Plans/budget.xlsx")
+        a.state = .failed; a.attempts = 5; a.failReason = .quota
+        a.lastError = "server(443): /Secret Plans/budget.xlsx over quota Token abcdef0123456789"
+        var b = JournalEntry(kind: .createFile, itemID: .mint(), repo: repo, path: "/x.txt"); b.state = .pending
+        var c = JournalEntry(kind: .delete, itemID: .mint(), repo: repo, path: "/y.txt"); c.state = .cancelled
+        let j = JournalSummary([a, b, c])
+        #expect(j.counts == ["failed": 1, "open": 1, "cancelled": 1])
+        #expect(j.entries.count == 2)
+        let e = try #require(j.entries.first { $0.state == "failed" })
+        #expect(e.kind == "modify" && e.attempts == 5 && e.reason == "quota")
+        let err = try #require(e.lastError)
+        #expect(!err.contains("budget") && !err.contains("Secret") && !err.contains("abcdef0123456789"), "\(err)")
+        let text = j.lines.joined(separator: "\n")
+        #expect(text.contains("failed 1") && text.contains("modify failed attempts 5 reason quota"))
+        // round trip, and a file without the field
+        var s = StatusSnapshot(accountID: "a", state: .upToDate); s.journal = j
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        let back = try #require(try dec.decode(StatusSnapshot.self, from: enc.encode(s)).journal) // dates to the second
+        #expect(back.counts == j.counts && back.entries.map(\.lastError) == j.entries.map(\.lastError) && back.lines.count == j.lines.count)
+        s.journal = nil
+        let plain = try JSONSerialization.jsonObject(with: enc.encode(s)) as! [String: Any]
+        #expect(plain["journal"] == nil)
+        #expect(try dec.decode(StatusSnapshot.self, from: JSONSerialization.data(withJSONObject: plain)).journal == nil)
+    }
+
+    // 205: nothing can be added at the root; new libraries are named in the app.
+    @Test func f205_rootAddsNothing() {
+        #expect(!RootContainer.capabilities.contains(.addSubItems))
+        #expect(RootContainer.capabilities.contains(.read) && RootContainer.capabilities.contains(.enumerate))
+        #expect(SettingsText.newLibraryProblem("  ", existing: []) != nil)
+        #expect(SettingsText.newLibraryProblem("a/b", existing: []) != nil)
+        #expect(SettingsText.newLibraryProblem("Photos", existing: ["photos"]) != nil)
+        #expect(SettingsText.newLibraryProblem("Photos 2", existing: ["Photos"]) == nil)
+    }
+
+    // 207: polls that fail back off.
+    @Test func f207_pollBackoff() {
+        let i = Duration.seconds(30)
+        #expect(ChangeWatcher.pollDelay(i, push: false, failures: 0) == i)
+        #expect(ChangeWatcher.pollDelay(i, push: false, failures: 1) == i * 2)
+        #expect(ChangeWatcher.pollDelay(i, push: false, failures: 3) == i * 8)
+        #expect(ChangeWatcher.pollDelay(i, push: false, failures: 40) == i * 16)
+        #expect(ChangeWatcher.pollDelay(i, push: true, failures: 3) == i * 10)
+    }
+
+    // 126 nit: the launch argument -domainFormat.<id> 5 arrives as a string.
+    @Test func f126_storedVersionFromALaunchArgument() {
+        #expect(DomainFormat.storedVersion("5") == 5)
+        #expect(DomainFormat.storedVersion(5) == 5)
+        #expect(DomainFormat.storedVersion(NSNumber(value: 4)) == 4)
+        #expect(DomainFormat.storedVersion("five") == nil)
+        #expect(DomainFormat.storedVersion(nil) == nil)
+    }
+}
+
+@Suite(.enabled(if: Scratch.enabled), .serialized, .timeLimit(.minutes(5)))
+struct Review2UXScratchTests {
+    typealias R = ReviewScratchTests
+
+    /// A library list with one made-up encrypted library added (the scratch server has none).
+    static func withEncrypted(_ env: R.Env, id: String) {
+        let inner = env.hooks.inner
+        env.hooks.set(before: { r in
+            guard r.method == "GET", r.url.path.hasSuffix("/api2/repos") || r.url.path.hasSuffix("/api2/repos/") else { return .pass }
+            let real = try await inner.send(r)
+            var list = (try JSONSerialization.jsonObject(with: real.body) as? [[String: Any]]) ?? []
+            list.append(["id": id, "name": "Vault", "type": "repo", "permission": "rw", "encrypted": true])
+            return .answer(HTTPResponse(status: 200, headers: real.headers, body: try JSONSerialization.data(withJSONObject: list)))
+        })
+    }
+
+    // 199: an encrypted library's row can be marked resolved, and stays so; a hidden one has no row.
+    @Test func f199_encryptedRowCanBeCleared() async throws {
+        try await R.withEngine("r2-199") { env in
+            let e = env.engine
+            let vault = "99999999-8888-7777-6666-555555555555"
+            Self.withEncrypted(env, id: vault)
+            _ = try await e.refreshLibraries()
+            env.hooks.clear()
+            let row = try #require(try await e.needsALook().first { $0.kind == .encryptedLibrary })
+            try await e.dismiss(row)
+            #expect(try await e.needsALook().contains { $0.kind == .encryptedLibrary } == false)
+            // a new engine on the same state remembers it
+            let again = try await SyncEngine(client: env.client, store: try StateStore(path: env.dir.appendingPathComponent("state.db").path), deviceName: "Test Mac")
+            Self.withEncrypted(env, id: vault)
+            _ = try await again.refreshLibraries()
+            env.hooks.clear()
+            #expect(try await again.needsALook().contains { $0.kind == .encryptedLibrary } == false)
+            await again.shutdown()
+            // hidden: no row in the first place
+            let third = try await SyncEngine(client: env.client, store: try StateStore(path: nil), deviceName: "Test Mac")
+            await third.setHiddenLibraries([RepoID(vault)!])
+            Self.withEncrypted(env, id: vault)
+            _ = try await third.refreshLibraries()
+            env.hooks.clear()
+            #expect(try await third.needsALook().contains { $0.kind == .encryptedLibrary } == false)
+            await third.shutdown()
+        }
+    }
+
+    // 200, 201: a write the server refuses for good has one row (no second conflict row), with its reason;
+    // 204: the status carries the journal summary; 203: the status writer hears every transition.
+    @Test func f200_201_oneRowWithAReason() async throws {
+        try await R.withEngine("r2-200") { env in
+            let e = env.engine
+            let heard = Mutex(0)
+            await e.setOnJournalChange { heard.withLock { $0 += 1 } }
+            let made = try await e.create(in: env.lib, name: "q.txt", isDirectory: false, stagedFile: try R.stage(env, Data("1".utf8)), mtime: nil)
+            let afterCreate = heard.withLock { $0 }
+            #expect(afterCreate >= 2) // sent, done
+            env.hooks.set(before: { r in r.isUpload ? .answer(HTTPResponse(status: 403, body: Data("Permission denied".utf8))) : .pass })
+            await #expect(throws: (any Error).self) {
+                _ = try await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try R.stage(env, Data("2".utf8)), mtime: nil)
+            }
+            env.hooks.clear()
+            #expect(heard.withLock { $0 } > afterCreate)
+            let look = try await e.needsALook()
+            let rows = look.filter { $0.itemID == made.id.raw }
+            #expect(rows.count == 1, "\(rows)")
+            #expect(rows.first?.kind == .uploadFailed && rows.first?.detail == WriteFailure.readOnly.rawValue)
+            #expect(try await e.store.openConflicts().isEmpty)
+            let s = await e.statusSnapshot(accountID: "a", online: true, pushConnected: false, path: nil, lastSync: nil, active: 0)
+            #expect(s.journal?.counts["failed"] == 1)
+            #expect(s.journal?.entries.first?.reason == "readOnly")
+        }
+    }
+
+    // 202: Don't Upload sticks: the system offering the same content again is answered "kept on this Mac",
+    // with no upload; other content uploads as usual.
+    @Test func f202_dontUploadIsHonoured() async throws {
+        try await R.withEngine("r2-202") { env in
+            let e = env.engine
+            let made = try await e.create(in: env.lib, name: "d.txt", isDirectory: false, stagedFile: try R.stage(env, Data("1".utf8)), mtime: nil)
+            env.hooks.set(before: { r in r.isUpload ? .answer(HTTPResponse(status: 403, body: Data())) : .pass })
+            let v2 = Data("two".utf8)
+            _ = try? await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try R.stage(env, v2), mtime: nil)
+            env.hooks.clear()
+            let row = try #require(try await e.needsALook().first { $0.kind == .uploadFailed })
+            try await e.dismiss(row) // Don't Upload
+            let uploads = Mutex(0)
+            env.hooks.set(before: { r in if r.isUpload { uploads.withLock { $0 += 1 } }; return .pass })
+            await #expect(throws: EngineError.excludedFromSync) {
+                _ = try await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try R.stage(env, v2), mtime: nil)
+            }
+            #expect(uploads.withLock { $0 } == 0)
+            #expect(try await e.needsALook().isEmpty)
+            // a new edit is offered as usual
+            let v3 = Data("three".utf8)
+            _ = try await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try R.stage(env, v3), mtime: nil)
+            env.hooks.clear()
+            #expect(try await R.content(env, "/d.txt") == v3)
+        }
+    }
+
+    // 205: a new folder or a file at the root is refused; no library is made. A re-import's folder for an
+    // existing library still merges (82).
+    @Test func f205_nothingNewAtTheRoot() async throws {
+        try await R.withEngine("r2-205") { env in
+            let e = env.engine
+            let name = "r2-205-new-\(UInt32.random(in: 0...UInt32.max))"
+            await #expect(throws: EngineError.self) { _ = try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil) }
+            await #expect(throws: EngineError.self) { _ = try await e.create(in: .root, name: "loose.txt", isDirectory: false, stagedFile: try R.stage(env, Data("x".utf8)), mtime: nil) }
+            #expect(try await env.other.libraries().contains { $0.name == name } == false)
+            let lib = try #require(await e.libraries[env.repo])
+            #expect(try await e.create(in: .root, name: lib.name, isDirectory: true, stagedFile: nil, mtime: nil).id == env.lib)
+        }
+    }
+
+    // 206: a search does not load the tree of a library nobody opened. 207: only opened libraries are watched.
+    @Test func f206_207_unopenedLibrariesCostNothing() async throws {
+        try await R.withEngine("r2-206") { env in
+            let e = env.engine
+            let other = try await env.other.createLibrary(name: "r2-206-unopened-\(UInt32.random(in: 0...UInt32.max))")
+            do {
+                _ = try await env.other.upload(other, parentDir: "/", name: "needle-206.txt", source: DataSource(Data("n".utf8)), precondition: .mustNotExist)
+                _ = try await R.put(env, "/", "needle-206-here.txt", Data("h".utf8))
+                _ = try await e.sync(env.repo)
+                _ = try await e.refreshLibraries()
+                let hits = try await e.search("needle-206")
+                #expect(try await e.store.anchor(other) == nil) // not synced by the search
+                #expect(hits.allSatisfy { $0.repo == env.repo })
+                let watched = await e.watchedLibraries()
+                #expect(watched.contains(env.repo) && !watched.contains(other))
+            } catch { try? await env.other.deleteLibrary(other); throw error }
+            try await env.other.deleteLibrary(other)
+        }
+    }
+}

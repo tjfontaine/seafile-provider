@@ -22,12 +22,15 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator, @uncheck
         self.text = text; self.limit = limit > 0 ? min(limit, 500) : 200; self.runtime = runtime
     }
 
-    func invalidate() {}
+    private let task = Mutexed<Task<Void, Never>?>(nil)
+
+    /// The system is done with this search: stop asking the server (finding 206).
+    func invalidate() { task.with { $0?.cancel(); $0 = nil } }
 
     func enumerateSearchResults(for observer: any NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage?) {
         let perPage = observer.maximumNumberOfResultsPerPage
         let obs = Unchecked(observer), rt = runtime, text = self.text, limit = self.limit
-        Task {
+        let t = Task {
             do {
                 let engine = try await rt.engine()
                 var hits = try await rt.track { try await engine.search(text, limit: limit) }
@@ -40,5 +43,6 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator, @uncheck
                 obs.value.finishEnumeratingWithError(ProviderErrorMapping.nsError(error))
             }
         }
+        task.with { $0?.cancel(); $0 = t }
     }
 }

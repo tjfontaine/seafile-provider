@@ -108,7 +108,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let done = Unchecked(completionHandler), rt = runtime
         let name = itemTemplate.filename, parent = ItemID(itemTemplate.parentItemIdentifier)
         let type: UTType? = itemTemplate.contentType
-        let isFolder = type?.conforms(to: .folder) ?? false
+        // public.directory, not public.folder: a package (.rtfd, Pages, .band, a Photos or iMovie library)
+        // is a directory that is not a folder, and comes without contents like any directory (finding 198)
+        let isFolder = type?.conforms(to: .directory) ?? false
         let isLink = type?.conforms(to: .symbolicLink) ?? false
         let mtime = flatten(itemTemplate.contentModificationDate)
         let mayExist = options.contains(.mayAlreadyExist)
@@ -316,7 +318,8 @@ final class RootItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     var parentItemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
     var filename: String { "Seafile" }
     var contentType: UTType { .folder }
-    var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] }
+    // no adding at the root (finding 205): a folder made there became a library Finder could not rename
+    var capabilities: NSFileProviderItemCapabilities { RootContainer.capabilities.fileProvider }
     var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8)) }
 }
 

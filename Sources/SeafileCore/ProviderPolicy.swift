@@ -402,3 +402,43 @@ public enum ActionIdentifier {
         return "len \(raw.count), starts '\(raw.prefix(4))', prefix \(colon ? "yes" : "no"), \(form)"
     }
 }
+
+/// Why a write keeps failing, as a category that can be shown and logged in the clear (finding 201).
+/// Never the file name or the server's message.
+public enum WriteFailure: String, Sendable, Codable, CaseIterable {
+    case quota, readOnly, badName, tooLarge, unreachable, serverError, refused, other
+
+    public static func of(_ error: any Error) -> WriteFailure {
+        if case SeafileError.server(let status, let body) = error {
+            if status == 443 || body.localizedCaseInsensitiveContains("quota") { return .quota }
+            if status == 413 || body.localizedCaseInsensitiveContains("too large") { return .tooLarge }
+            if status == 400, body.localizedCaseInsensitiveContains("name") { return .badName }
+            if (500..<600).contains(status) { return .serverError }
+            if (400..<500).contains(status) { return .refused }
+        }
+        switch ProviderErrors.classify(error) {
+        case .insufficientQuota: return .quota
+        case .readOnly: return .readOnly
+        case .serverUnreachable: return .unreachable
+        case .notAllowed, .filenameCollision, .serverVersionConflict, .directoryNotEmpty: return .refused
+        default: return .other
+        }
+    }
+
+    /// The Needs a look row's sentence for a write Seafile stopped trying: why, and what to do.
+    public var failedSentence: String {
+        switch self {
+        case .quota: "Your storage on the server is full. Free up space there, then choose Try Again."
+        case .readOnly: "This library is shared with you read-only, so the change can't be uploaded."
+        case .badName: "The server doesn't accept this name. Rename the file, then choose Try Again."
+        case .tooLarge: "The file is larger than the server accepts."
+        case .unreachable: "The server couldn't be reached. Choose Try Again when it's back."
+        case .serverError: "The server had a problem saving it. Choose Try Again."
+        case .refused: "The server refused the change. Choose Try Again, or Don't Upload to keep it only on this Mac."
+        case .other: "Seafile stopped trying after several attempts. Choose Try Again."
+        }
+    }
+
+    /// Whether trying again by itself can help: false for ones the person has to act on first.
+    public var retryHelps: Bool { ![.quota, .readOnly, .badName, .tooLarge].contains(self) }
+}

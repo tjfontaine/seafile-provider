@@ -159,21 +159,33 @@ public actor ChangeWatcher {
         continuation = nil
     }
 
-    /// One poll now (also used after wake from sleep and network changes).
-    public func pollOnce() async {
-        guard !repos.isEmpty, let now = try? await client.headCommits(repos) else { return }
+    /// One poll now (also used after wake from sleep and network changes). False: the server didn't answer.
+    @discardableResult
+    public func pollOnce() async -> Bool {
+        guard !repos.isEmpty else { return true }
+        guard let now = try? await client.headCommits(repos) else { return false }
         for (r, c) in now where heads[r] != c {
             let first = heads[r] == nil
             heads[r] = c
             if !first { continuation?.yield(.changed(r)) }
         }
+        return true
+    }
+
+    /// Polls that fail back off, doubling up to this many intervals (finding 207: every 30 s regardless).
+    static let maxPollBackoff = 16
+
+    /// The wait after a poll: `failures` in a row double it, up to `maxPollBackoff` intervals.
+    static func pollDelay(_ interval: Duration, push: Bool, failures: Int) -> Duration {
+        if push { return interval * 10 } // while push works, poll rarely as a safety net
+        return interval * min(1 << min(failures, 4), maxPollBackoff)
     }
 
     private func pollLoop() async {
+        var failures = 0
         while !Task.isCancelled {
-            await pollOnce()
-            // while push works, poll rarely as a safety net
-            try? await Task.sleep(for: mode == .push ? pollInterval * 10 : pollInterval)
+            failures = await pollOnce() ? 0 : failures + 1
+            try? await Task.sleep(for: Self.pollDelay(pollInterval, push: mode == .push, failures: failures))
         }
     }
 

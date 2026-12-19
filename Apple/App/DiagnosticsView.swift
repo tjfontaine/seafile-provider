@@ -22,6 +22,14 @@ struct DiagnosticsView: View {
                     NSPasteboard.general.setString(model.diagnosticsReport(), forType: .string)
                 }
                 .accessibilityIdentifier(A11yID.Diagnostics.copyReport)
+                // a file to attach to a report (finding 204)
+                Button("Save Diagnostics…") {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "Seafile diagnostics.txt"
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    try? model.diagnosticsReport().write(to: url, atomically: true, encoding: .utf8)
+                }
+                .accessibilityIdentifier(A11yID.Diagnostics.saveReport)
                 Spacer()
                 // one picker and one button, however many accounts (finding 129: a row per account overflowed)
                 if !model.accounts.isEmpty {

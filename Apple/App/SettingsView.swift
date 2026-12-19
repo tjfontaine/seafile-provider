@@ -141,6 +141,9 @@ struct AccountDetail: View {
     @FocusState private var alternateFocused: Bool
     @State private var libraries: [Library] = []
     @State private var load: LoadState = .loading
+    @State private var naming = false
+    @State private var newName = ""
+    @State private var newProblem: String?
 
     enum LoadState: Equatable { case loading, loaded, signedOut, failed }
 
@@ -213,6 +216,11 @@ struct AccountDetail: View {
                         .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
                     }
+                    Button(SettingsText.newLibrary) { newName = ""; newProblem = nil; naming = true }
+                        .accessibilityIdentifier(A11yID.Settings.newLibrary(account.id))
+                    if let p = newProblem {
+                        Label(p, systemImage: "exclamationmark.triangle.fill").font(.callout)
+                    }
                     if !libraries.isEmpty {
                         // deleted files are in each library's trash on the website (finding 133)
                         Menu("Restore Deleted Files") { // labelled with the account (finding 158)
@@ -234,6 +242,13 @@ struct AccountDetail: View {
             }
         }
         .formStyle(.grouped)
+        .alert(SettingsText.newLibraryTitle, isPresented: $naming) {
+            TextField("Name", text: $newName)
+            Button("Create") { createLibrary() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(SettingsText.newLibraryMessage)
+        }
         .accessibilityElement(children: .contain) // the id stays on the form, not its fields (Mac re-test of ba30fae)
         .accessibilityIdentifier(A11yID.Settings.account(account.id))
         .task(id: account.id) {
@@ -253,6 +268,15 @@ struct AccountDetail: View {
             model.update(a)
         case .failure(let p):
             alternateProblem = p // the saved address is unchanged
+        }
+    }
+
+    func createLibrary() {
+        if let p = SettingsText.newLibraryProblem(newName, existing: libraries.map(\.name)) { newProblem = p; return }
+        let name = newName
+        Task {
+            do { try await model.createLibrary(named: name, for: account); newProblem = nil; await reload() }
+            catch { newProblem = SettingsText.newLibraryFailed }
         }
     }
 
