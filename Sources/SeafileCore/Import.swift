@@ -14,6 +14,17 @@ public struct ImportPlan: Sendable, Equatable {
     public var skipped: [(path: String, why: String)]
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
 
+    /// What was skipped, by kind ("link", "special file", "name"), for the row and the notification
+    /// (finding 255): kinds only, never the names.
+    public static func skipCounts(_ skipped: [(path: String, why: String)]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for s in skipped {
+            let kind = s.why == "symbolic link" ? "link" : s.why == "not a regular file" ? "special file" : "name"
+            out[kind, default: 0] += 1
+        }
+        return out
+    }
+
     public static func == (a: ImportPlan, b: ImportPlan) -> Bool {
         a.folders == b.folders && a.files == b.files && a.skipped.map(\.path) == b.skipped.map(\.path)
     }
@@ -76,6 +87,8 @@ public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
     public var bytesDone: Int64 = 0, bytesTotal: Int64 = 0
     /// Files that were already in the library (optional: jobs saved before finding 125 lack it).
     public var skippedExisting: Int?
+    /// What the plan left out, by kind (finding 255; nil in jobs saved before it).
+    public var skippedLocal: [String: Int]?
     public var lastError: String?
     /// Nil while running (and in jobs saved by older versions, which only had `finished`).
     public var outcome: Outcome?
@@ -90,6 +103,7 @@ public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
 
     public mutating func record(_ p: ImportRunner.Progress) {
         filesDone = p.filesDone; filesTotal = p.filesTotal; bytesDone = p.bytesDone; bytesTotal = p.bytesTotal; failed = p.failed; skippedExisting = p.skippedExisting
+        skippedLocal = p.skippedLocal.isEmpty ? nil : p.skippedLocal
     }
     public mutating func complete(_ p: ImportRunner.Progress, now: Date = Date()) { record(p); outcome = .completed; finished = now }
     public mutating func fail(_ message: String, now: Date = Date()) { lastError = message; outcome = .failed; finished = now }
@@ -103,6 +117,8 @@ public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
 public actor ImportRunner {
     public struct Progress: Sendable, Equatable {
         public var filesDone: Int, filesTotal: Int, bytesDone: Int64, bytesTotal: Int64, skippedExisting: Int, failed: Int
+        /// Left out here by the plan, by kind (finding 255).
+        public var skippedLocal: [String: Int] = [:]
     }
 
     let client: SeafileClient
@@ -128,7 +144,8 @@ public actor ImportRunner {
     }
 
     public func run(_ plan: ImportPlan, progress: (@Sendable (Progress) -> Void)? = nil) async throws -> Progress {
-        var p = Progress(filesDone: 0, filesTotal: plan.files.count, bytesDone: 0, bytesTotal: plan.totalBytes, skippedExisting: 0, failed: 0)
+        var p = Progress(filesDone: 0, filesTotal: plan.files.count, bytesDone: 0, bytesTotal: plan.totalBytes, skippedExisting: 0, failed: 0,
+                         skippedLocal: ImportPlan.skipCounts(plan.skipped))
         if destination != "/", try await client.dirent(repo, path: destination) == nil { try await makeDirs(destination) }
         for f in plan.folders where !done.contains(f + "/") {
             if try await client.dirent(repo, path: remote(f)) == nil { try await client.makeDirectory(repo, path: remote(f)) }

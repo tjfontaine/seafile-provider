@@ -67,7 +67,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func importEnded(_ job: ImportJob) {
         guard let outcome = job.outcome, outcome != .cancelled else { return }
         deliver(NotificationPolicy.importNotice(accountID: job.accountID, jobID: job.id, folder: job.displayName, library: job.libraryName,
-                                                files: job.filesDone, stopped: outcome == .failed, reason: job.lastError))
+                                                files: job.filesDone, stopped: outcome == .failed, reason: job.lastError,
+                                                skipped: job.skippedSummary)) // 255
     }
 
     private func save() {

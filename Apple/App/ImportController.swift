@@ -132,6 +132,8 @@ final class ImportController {
                         self?.update(id) { $0.record(p) }
                     }
                 }
+                // what was left out, publicly by kind (finding 255): the names stay private
+                if let s = ImportJob.summary(p.skippedLocal) { AppModel.log.notice("import finished: \(s, privacy: .public)") }
                 self?.finish(job.id) { $0.complete(p) }
             } catch is CancellationError {
                 self?.finish(job.id) { $0.cancel() }

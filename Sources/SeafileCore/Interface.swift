@@ -274,13 +274,14 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
     }
 
     /// An import finished (`failed` false) or stopped.
-    public static func importNotice(accountID: String, jobID: String, folder: String, library: String, files: Int, stopped: Bool, reason: String?) -> UserNotice {
+    public static func importNotice(accountID: String, jobID: String, folder: String, library: String, files: Int, stopped: Bool, reason: String?,
+                                    skipped: String? = nil) -> UserNotice {
         stopped
             ? UserNotice(kind: .importFailed, accountID: accountID, id: "import-\(jobID)", title: "Import stopped",
                          body: "Import of “\(folder)” stopped\(reason.map { ": \($0)" } ?? ""). Open Seafile to try again.",
                          action: .openApp, button: nil)
             : UserNotice(kind: .importDone, accountID: accountID, id: "import-\(jobID)", title: "Import finished",
-                         body: "Imported “\(folder)” into “\(library)”: \(Wording.count(files, "file")).",
+                         body: "Imported “\(folder)” into “\(library)”: \(Wording.count(files, "file"))\(skipped.map { ", \($0)" } ?? "").",
                          action: .openApp, button: nil)
     }
 }
@@ -544,6 +545,18 @@ extension ImportJob {
         "Imported “\(displayName)”: \(Wording.count(filesDone, "file"))"
             + ((skippedExisting ?? 0) > 0 ? ", \(skippedExisting!) already there" : "")
             + (failed > 0 ? ", \(failed) couldn't be imported" : "")
+            + (skippedSummary.map { ", \($0)" } ?? "")
+    }
+
+    /// "1 skipped (link)", "3 skipped (2 links, 1 name)": kinds only, no names (finding 255).
+    public var skippedSummary: String? { Self.summary(skippedLocal ?? [:]) }
+
+    public static func summary(_ counts: [String: Int]) -> String? {
+        let total = counts.values.reduce(0, +)
+        guard total > 0 else { return nil }
+        let kinds = counts.filter { $0.value > 0 }.sorted { $0.key < $1.key }
+        let what = kinds.count == 1 ? kinds[0].key : kinds.map { Wording.count($0.value, $0.key) }.joined(separator: ", ")
+        return "\(total) skipped (\(what))"
     }
 
     public enum Row: Equatable, Sendable { case running, stopped, done, hidden }

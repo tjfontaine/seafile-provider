@@ -175,7 +175,13 @@ struct SheetView: View {
             HStack {
                 Spacer()
                 if let u = model.signInURL {
-                    Button(ActionSheetText.signInButton) { NSWorkspace.shared.open(u); close() }
+                    Button(ActionSheetText.signInButton) {
+                        // public, so a press that does nothing can be told apart from one Finder's banner
+                        // never passed on (Mac VERIFY 147: the first AX press did nothing)
+                        let opened = NSWorkspace.shared.open(u)
+                        ActionViewController.log.info("action: sign in pressed, app \(opened ? "opened" : "did not open", privacy: .public)")
+                        close()
+                    }
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier(A11yID.Action.signIn)
                 }
