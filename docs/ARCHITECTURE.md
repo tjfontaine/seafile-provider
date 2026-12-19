@@ -163,6 +163,10 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    A failure a retry can't fix (quota, read-only, a name refused, too large) is final at once: one row in
    Needs a look. When the server has room again, the extension tells the system its insufficientQuota is
    resolved, since the system waits for that before it retries (247).
+   A Move to Trash the server refuses (the file changed there) is answered with the item as the server has
+   it, back in its folder, with a row (251). A write refused before it is journaled is recorded and shown
+   as a row until its item is accepted, deleted or marked resolved, so it is never silent (252). Examples:
+   a new item at the top level, or a name this server can't store.
 6. **Packages.** The system hands a package (.rtfd, .band, a Photos library) over as one document. Its
    contents URL is the package directory, with no items for what is inside, and fetchContents may answer
    with a directory (Apple DTS). The server keeps a package as a folder with its files. A create makes

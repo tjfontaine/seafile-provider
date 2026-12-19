@@ -1077,7 +1077,10 @@ public actor SyncEngine {
         case .deleteRefused(let serverEntry):
             if let serverEntry { map.setEntry(e.itemID, serverEntry) }
             try await store.logChange(e.itemID) // the system must see the item again
-            await diagnostics.log(.warning, "write", "did not delete \(e.path): it was changed elsewhere")
+            await diagnostics.log(.warning, "write", "did not delete \(e.path): it was changed elsewhere",
+                                  public: "delete \(Self.opTag(e.opID)) not done: changed on the server since; shown in Needs a look")
+            try await store.addConflict(ConflictRecord(itemID: e.itemID, repo: e.repo, path: e.path, copyPath: nil, reason: .deleteRefused))
+            await conflictsChanged()
             e.state = .conflict
         }
         e.updated = Date()
@@ -1152,7 +1155,17 @@ public actor SyncEngine {
         defer { if !journaled, let f = stagedFile { try? FileManager.default.removeItem(atPath: f) } }
         // .DS_Store, ._* and the like stay on this Mac (review finding 42)
         if NameRules.isJunk(name) { throw EngineError.excludedFromSync }
-        if isDirectory { try await checkNameAccepted(name) } // uploads take such names, stock too (243)
+        // a refusal recorded for this create (252) is over: it goes now, or is refused and noted again
+        let refusalKey = Refusal.createKey(template: template, parent: parent, name: name)
+        await clearRefusals([refusalKey])
+        if isDirectory { // uploads take such names, stock too (243)
+            do { try await checkNameAccepted(name) } catch {
+                let place = try? path(in: parent, name: name)
+                await noteRefusal(Refusal(key: refusalKey, why: .nameRefused, library: place.flatMap { libraries[$0.0]?.name } ?? "",
+                                          path: place?.1 ?? "/\(name)", itemID: template))
+                throw error
+            }
+        }
         if parent == .root {
             // a library of that name is already there (a re-import, finding 82, or a replay): merge into it,
             // as a folder create does, never a second library of the same name
@@ -1161,6 +1174,8 @@ public actor SyncEngine {
             // could neither rename nor delete from Finder, and a file failed quietly. Libraries are created
             // in the app; the root no longer allows adding (RootContainer.capabilities).
             await diagnostics.log(.info, "write", "refused at the top level: \(isDirectory ? "folder" : "file")")
+            // the row's Show in Finder asks for the system's own identifier (the template)
+            await noteRefusal(Refusal(key: refusalKey, why: .topLevel, library: "", path: "/\(name)", itemID: template))
             throw EngineError.notAllowed(RootContainer.addRefusal)
         }
         let (repo, path) = try path(in: parent, name: name)
@@ -1238,6 +1253,7 @@ public actor SyncEngine {
     /// bytes, no commit), its upload session dropped on the server, and the create closed. A create the
     /// server finished first is reported as landed, for the caller to delete as asked.
     public func dropCreate(template: String) async -> DroppedCreate {
+        await clearRefusals([template]) // a refused create the person deleted (252)
         guard let entries = try? await store.journal(templateID: template) else { return .none }
         var result = DroppedCreate.none
         for e in entries where [.createFile, .createDirectory].contains(e.kind) {
@@ -1377,8 +1393,28 @@ public actor SyncEngine {
             if toParent == .trash { return try item(id).orThrow(EngineError.noSuchItem(id)) }
             return try await putBack(id, toParent: toParent, newName: newName)
         }
-        if toParent == .trash { return try await trash(id) }
-        try await checkNameAccepted(newName) // a move to another folder renames too (parking, finding 8)
+        if toParent == .trash {
+            do { return try await trash(id) } catch EngineError.versionMismatch {
+                // changed on the server since (finding 251, Mac VERIFY 150): the server keeps it, so it is
+                // answered as it is there, in its folder with the new version, and Finder puts it back
+                // (as for a rename not applied, 196b); an error left it hidden in Finder's Trash
+                let r = try record(id)
+                _ = try? await sync(r.repo)
+                let now = try item(id).orThrow(EngineError.noSuchItem(id))
+                await diagnostics.log(.info, "trash", "move to trash of \(r.path) refused: changed on the server; put back with the server's version",
+                                      public: "move to trash of \(id.raw) refused: changed on the server; put back with the server's version")
+                return now
+            }
+        }
+        await clearRefusals([id.raw]) // 252: renamed again, or refused and noted again
+        do { try await checkNameAccepted(newName) } catch { // a move to another folder renames too (parking, finding 8)
+            if let r = try? record(id) {
+                let (dir, _) = OperationExecutor.split(r.path)
+                await noteRefusal(Refusal(key: id.raw, why: .nameRefused, library: libraries[r.repo]?.name ?? "",
+                                          path: OperationExecutor.join(dir, newName), itemID: id.raw))
+            }
+            throw error
+        }
         let r = try record(id)
         try checkWritable(r.repo)
         if let twin = caseTwin(of: r), nfc(newName) != nfc(r.name) || toParent != r.parent,
@@ -1451,6 +1487,7 @@ public actor SyncEngine {
     /// seen; returns false then. A folder delete without `recursive` fails on a non-empty server folder.
     @discardableResult
     public func delete(_ id: ItemID, baseContentVersion: Data?, recursive: Bool = true) async throws -> Bool {
+        await clearRefusals([id.raw])
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
         // deleting from Finder's Trash forgets our record; the server's trash keeps its copy (finding 151)
         if isTrashed(id) { try await removeFromTrash(id); return true }

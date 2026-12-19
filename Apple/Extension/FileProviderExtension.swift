@@ -270,7 +270,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     // answered with the server's name, which Finder puts back (finding 196b); public reason
                     rt.log.notice("rename not applied: case twin on the server; item answered with its server name")
                 }
-                done.value(FileProviderItem(current), [], false, nil)
+                // a Move to Trash the server refused (changed there, finding 251) comes back in its folder:
+                // the system is asked to fetch the server's version when it differs from the one it had
+                let refused = changed.contains(.parent) && parent == .trash && current.parent != .trash
+                if refused { rt.log.notice("move to trash refused: \(id.raw, privacy: .public) answered in its folder") }
+                done.value(FileProviderItem(current), [], refused && current.contentVersion != base, nil)
                 rt.signalWorkingSetSoon()
             } catch {
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))

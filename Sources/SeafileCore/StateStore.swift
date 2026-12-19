@@ -473,6 +473,9 @@ public struct ConflictRecord: Sendable, Equatable {
         case savedElsewhere
         /// A rename or move of one of two names that differ only in case, not applied (finding 196b).
         case caseTwin
+        /// A delete not done because the server copy changed since (finding 251: the row's kind existed,
+        /// but nothing made one).
+        case deleteRefused
     }
     public var rowID: Int64?
     public var itemID: ItemID

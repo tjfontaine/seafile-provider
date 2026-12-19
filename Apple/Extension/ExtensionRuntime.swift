@@ -166,6 +166,8 @@ actor ExtensionRuntime {
             do { if try await engine.catchUp(minInterval: .zero) > 0 { self?.signalWorkingSetSoon() }; await self?.noteSynced() }
             catch { await self?.noteError(error) }
             await w.setRepos(await engine.watchedLibraries())
+            // the poll wait, publicly, each time it changes (finding 254)
+            if let logger = self?.log { await w.setPollLog { line in logger.notice("\(line, privacy: .public)") } }
             for await event in await w.start() {
                 guard let self else { return }
                 switch event {

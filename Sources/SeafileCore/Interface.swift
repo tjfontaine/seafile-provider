@@ -717,7 +717,10 @@ extension StatusSnapshot {
         if s.state == .syncing, s.pendingUploads == 0, waiting == 0, now.timeIntervalSince(s.updated) > Self.staleAfter {
             s.state = .upToDate; s.activeTransfers = 0 // written while something ran, and nothing is waiting now
         }
-        if s.state == .upToDate, waiting > 0 { s.state = .syncing; s.pendingUploads = max(s.pendingUploads, waiting) }
+        if s.state == .upToDate, waiting > 0 { s.state = .syncing }
+        // the count is what the system still holds when that is more than our journal has been handed
+        // (finding 253, Mac VERIFY 137: 30 files copied read "Syncing 1 item")
+        if s.state == .syncing { s.pendingUploads = max(s.pendingUploads, waiting) }
         guard serverUnreachable, s.state == .upToDate || s.state == .syncing || s.state == .paused else { return s }
         s.state = .offline
         return s

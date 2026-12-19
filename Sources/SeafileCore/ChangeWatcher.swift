@@ -121,6 +121,18 @@ public actor ChangeWatcher {
     private var retryNap: Task<Void, Never>?
     /// False: push only. The app's ServerWatch polls the library list itself (review finding 72).
     let polls: Bool
+    /// Told the poll wait each time it changes (finding 254, Mac VERIFY 141: the 30 s / 1 / 2 min backoff
+    /// could not be seen while the server was down). Lines carry no names: the unified log shows them.
+    private var pollLog: (@Sendable (String) -> Void)?
+    public func setPollLog(_ f: (@Sendable (String) -> Void)?) { pollLog = f }
+
+    /// The line for a poll wait: the wait, why, and when the next poll is.
+    static func pollLine(_ delay: Duration, push: Bool, failures: Int, now: Date = Date()) -> String {
+        let secs = Int(delay.components.seconds)
+        let next = ISO8601DateFormatter().string(from: now.addingTimeInterval(TimeInterval(secs)))
+        let why = push ? "push connected" : failures == 0 ? "polling" : "\(failures) failed poll(s) in a row"
+        return "poll interval \(secs)s (\(why)); next poll \(next)"
+    }
 
     public init(client: SeafileClient, websockets: (any WebSocketFactory)? = URLSessionWebSocketFactory(),
                 pollInterval: Duration = .seconds(30), pushRetry: Duration = .seconds(300),
@@ -183,9 +195,12 @@ public actor ChangeWatcher {
 
     private func pollLoop() async {
         var failures = 0
+        var last: Duration?
         while !Task.isCancelled {
             failures = await pollOnce() ? 0 : failures + 1
-            try? await Task.sleep(for: Self.pollDelay(pollInterval, push: mode == .push, failures: failures))
+            let d = Self.pollDelay(pollInterval, push: mode == .push, failures: failures)
+            if d != last { pollLog?(Self.pollLine(d, push: mode == .push, failures: failures)); last = d }
+            try? await Task.sleep(for: d)
         }
     }
 

@@ -10,6 +10,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case readOnlyEdit        // edited inside a read-only library
         case signInNeeded
         case caseTwin            // two names differ only in case; this Mac shows one under another name
+        case refusedHere         // never sent: not allowed where it is, or a name this server can't store (252)
     }
     /// `dismiss` is kept for old status files; the list offers `markResolved` (a notice only) and
     /// `dontUpload` (stops the change, confirmed first) instead (finding 123).
@@ -39,6 +40,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .readOnlyEdit: [.revealInFinder, .dontUpload]
         case .signInNeeded: [.signIn]
         case .caseTwin: [.openInBrowser, .markResolved]
+        case .refusedHere: [.revealInFinder, .markResolved]
         }
     }
 
@@ -58,6 +60,10 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .readOnlyEdit: return "“\(library)” is read-only, so your change to “\(name)” stays on this Mac only."
         case .signInNeeded: return "Sign in again to keep your files up to date."
         case .caseTwin: return "“\(name)” has a neighbour whose name differs only in upper and lower case, so this Mac can’t rename it. Rename one of them in the web interface."
+        case .refusedHere:
+            return detail == Refusal.Why.topLevel.rawValue
+                ? "“\(name)” stays on this Mac: only libraries can be at the top level. Move it into a library."
+                : "“\(name)” stays on this Mac: this server doesn't accept emoji in folder names yet. Rename it without them."
         }
     }
 }
@@ -141,6 +147,7 @@ extension SyncEngine {
             case .deletedOnServerWhileEdited: kind = .keptBoth
             case .uploadRejected: kind = .uploadFailed
             case .caseTwin: kind = .caseTwin
+            case .deleteRefused: kind = .deleteRefused
             }
             out.append(NeedsALookItem(id: "c\(c.rowID ?? 0)", kind: kind, library: libs[c.repo]?.name ?? c.repo.value, path: c.path,
                                       copyPath: c.copyPath, itemID: c.itemID.raw,
@@ -150,6 +157,11 @@ extension SyncEngine {
             out.append(NeedsALookItem(id: "j\(e.opID)", kind: libs[e.repo]?.isReadOnly == true ? .readOnlyEdit : .uploadFailed,
                                       library: libs[e.repo]?.name ?? e.repo.value, path: e.path, copyPath: nil, itemID: e.itemID.raw,
                                       detail: e.failReason?.rawValue, date: e.updated)) // a category, never the server's text (201)
+        }
+        // what was refused before it was journaled, still on this Mac (finding 252)
+        for r in await refusals() {
+            out.append(NeedsALookItem(id: "r\(r.key)", kind: .refusedHere, library: r.library, path: r.path, copyPath: nil,
+                                      itemID: r.itemID, detail: r.why.rawValue, date: r.date))
         }
         // one row per encrypted library the person shows, until they mark it resolved (finding 199)
         for l in libs.values where l.encrypted && !hiddenLibraries.contains(l.id) {
@@ -173,10 +185,23 @@ extension SyncEngine {
         var message: String?
         // every waiting write has failed more than once and none is running: not "Syncing" (finding 201)
         if state == .syncing, active == 0, let m = Self.stuckMessage(open, running: executing) { state = .error; message = m }
+        // nothing else waits and the only writes left were refused here: not "Up to date", and not the
+        // system's "Syncing" for good (finding 252, Mac VERIFY 137)
+        if state == .upToDate || state == .syncing, pending == 0, active == 0, let m = Self.refusedMessage(look) { state = .error; message = m }
         return StatusSnapshot(accountID: accountID, state: state, pendingUploads: pending, activeTransfers: active, lastSync: lastSync,
                               endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look,
                               message: message,
                               journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)))
+    }
+
+    /// "Can't upload N items (<reason>)" for the refused-here rows (252), nil when there are none.
+    static func refusedMessage(_ look: [NeedsALookItem]) -> String? {
+        let refused = look.filter { $0.kind == .refusedHere }
+        guard !refused.isEmpty else { return nil }
+        let whys = Set(refused.map(\.detail))
+        let why = whys.count > 1 ? "see Needs a look"
+            : whys.first == Refusal.Why.topLevel.rawValue ? "only libraries can be at the top level" : "the server doesn't accept a name"
+        return "Can't upload \(Wording.count(refused.count, "item")) (\(why))"
     }
 
     /// "Can't upload N items: <reason>" when every open write has failed at least twice, or for good, and
@@ -219,6 +244,7 @@ extension SyncEngine {
         if item.id.hasPrefix("enc"), let repo = RepoID(String(item.id.dropFirst(3))) {
             try await store.setMeta(Self.encryptedNotedKey(repo), "1")
         }
+        if item.id.hasPrefix("r") { await clearRefusals([String(item.id.dropFirst())]) } // 252
         if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row); await conflictsChanged() }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {
             // Don't Upload: this content at this path is not sent when the system offers it again (finding 202)
