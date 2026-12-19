@@ -476,6 +476,7 @@ import Testing
                 throw Down()
             }
             let e = try await Self.engine(t, records: recs)
+            await e.setLibraryGoneAfter(0) // 238's time rule is tested on its own
             _ = try await e.refreshLibraries() // missing once: kept
             let start = ContinuousClock.now
             _ = try await e.refreshLibraries() // missing twice: removed with everything in it
@@ -555,6 +556,7 @@ struct LifecycleScratchTests {
     @Test func f37_removedLibrarySyncDoesNotReAddRecords() async throws {
         try await ReviewScratchTests.withEngine("f37") { env in
             let e = env.engine
+            await e.setLibraryGoneAfter(0) // 238's time rule is tested on its own
             _ = try await ReviewScratchTests.put(env, "/", "a.txt", Data("a".utf8))
             let removed = Mutex(false)
             env.hooks.set(before: { r in

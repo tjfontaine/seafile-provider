@@ -74,7 +74,11 @@ public actor SyncEngine {
     /// Journal entries being executed right now (never run twice at once).
     var executing: Set<String> = []
     /// Libraries missing from the last library list (removed only when missing twice in a row).
-    private var missingOnce: Set<RepoID> = []
+    /// When each library was first missing from the list (finding 238): it goes only once it has been
+    /// missing in two refreshes at least `libraryGoneAfter` apart.
+    private var missingSince: [RepoID: Date] = [:]
+    var libraryGoneAfter: TimeInterval = 600
+    func setLibraryGoneAfter(_ t: TimeInterval) { libraryGoneAfter = t } // tests
     private var sources: [RepoID: RemoteDirectorySource] = [:]
     /// Journal recovery, started in the background at launch (review finding 27).
     private var recovery: Task<Void, Never>?
@@ -325,13 +329,15 @@ public actor SyncEngine {
         for i in fresh.indices where fresh[i].mtime == nil { fresh[i].mtime = old[fresh[i].id]?.mtime ?? seen }
         var now = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // A library missing once may be a server hiccup (a share being re-synced, a partial answer): it is
-        // kept until it is missing twice in a row (review finding 12).
+        // kept until it is missing twice in a row (review finding 12), the first and last at least
+        // `libraryGoneAfter` apart (238: two refreshes a second apart during one hiccup removed it).
         var gone: [RepoID] = []
+        let at = Date()
         for (id, l) in old where now[id] == nil {
-            if missingOnce.contains(id) { gone.append(id) } else { now[id] = l }
+            if let since = missingSince[id], at.timeIntervalSince(since) >= libraryGoneAfter { gone.append(id) } else { now[id] = l }
         }
         let freshIDs = Set(fresh.map(\.id))
-        missingOnce = Set(old.keys.filter { !freshIDs.contains($0) })
+        missingSince = Dictionary(old.keys.filter { !freshIDs.contains($0) }.map { ($0, missingSince[$0] ?? at) }, uniquingKeysWith: { a, _ in a })
         libraries = now
         // a library going away stays in the stored list until its items are removed below (finding 219: a
         // crash in between left item rows for a library no list held, never cleaned up)
@@ -354,7 +360,7 @@ public actor SyncEngine {
                 try await store.setAnchor(id, nil)
                 try await persist(extra: [.library(id)])
                 libraries[id] = nil
-                missingOnce.remove(id)
+                missingSince[id] = nil
                 try await store.saveLibraries(Array(libraries.values))
             } else {
                 libraries[id] = old[id]

@@ -46,6 +46,23 @@ import Testing
         #expect(try JSONDecoder().decode([AppCommand].self, from: data) == [.signedIn, .signedOut])
     }
 
+    // 237: a file saved into the kept folder between the look through and the removal stays.
+    @Test func f237_preservedFolderRaceKeepsTheFile() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("r2-237-\(UUID().uuidString)")
+        try fm.createDirectory(at: root.appendingPathComponent("a/b"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("a/.DS_Store"))
+        defer { try? fm.removeItem(at: root) }
+        let late = root.appendingPathComponent("a/b/late.txt")
+        let r = PreservedOnUpgrade.handle(root, afterScan: { try? Data("saved".utf8).write(to: late) })
+        #expect(fm.fileExists(atPath: late.path), "the late file is never removed")
+        #expect(r == .kept(root, files: 1))
+        // and with nothing arriving, the empty folders go, bottom-up
+        try fm.removeItem(at: late)
+        #expect(PreservedOnUpgrade.handle(root) == .emptyRemoved(root))
+        #expect(!fm.fileExists(atPath: root.path))
+    }
+
     // 236: an import reads only regular files reached without following a link.
     @Test func f236_importFollowsNoLinks() throws {
         let fm = FileManager.default
@@ -158,6 +175,54 @@ struct Review2P2ScratchTests {
             let f = try #require(try await kept.withLock { $0 }?.value)
             #expect(await e2.item(f)?.filename == "g", "the renamed folder keeps its id")
             await e2.shutdown()
+        }
+    }
+
+    // 238: a library missing from two lists a moment apart (one hiccup) stays; missing for longer, it goes.
+    @Test func f238_libraryGoesOnlyAfterAWhile() async throws {
+        try await R.withEngine("r2-238") { env in
+            let e = env.engine
+            env.hooks.set(before: { r in
+                r.method == "GET" && r.url.path.hasSuffix("/api2/repos") ? .answer(HTTPResponse(status: 200, body: Data("[]".utf8))) : .pass
+            })
+            _ = try await e.refreshLibraries(); _ = try await e.refreshLibraries()
+            #expect(await e.libraries[env.repo] != nil, "kept: missing twice within moments")
+            await e.setLibraryGoneAfter(0.5)
+            try await Task.sleep(for: .milliseconds(600))
+            _ = try await e.refreshLibraries()
+            env.hooks.clear()
+            #expect(await e.libraries[env.repo] == nil, "gone: missing for longer than the grace")
+        }
+    }
+
+    // 239: a folder whose recursive listing can't be read (too large) is still deleted, checked folder by
+    // folder; a file added on the server still refuses the delete.
+    @Test func f239_largeFolderDeletesWithoutTheListing() async throws {
+        try await R.withEngine("r2-239") { env in
+            let e = env.engine
+            try await env.other.makeDirectory(env.repo, path: "/big")
+            try await env.other.makeDirectory(env.repo, path: "/big/inner")
+            for i in 0..<3 { _ = try await R.put(env, "/big/inner", "f\(i).txt", Data("\(i)".utf8)) }
+            _ = try await e.sync(env.repo)
+            let big = try #require(await e.map.id(repo: env.repo, path: "/big"))
+            env.hooks.set(before: { r in
+                r.url.query?.contains("recursive=1") == true ? .answer(HTTPResponse(status: 500, body: Data("too large".utf8))) : .pass
+            })
+            #expect(try await e.delete(big, baseContentVersion: nil))
+            env.hooks.clear()
+            #expect(try await env.other.dirent(env.repo, path: "/big") == nil)
+            // changed on the server since: the listing is read, and the new file refuses the delete
+            try await env.other.makeDirectory(env.repo, path: "/two")
+            _ = try await R.put(env, "/two", "a.txt", Data("a".utf8))
+            _ = try await e.sync(env.repo)
+            let two = try #require(await e.map.id(repo: env.repo, path: "/two"))
+            _ = try await R.put(env, "/two", "theirs.txt", Data("t".utf8))
+            env.hooks.set(before: { r in
+                r.url.query?.contains("recursive=1") == true ? .answer(HTTPResponse(status: 500, body: Data("too large".utf8))) : .pass
+            })
+            #expect(try await e.delete(two, baseContentVersion: nil) == false)
+            env.hooks.clear()
+            #expect(try await R.content(env, "/two/theirs.txt") == Data("t".utf8))
         }
     }
 

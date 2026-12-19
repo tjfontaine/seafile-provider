@@ -137,6 +137,23 @@ extension SeafileClient {
         try await listEntries(repo, path: path).map(\.dirent)
     }
 
+    /// The same as `subtree`, one folder listing at a time: for a folder whose recursive listing is
+    /// over the response limit (finding 239). Each listing is bounded on its own.
+    public func subtreeByFolders(_ repo: RepoID, path: String) async throws -> [String: Dirent] {
+        var out: [String: Dirent] = [:]
+        var queue = [""]
+        while let rel = queue.popLast() {
+            try Task.checkCancellation()
+            let dir = rel.isEmpty ? path : (path == "/" ? "" : path) + "/" + rel
+            for d in try await listDirectory(repo, path: dir) {
+                let r = rel.isEmpty ? d.name : rel + "/" + d.name
+                out[r] = d
+                if d.isDirectory { queue.append(r) }
+            }
+        }
+        return out
+    }
+
     /// Every entry below a folder, keyed by path relative to it ("a/b.txt"), from one recursive listing.
     public func subtree(_ repo: RepoID, path: String) async throws -> [String: Dirent] {
         let o = try json(try await send("api/v2.1/repos/\(repo.value)/dir/", query: [.init(name: "p", value: path), .init(name: "recursive", value: "1")])) as? [String: Any]

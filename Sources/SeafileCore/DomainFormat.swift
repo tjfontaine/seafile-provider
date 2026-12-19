@@ -132,7 +132,8 @@ public enum PreservedOnUpgrade: Equatable, Sendable {
     case kept(URL, files: Int)  // holds files: left alone, shown to the person
     case unreadable(URL)        // couldn't be looked through (e.g. privacy settings): left alone
 
-    public static func handle(_ url: URL?, fileManager: FileManager = .default) -> PreservedOnUpgrade {
+    /// `afterScan`: test seam, runs between the look through and the removal (finding 237).
+    public static func handle(_ url: URL?, fileManager: FileManager = .default, afterScan: (() -> Void)? = nil) -> PreservedOnUpgrade {
         guard let url else { return .none }
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else { return .missing(url) }
@@ -141,13 +142,21 @@ public enum PreservedOnUpgrade: Equatable, Sendable {
         guard let e = fileManager.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [],
                                              errorHandler: { _, _ in failed = true; return false }) else { return .unreadable(url) }
         var files = 0
+        var dirs: [URL] = [], junk: [URL] = []
         for case let u as URL in e {
-            if u.lastPathComponent == ".DS_Store" { continue }
-            if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true { files += 1 }
+            if u.lastPathComponent == ".DS_Store" { junk.append(u); continue }
+            if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { dirs.append(u) } else { files += 1 }
         }
         if failed { return .unreadable(url) }
         if files > 0 { return .kept(url, files: files) }
-        do { try fileManager.removeItem(at: url) } catch { return .unreadable(url) }
+        afterScan?()
+        // Never a recursive remove (finding 237): something saved into it after the look through would go
+        // with it. Only the .DS_Store files seen, then each folder, deepest first, and only while empty
+        // (rmdir refuses one that is not).
+        for j in junk { _ = unlink(j.path) }
+        for d in (dirs + [url]).sorted(by: { $0.path.count > $1.path.count }) where rmdir(d.path) != 0 {
+            return errno == ENOTEMPTY || errno == EEXIST ? .kept(url, files: 1) : .unreadable(url)
+        }
         return .emptyRemoved(url)
     }
 

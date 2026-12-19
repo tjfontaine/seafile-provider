@@ -238,7 +238,13 @@ public struct OperationExecutor: Sendable {
                 return .deleteRefused(serverEntry: current) // changed elsewhere since the person last saw it
             }
             if current.isDirectory {
-                let below = try await client.subtree(e.repo, path: e.path)
+                let below: [String: Dirent]
+                do { below = try await client.subtree(e.repo, path: e.path) }
+                catch where !SeafileClient.isCancellation(error) && !(error is CancellationError) && error as? SeafileError != .unauthorized {
+                    // one recursive listing too large to read (over the response limit) made a big folder
+                    // impossible to delete (finding 239): the same, folder by folder
+                    below = try await client.subtreeByFolders(e.repo, path: e.path)
+                }
                 if !ctx.recursive && !below.isEmpty { throw ExecutorError.directoryNotEmpty }
                 // Only what the person could see goes to the trash: anything on the server the map doesn't
                 // know (added or changed elsewhere) refuses the whole delete.
