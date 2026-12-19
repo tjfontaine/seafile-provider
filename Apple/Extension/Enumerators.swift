@@ -42,6 +42,12 @@ final class ContainerEnumerator: NSObject, NSFileProviderEnumerator, @unchecked 
             do {
                 let engine = try await rt.ready()
                 let items = try await rt.track { try await engine.children(of: container) }
+                // a trashed folder (or one inside it) asked for: public, so the Mac sees whether the system
+                // ever lists one (finding 177)
+                let trashed = await engine.isTrashed(container), inside = await engine.isInTrashedFolder(container)
+                if trashed || inside {
+                    rt.log.notice("trashed folder enumerated: \(container.raw, privacy: .public) domain=\(rt.accountID, privacy: .public) items=\(items.count)")
+                }
                 Paging.deliver(items, page: page.value, to: obs.value)
             } catch {
                 obs.value.finishEnumeratingWithError(ProviderErrorMapping.nsError(error))

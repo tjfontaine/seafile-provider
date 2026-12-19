@@ -113,5 +113,50 @@ import Testing
         let m = MacBatchTests.slice(settings, from: "Menu(\"Restore Deleted Files\")", to: ".accessibilityIdentifier(A11yID.Settings.restoreDeleted")
         #expect(m.contains(".menuStyle(.button)"))
     }
+
+    /// Findings 175 and 176: the trash container has Nextcloud's capabilities plus adding items, and is
+    /// owner-writable (a read-only .Trash made Finder ask for Touch ID on Move to Trash); trashed items
+    /// can still be trashed, deleted and put back; the system's requests for the container and its
+    /// enumerator are logged publicly with the domain; a rename or write of the container changes nothing
+    /// and deleting it empties it but keeps it.
+    @Test func f175_176_trashContainerIsWritable() throws {
+        let c = TrashContainer.capabilities
+        for cap: ItemCapabilities in [.enumerate, .delete, .rename, .reparent, .write, .trash, .addSubItems] { #expect(c.contains(cap)) }
+        #expect(TrashContainer.fileSystemFlags.contains(.userWritable) && TrashContainer.fileSystemFlags.contains(.userReadable))
+        for kind: ProviderItem.Kind in [.file, .folder] {
+            var i = MacBatch2Tests.trashed("i:x"); i.kind = kind
+            for cap: ItemCapabilities in [.trash, .delete, .reparent] { #expect(i.capabilities.contains(cap), "\(kind)") }
+        }
+        let ext = try Self.src("Extension/FileProviderExtension.swift")
+        let item = MacBatchTests.slice(ext, from: "final class TrashContainerItem", to: "func flatten")
+        #expect(item.contains("TrashContainer.capabilities.fileProvider") && item.contains("var fileSystemFlags"))
+        #expect(ext.contains("trash container item requested: domain="))
+        #expect(ext.contains("trash enumerator created: domain="))
+        let modify = MacBatchTests.slice(ext, from: "func modifyItem(", to: "let staged: String?")
+        #expect(modify.contains("if id == .trash {") && modify.contains("completionHandler(TrashContainerItem(), [], false, nil)"))
+        let delete = MacBatchTests.slice(ext, from: "func deleteItem(", to: "guard await engine.item(id) != nil")
+        #expect(delete.contains("engine.emptyTrash()") && delete.contains(".deletionRejected"))
+    }
+
+    /// Finding 177: what a folder held is kept at the trash under the same identifiers, and survives a
+    /// restart (stored); the system's listing of a trashed folder is logged.
+    @Test func f177_trashChildRoundTrips() throws {
+        let k = TrashChild(id: ItemID(raw: "i:kid"), parent: ItemID(raw: "i:sub"), trashID: ItemID(raw: "i:d"), repo: Self.repo,
+                           path: "/t101dir/sub/deep.txt", entry: Self.dirent("deep.txt", dir: false))
+        let back = try JSONDecoder().decode(TrashChild.self, from: JSONEncoder().encode(k))
+        #expect(back == k)
+        let restoring = [nfc("/t101dir"): Self.record("i:d", "/t101dir", dir: true)]
+        #expect(SyncEngine.reusedID("/t101dir/sub/deep.txt", Self.dirent("deep.txt", dir: false), restoring,
+                                    kids: [nfc("/t101dir/sub/deep.txt"): k.id]) == k.id)
+        let enums = try Self.src("Extension/Enumerators.swift")
+        #expect(enums.contains("trashed folder enumerated:"))
+    }
+
+    /// Finding 179 (nit): Restore Deleted Files sat below the fold of a 508 pt Settings window. The
+    /// window's ideal height now fits it; findings 178: the activation log names the policy.
+    @Test func f178_179_settingsHeightAndPolicyLog() throws {
+        #expect(try Self.src("App/SettingsView.swift").contains("minHeight: 420, idealHeight: 640"))
+        #expect(try Self.src("App/SeafileProviderApp.swift").contains("policy=\\(app.activationPolicy() == .regular"))
+    }
 }
 

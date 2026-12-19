@@ -56,7 +56,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 }
                 // the trash container is an item too (finding 160: noSuchItem here, and Finder's Trash
                 // window never showed what we had trashed)
-                if id == .trash { done.value(TrashContainerItem(), nil); return }
+                if id == .trash {
+                    // public, with the domain: whether the system asks at all (finding 175)
+                    rt.log.notice("trash container item requested: domain=\(rt.accountID, privacy: .public)")
+                    done.value(TrashContainerItem(), nil); return
+                }
                 guard let item = await engine.item(id) else { done.value(nil, ProviderErrorMapping.nsError(.noSuchItem)); return }
                 done.value(FileProviderItem(item), nil)
             } catch {
@@ -180,6 +184,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         if options.contains(.isImmediateUploadRequestByPresentingApplication) { runtime.log.debug("immediate upload requested") }
         // into or out of Finder's Trash, logged publicly with the time (findings 160, 161)
         if changed.contains(.parent), parent == .trash { runtime.log.notice("move to trash requested: \(id.raw, privacy: .public)") }
+        // the trash container itself (a rename, a write): nothing changes, it is answered as it is (175)
+        if id == .trash {
+            runtime.log.notice("trash container modify ignored: fields=\(changedFields.rawValue)")
+            completionHandler(TrashContainerItem(), [], false, nil); return Progress(totalUnitCount: 0)
+        }
         let staged: String?
         do { staged = changed.contains(.contents) ? try newContents.map { try rt.staging.stage($0) } : nil } catch {
             completionHandler(nil, [], false, ProviderErrorMapping.nsError(error)); return Progress(totalUnitCount: 0)
@@ -240,6 +249,14 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         return run {
             do {
                 let engine = try await rt.ready()
+                if id == .trash {
+                    // the container itself: empty it (our records; the server's trash keeps them) and keep
+                    // the container, so the system brings it back empty (finding 175)
+                    let n = try await engine.emptyTrash()
+                    rt.log.notice("trash container delete: emptied \(n) item(s), container kept")
+                    done.value(NSFileProviderError(.deletionRejected) as NSError)
+                    rt.signalWorkingSetSoon(); return
+                }
                 guard await engine.item(id) != nil else { done.value(nil); return } // already gone
                 // logged publicly with the time, so a delete can be set against what Finder showed (161)
                 let inTrash = await engine.isTrashed(id)
@@ -260,7 +277,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         switch containerItemIdentifier {
         case .workingSet: return WorkingSetEnumerator(runtime: runtime)
-        case .trashContainer: return TrashEnumerator(runtime: runtime) // reports its changes (finding 160)
+        case .trashContainer:
+            // public, with the domain: whether the system creates it (finding 175)
+            runtime.log.notice("trash enumerator created: domain=\(self.runtime.accountID, privacy: .public)")
+            return TrashEnumerator(runtime: runtime) // reports its changes (finding 160)
         default:
             // the trash lists what is in Finder's Trash (finding 151); never noSuchItem (findings 74, 75)
             switch ProviderContainers.answer(for: ItemID(containerItemIdentifier)) {
@@ -293,9 +313,18 @@ final class RootItem: NSObject, NSFileProviderItem, @unchecked Sendable {
 final class TrashContainerItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     var itemIdentifier: NSFileProviderItemIdentifier { .trashContainer }
     var parentItemIdentifier: NSFileProviderItemIdentifier { .trashContainer }
-    var filename: String { "Trash" }
+    var filename: String { TrashContainer.filename }
     var contentType: UTType { .folder }
-    var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsContentEnumerating, .allowsDeleting] }
+    // as Nextcloud's trash container (finding 175); each one is harmless here (TrashContainer)
+    var capabilities: NSFileProviderItemCapabilities { TrashContainer.capabilities.fileProvider }
+    // owner-writable: a read-only .Trash made Finder ask for Touch ID to move into it (finding 176)
+    var fileSystemFlags: NSFileProviderFileSystemFlags {
+        var f: NSFileProviderFileSystemFlags = []
+        if TrashContainer.fileSystemFlags.contains(.userReadable) { f.insert(.userReadable) }
+        if TrashContainer.fileSystemFlags.contains(.userWritable) { f.insert(.userWritable) }
+        if TrashContainer.fileSystemFlags.contains(.userExecutable) { f.insert(.userExecutable) }
+        return f
+    }
     var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("trash".utf8), metadataVersion: Data("trash".utf8)) }
 }
 

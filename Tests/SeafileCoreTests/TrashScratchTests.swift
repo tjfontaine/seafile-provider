@@ -239,4 +239,67 @@ struct MacBatch3ScratchTests {
             #expect(await e.item(tdeep.id)?.readOnly == false)
         }
     }
+
+    /// Finding 177: trashing a folder keeps what the system already had inside it, under the same
+    /// identifiers: reported updated (not deleted), listed, kept after a restart, and still the same
+    /// items when the folder is restored on the server.
+    @Test func f177_trashedFolderKeepsItsContents() async throws {
+        try await EngineScratchTests.withEngine("trash-keep") { env in
+            let e = env.engine
+            let folder = try await e.create(in: env.lib, name: "t101dir", isDirectory: true, stagedFile: nil, mtime: nil)
+            let sub = try await e.create(in: folder.id, name: "sub", isDirectory: true, stagedFile: nil, mtime: nil)
+            let deep = try await e.create(in: sub.id, name: "deep.txt", isDirectory: false,
+                                          stagedFile: try EngineScratchTests.stage(env, Data("deep\n".utf8)), mtime: nil)
+            let anchor = try await e.currentAnchor()
+            _ = try await e.move(folder.id, toParent: .trash, newName: "t101dir")
+
+            guard case .changes(let up, let del, _, _) = try await e.changes(after: anchor) else { Issue.record("expired"); return }
+            #expect(!del.contains(sub.id) && !del.contains(deep.id))
+            #expect(up.contains { $0.id == sub.id && $0.parent == folder.id })
+            #expect(up.contains { $0.id == deep.id && $0.parent == sub.id })
+            #expect(await e.item(deep.id)?.parent == sub.id)
+            #expect(try await e.children(of: folder.id).map(\.id) == [sub.id])
+            #expect(try await e.children(of: sub.id).map(\.id) == [deep.id])
+            // a full re-enumeration carries them too
+            var all: [ProviderItem] = [], cursor = ""
+            while true {
+                let (items, next) = try await e.workingSetPage(after: cursor, limit: 50)
+                all += items
+                guard let next else { break }
+                cursor = next
+            }
+            #expect(all.contains { $0.id == deep.id })
+
+            let again = try await SyncEngine(client: env.client, store: e.store, deviceName: "Test Mac")
+            _ = try await again.refreshLibraries()
+            #expect(await again.item(deep.id)?.parent == sub.id)
+
+            let entry = try #require(try await env.client.trash(env.repo).first { $0.name == "t101dir" })
+            try await env.client.restoreFromTrash(env.repo, entry)
+            _ = try await again.sync(env.repo)
+            #expect(await again.trashedItems().isEmpty)
+            #expect(await again.item(sub.id)?.parent == folder.id)
+            #expect(await again.item(deep.id)?.parent == sub.id)
+            #expect(await again.item(deep.id)?.readOnly == false)
+        }
+    }
+
+    /// Finding 175: deleting the trash container forgets every record (the server's trash keeps them);
+    /// nothing can be created in the Trash.
+    @Test func f175_emptyTrashAndNoCreateInTrash() async throws {
+        try await EngineScratchTests.withEngine("trash-empty") { env in
+            let e = env.engine
+            let file = try await e.create(in: env.lib, name: "t175.txt", isDirectory: false,
+                                          stagedFile: try EngineScratchTests.stage(env, Data("x\n".utf8)), mtime: nil)
+            _ = try await e.move(file.id, toParent: .trash, newName: file.filename)
+            #expect(try await e.emptyTrash() == 1)
+            #expect(await e.trashedItems().isEmpty)
+            #expect(try await env.client.trash(env.repo).contains { $0.name == "t175.txt" })
+            await #expect(throws: EngineError.self) {
+                _ = try await e.create(in: .trash, name: "new.txt", isDirectory: false,
+                                       stagedFile: try EngineScratchTests.stage(env, Data("n\n".utf8)), mtime: nil)
+            }
+        }
+    }
 }
+

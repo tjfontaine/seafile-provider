@@ -99,7 +99,7 @@ extension WindowID {
             if app.isActive { w?.makeKeyAndOrderFront(nil) }
             let step = ActivationPlan.next(active: app.isActive, windowIsKey: w.map(\.isKeyWindow) ?? true,
                                            regular: app.activationPolicy() == .regular)
-            AppModel.log.notice("\(ActivationPlan.logLine(request, path: path, active: app.isActive, key: app.keyWindow?.identifier?.rawValue, afterMS: wait), privacy: .public) found=\(w != nil) next=\(step.rawValue, privacy: .public)")
+            AppModel.log.notice("\(ActivationPlan.logLine(request, path: path, active: app.isActive, key: app.keyWindow?.identifier?.rawValue, afterMS: wait), privacy: .public) found=\(w != nil) policy=\(app.activationPolicy() == .regular ? "regular" : "accessory", privacy: .public) next=\(step.rawValue, privacy: .public)")
             switch step {
             case .done: return
             case .promote:

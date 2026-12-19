@@ -176,7 +176,8 @@ import FoundationNetworking
         #expect(item(.folder).capabilities.contains(.trash) && item(.file).capabilities.contains(.trash))
         #expect(!item(.file, readOnly: true).capabilities.contains(.trash))
         let inTrash = item(.file, parent: .trash).capabilities
-        #expect(inTrash.contains(.reparent) && inTrash.contains(.delete) && !inTrash.contains(.trash) && !inTrash.contains(.write))
+        // trashing a trashed item is allowed since 176 (it changes nothing), as Nextcloud's are
+        #expect(inTrash.contains(.reparent) && inTrash.contains(.delete) && inTrash.contains(.trash) && !inTrash.contains(.write))
     }
 
     /// Finding 74: error logs name the domain, code and our case, never the payload.

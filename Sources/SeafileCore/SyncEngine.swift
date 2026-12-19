@@ -105,6 +105,7 @@ public actor SyncEngine {
         keptCopies = KeptCopies.keys(try await store.openConflicts())
         for l in try await store.libraries() { libraries[l.id] = l }
         for t in try await store.trashRecords() { trashed[t.id] = t }
+        for k in try await store.trashKids() { trashKids[k.id] = k } // finding 177
     }
 
     func localMetadata(for id: ItemID) -> StateStore.LocalMetadata { localMeta[id] ?? .init() }
@@ -236,7 +237,7 @@ public actor SyncEngine {
             let merged = (libs + ids).sorted { $0.raw < $1.raw }.prefix(limit - out.count)
             // the last page also carries what is in Finder's Trash: a re-enumeration (rescan, re-import)
             // that left them out made the system forget them (finding 160)
-            if merged.isEmpty { return (out + trashedItems(), nil) }
+            if merged.isEmpty { return (out + trashedItems() + trashedFolderContents(), nil) }
             for id in merged {
                 if let i = item(id) { out.append(i) }
                 cur = id.raw
@@ -293,7 +294,8 @@ public actor SyncEngine {
             var updated: [ProviderItem] = [], deleted: [ItemID] = []
             for id in up { if let i = item(id) { updated.append(i) } else { deleted.append(id) } }
             // a trashed item left the tree but is in Finder's Trash: an update, not a delete (finding 151)
-            for id in del { if isTrashed(id), let i = item(id) { updated.append(i) } else { deleted.append(id) } }
+            // so is what a trashed folder held (finding 177)
+            for id in del { if isTrashed(id) || trashKid(id) != nil, let i = item(id) { updated.append(i) } else { deleted.append(id) } }
             return .changes(updated: updated, deleted: deleted, anchor: ChangeAnchor(epoch: anchor.epoch, generation: upTo).data, more: more)
         }
     }
@@ -372,11 +374,14 @@ public actor SyncEngine {
         // back under the same identifiers, and leaves the trash (finding 170)
         let restoring = Dictionary(trashed.values.filter { $0.repo == repo && map.record($0.id) == nil }.map { (nfc($0.path), $0) },
                                    uniquingKeysWith: { a, b in a.trashedAt > b.trashedAt ? a : b })
+        let restoringIDs = Set(restoring.values.map(\.id))
+        let restoringKids = Dictionary(trashKids.values.filter { restoringIDs.contains($0.trashID) }.map { (nfc($0.path), $0.id) },
+                                       uniquingKeysWith: { a, _ in a })
         // the library may have been removed while we listened to the server: its records stay gone (37)
         guard libraries[repo] != nil, !shutDown else { return 0 }
         var n = 0
         for s in steps {
-            let u = map.apply(s.changes, repo: repo, reuse: restoring.isEmpty ? { _, _ in nil } : { p, e in Self.reusedID(p, e, restoring) })
+            let u = map.apply(s.changes, repo: repo, reuse: restoring.isEmpty ? { _, _ in nil } : { p, e in Self.reusedID(p, e, restoring, kids: restoringKids) })
             n += u.updated.count + u.deleted.count
             for c in u.conflicts {
                 // a server change hit an item with a pending local change: the pending write keeps both
@@ -400,6 +405,7 @@ public actor SyncEngine {
             try await store.trashRemove(t.id)
             trashed[t.id] = nil
             trashKids = trashKids.filter { $0.value.trashID != t.id }
+            await saveTrashKids()
             await diagnostics.log(.info, "trash", "\(t.path) is back in the library; it left the trash")
         }
         // restored before 170 under a new identifier: the same file is at its place, so the trash's
@@ -650,6 +656,7 @@ public actor SyncEngine {
 
     func path(in parent: ItemID, name: String) throws -> (RepoID, String) {
         if let repo = parent.libraryRepo { return (repo, "/" + name) }
+        if parent == .trash { throw EngineError.notAllowed("nothing is created in the Trash") } // finding 175
         let p = try record(parent)
         guard p.entry.isDirectory else { throw EngineError.notAllowed("parent is not a folder") }
         return (p.repo, p.path + "/" + name)

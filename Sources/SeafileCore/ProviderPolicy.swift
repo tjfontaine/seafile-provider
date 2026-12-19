@@ -113,8 +113,9 @@ public enum ContentPolicy: Sendable, Equatable {
 
 extension ProviderItem {
     public var capabilities: ItemCapabilities {
-        // in Finder's Trash: Put Back (reparent), delete (forget), and read a file (finding 151)
-        if parent == .trash { return kind == .file ? [.read, .reparent, .delete] : [.read, .enumerate, .reparent, .delete] }
+        // in Finder's Trash: Put Back (reparent), delete (forget), read a file (finding 151), and trash
+        // (moving it to the Trash again changes nothing; Nextcloud's trashed items allow it too, 176)
+        if parent == .trash { return kind == .file ? [.read, .reparent, .delete, .trash] : [.read, .enumerate, .reparent, .delete, .trash] }
         switch kind {
         case .library:
             // Libraries can be renamed by their owner only through the web UI; Finder may add into them.

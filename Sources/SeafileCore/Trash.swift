@@ -73,7 +73,26 @@ extension StateStore {
     }
 }
 
+extension StateStore {
+    static let trashKidsKey = "trash_kids"
+    public func trashKids() throws -> [TrashChild] {
+        guard let s = try meta(Self.trashKidsKey) else { return [] }
+        return (try? JSONDecoder().decode([TrashChild].self, from: Data(s.utf8))) ?? []
+    }
+    public func setTrashKids(_ kids: [TrashChild]) throws {
+        let d = try JSONEncoder().encode(kids.sorted { $0.id.raw < $1.id.raw })
+        try setMeta(Self.trashKidsKey, kids.isEmpty ? nil : String(decoding: d, as: UTF8.self))
+    }
+}
+
 extension SyncEngine {
+    /// Keeps what is known about trashed folders' contents in the store (finding 177).
+    func saveTrashKids() async {
+        do { try await store.setTrashKids(Array(trashKids.values)) } catch {
+            await diagnostics.log(.error, "trash", "saving trashed folders' contents: \(Redact.error(error))")
+        }
+    }
+
     /// A trashed item as Finder sees it: in the trash container, with what it had.
     func trashedItem(_ t: TrashRecord) -> ProviderItem {
         let version = Data((t.fileID?.hex ?? "dir").utf8)
@@ -104,6 +123,8 @@ extension SyncEngine {
         let r = try record(id)
         var t = TrashRecord(id: id, repo: r.repo, path: r.path, isDirectory: r.entry.isDirectory, size: r.entry.size,
                             mtime: r.entry.mtime, fileID: r.entry.isDirectory ? nil : ObjectID(r.entry.id))
+        // what the system has inside a folder stays with it, under the same identifiers (finding 177)
+        let kids = r.entry.isDirectory ? map.subtree(of: id).map { TrashChild($0, trashID: id) } : []
         // recorded first: a crash after the server's delete still leaves it in Finder's Trash
         try await store.trashInsert(t)
         trashed[id] = t
@@ -115,6 +136,10 @@ extension SyncEngine {
         guard deleted else {
             try? await store.trashRemove(id); trashed[id] = nil
             throw EngineError.versionMismatch
+        }
+        if !kids.isEmpty {
+            for k in kids { trashKids[k.id] = k }
+            await saveTrashKids()
         }
         if let e = try? await client.trash(r.repo, path: t.parentDir), let m = TrashRecord.match(e, name: t.name, isDirectory: t.isDirectory) {
             t.commitID = m.commitID
@@ -153,6 +178,7 @@ extension SyncEngine {
             try await store.trashRemove(id)
             trashed[id] = nil
             trashKids = trashKids.filter { $0.value.trashID != id }
+            await saveTrashKids()
             try await persist()
         }
         // a parent folder the restore made again comes in with the sync: hang the item under it
@@ -175,13 +201,50 @@ extension SyncEngine {
         guard trashed[id] != nil else { return }
         try await store.trashRemove(id)
         trashed[id] = nil
+        if trashKids.values.contains(where: { $0.trashID == id }) {
+            trashKids = trashKids.filter { $0.value.trashID != id }
+            await saveTrashKids()
+        }
         try await store.logChange(id, deleted: true)
         onChange?()
     }
 }
 
+/// The trash container item (finding 175). Capabilities as Nextcloud's File Provider gives its trash
+/// container (whose users see trashed items in Finder's Trash): enumerate, delete, rename, reparent,
+/// write and trash. Each is harmless here: a rename or write of the container itself changes nothing
+/// (the extension answers with the container as it is), nothing can be created in it, and deleting it
+/// empties it (our records only; the server's trash keeps everything) while the container stays.
+///
+/// Finding 176: on 98e6631 Finder asked for Touch ID to move an item to the Trash; the domain's `.Trash`
+/// was dr-x------ (not writable), which is what Finder protects. The container now also allows adding
+/// items (moving into it) and says it is owner-writable, as Nextcloud's does ([.userReadable,
+/// .userWritable]; ours keeps execute, which a folder needs to be traversed).
+public enum TrashContainer {
+    public static let capabilities: ItemCapabilities = [.enumerate, .delete, .rename, .reparent, .write, .trash, .addSubItems]
+    public static let fileSystemFlags: FileSystemFlags = [.userReadable, .userWritable, .userExecutable]
+    public static let filename = "Trash"
+}
+
+extension SyncEngine {
+    /// Deleting the trash container: forgets every trashed record, as deleting each one from Finder's
+    /// Trash does. Returns how many there were.
+    @discardableResult
+    public func emptyTrash() async throws -> Int {
+        let ids = Array(trashed.keys)
+        for id in ids { try await removeFromTrash(id) }
+        await diagnostics.log(.info, "trash", "emptied: \(ids.count) item(s) forgotten; the server's trash keeps them")
+        return ids.count
+    }
+}
+
 /// A file or folder inside a trashed folder (finding 171), as read from the trash entry's commit.
-public struct TrashChild: Sendable, Equatable {
+///
+/// Finding 177: the system never enumerated a trashed folder, so lazily listed children never reached
+/// the domain's `.Trash`. What the system already has inside a folder is kept at the moment of the trash,
+/// under the identifiers it knows, with the trashed folder as their root: it is reported updated, not
+/// deleted, and is kept in the store across restarts.
+public struct TrashChild: Sendable, Equatable, Codable {
     public var id: ItemID
     public var parent: ItemID
     /// The trashed folder it is in (at any depth).
@@ -190,6 +253,33 @@ public struct TrashChild: Sendable, Equatable {
     /// Where it was (library-relative).
     public var path: String
     public var entry: Dirent
+
+    public init(id: ItemID, parent: ItemID, trashID: ItemID, repo: RepoID, path: String, entry: Dirent) {
+        self.id = id; self.parent = parent; self.trashID = trashID; self.repo = repo; self.path = path; self.entry = entry
+    }
+
+    /// A known item inside a folder being trashed, kept as it was.
+    public init(_ r: ItemRecord, trashID: ItemID) {
+        self.init(id: r.id, parent: r.parent, trashID: trashID, repo: r.repo, path: r.path,
+                  entry: Dirent(id: ObjectID(r.entry.id) ?? .empty, mode: r.entry.mode, mtime: r.entry.mtime, name: r.name, size: r.entry.size))
+    }
+
+    enum CodingKeys: String, CodingKey { case id, parent, trashID, repo, path, fsID, mode, mtime, size }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let path = try c.decode(String.self, forKey: .path)
+        let name = String(path[path.index(after: path.lastIndex(of: "/") ?? path.startIndex)...])
+        self.init(id: try c.decode(ItemID.self, forKey: .id), parent: try c.decode(ItemID.self, forKey: .parent),
+                  trashID: try c.decode(ItemID.self, forKey: .trashID), repo: try c.decode(RepoID.self, forKey: .repo), path: path,
+                  entry: Dirent(id: try c.decode(ObjectID.self, forKey: .fsID), mode: try c.decode(UInt32.self, forKey: .mode),
+                                mtime: try c.decode(Int64.self, forKey: .mtime), name: name, size: try c.decodeIfPresent(Int64.self, forKey: .size)))
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(parent, forKey: .parent); try c.encode(trashID, forKey: .trashID)
+        try c.encode(repo, forKey: .repo); try c.encode(path, forKey: .path); try c.encode(entry.id, forKey: .fsID)
+        try c.encode(entry.mode, forKey: .mode); try c.encode(entry.mtime, forKey: .mtime); try c.encodeIfPresent(entry.size, forKey: .size)
+    }
 
     static let readOnlyReason = "items in a trashed folder come back with the folder (Put Back the folder, or Restore Deleted Files)"
 
@@ -201,10 +291,19 @@ public struct TrashChild: Sendable, Equatable {
 }
 
 extension SyncEngine {
+    /// Whether an item is inside a trashed folder (finding 177).
+    public func isInTrashedFolder(_ id: ItemID) -> Bool { trashKid(id) != nil }
+
     /// A child of a trashed folder whose folder is still in Finder's Trash.
     func trashKid(_ id: ItemID) -> TrashChild? {
         guard let k = trashKids[id], trashedRecord(k.trashID) != nil else { return nil }
         return k
+    }
+
+    /// What trashed folders hold, as known (the working set's last page carries it too, finding 177).
+    public func trashedFolderContents() -> [ProviderItem] {
+        trashKids.values.filter { trashedRecord($0.trashID) != nil && isVisible($0.repo) }
+            .sorted { $0.id.raw < $1.id.raw }.map(trashChildItem)
     }
 
     func trashChildItem(_ k: TrashChild) -> ProviderItem {
@@ -236,9 +335,11 @@ extension SyncEngine {
             (trashID, repo, base, dirID) = (k.trashID, k.repo, k.path, k.entry.id)
         } else { return [] }
         let dir = try await source(repo).directory(dirID)
+        // an item kept at the trash (177) keeps its identifier; one never seen gets a derived one (171)
+        let known = Dictionary(trashKids.values.filter { $0.trashID == trashID }.map { (nfc($0.path), $0.id) }, uniquingKeysWith: { a, _ in a })
         return dir.entries.sorted { $0.name < $1.name }.map { e in
             let p = base + "/" + e.name
-            let k = TrashChild(id: TrashChild.id(in: trashID, path: p), parent: id, trashID: trashID, repo: repo, path: p, entry: e)
+            let k = TrashChild(id: known[nfc(p)] ?? TrashChild.id(in: trashID, path: p), parent: id, trashID: trashID, repo: repo, path: p, entry: e)
             trashKids[k.id] = k
             return trashChildItem(k)
         }
@@ -260,7 +361,8 @@ extension SyncEngine {
     /// The identifier an item a sync adds should keep (finding 170): a trashed item restored at its path
     /// gets its own (a file only when it is the same content); what is inside a restored folder gets the
     /// one the trash listed it under.
-    static func reusedID(_ path: String, _ entry: Dirent, _ restoring: [String: TrashRecord]) -> ItemID? {
+    static func reusedID(_ path: String, _ entry: Dirent, _ restoring: [String: TrashRecord],
+                         kids: [String: ItemID] = [:]) -> ItemID? {
         let p = nfc(path)
         // a file restored is the same object; a new file someone else saved at the name is not this one
         if let t = restoring[p] {
@@ -270,7 +372,7 @@ extension SyncEngine {
         var a = Substring(p)
         while let i = a.lastIndex(of: "/"), i != a.startIndex {
             a = a[..<i]
-            if let t = restoring[String(a)] { return t.isDirectory ? TrashChild.id(in: t.id, path: p) : nil }
+            if let t = restoring[String(a)] { return t.isDirectory ? (kids[p] ?? TrashChild.id(in: t.id, path: p)) : nil }
         }
         return nil
     }

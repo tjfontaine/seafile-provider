@@ -31,8 +31,8 @@ import Testing
         #expect(TrashChanges.ids(TrashChanges.anchor([])) == [])
 
         let ext = try Self.src("Extension/FileProviderExtension.swift")
-        #expect(ext.contains("if id == .trash { done.value(TrashContainerItem(), nil); return }"))
-        #expect(ext.contains("case .trashContainer: return TrashEnumerator(runtime: runtime)"))
+        #expect(ext.contains("if id == .trash {") && ext.contains("done.value(TrashContainerItem(), nil); return"))
+        #expect(ext.contains("case .trashContainer:") && ext.contains("return TrashEnumerator(runtime: runtime)"))
         let enums = try Self.src("Extension/Enumerators.swift")
         let te = MacBatchTests.slice(enums, from: "final class TrashEnumerator", to: "func currentSyncAnchor")
         #expect(te.contains("trashChanges(since:") && te.contains("didDeleteItems"))

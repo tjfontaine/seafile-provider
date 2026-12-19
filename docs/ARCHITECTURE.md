@@ -117,17 +117,28 @@ nothing is lost if the extension isn't running.
 
 ### Platform limits in the app
 
-- **Finder's Trash** (findings 151, 160, 167). The domain syncs the trash (`supportsSyncingTrash`), so
-  Move to Trash reaches the extension as a reparent to `.trashContainer`. The item goes to the library's
-  trash on the server, which keeps it for its retention period, and Finder shows no "deleted
-  immediately" dialog. Apple documents that the system sets a trashed item's parent to
-  `.trashContainer` and that the extension "must enumerate all trashed items on request". On the Mac
-  the system never made that request: no trash enumerator was created and the trash item was never
-  looked up, even with Finder's Trash window open, so the window stayed empty. No documented domain
-  setting or item capability puts a provider's trash in that window. Finder merges `~/.Trash` and iCloud
-  Drive's own trash. So the documented way back is Settings › Accounts › Restore Deleted Files, which
-  opens the library's trash on the website. The app no longer mentions Put Back. The trash enumerator,
-  the trash container item and Put Back stay in the extension for the day the system asks.
+- **Finder's Trash** (findings 151, 160, 167, 175-177). The domain syncs the trash (`supportsSyncingTrash`),
+  so Move to Trash reaches the extension as a reparent to `.trashContainer`. The item goes to the
+  library's trash on the server, which keeps it for its retention period. The FileProvider SDK header
+  (27.1 SDK) says of `supportsSyncingTrash`: "On macOS, this is surfaced to the user as the Trash in
+  Finder … defaults to YES". Nextcloud's client sets only that, and its users see trashed items in the
+  Mac's Trash. The earlier note here that no documented setting exists was wrong.
+  - Status: expected to work; not yet seen on macOS 27. On 6da4958 the system kept a per-domain `.Trash`
+    under `~/Library/CloudStorage/<domain>/`, but Finder's Trash window didn't show it.
+  - Two leads are being tested:
+    - The system may still hold our answer from before 160, when the trash container was "no such
+      item". Format 4 reset only the change log; the domain was never removed and added again.
+    - The container's capabilities. They are now as Nextcloud's (enumerate, delete, rename, reparent,
+      write, trash), plus adding items. The container says it is owner-writable: a read-only `.Trash`
+      made Finder ask for Touch ID on Move to Trash (176). A rename or write of the container itself
+      changes nothing. Deleting it forgets our records and keeps the container. Nothing can be created
+      in it.
+  - What a trashed folder held is kept at the moment of the trash, under the identifiers the system
+    knows (177). The system was never seen to list a trashed folder.
+  - The extension logs publicly when the system asks for the trash container item, when it creates the
+    trash enumerator and when it lists a trashed folder.
+  - Fallback, and the documented way back until the Trash window shows our items: Settings › Accounts ›
+    Restore Deleted Files, which opens the library's trash on the website.
 - **Keep-both copy names carry the device name** (finding 169c). A copy this Mac makes is named
   "<name> (<device name>, <date>)<.ext>". The device name defaults to the Mac's computer name and can be
   changed under Options when signing in. The copy is uploaded, so anyone the library is shared with sees
