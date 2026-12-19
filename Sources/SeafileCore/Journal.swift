@@ -280,6 +280,11 @@ public struct OperationExecutor: Sendable {
                     // what landed between our check and our update is put back beside ours (finding 153)
                     let saved = try await rescueLost(e, mine: r.fileID, base: base)
                     return saved.isEmpty ? .done(path: e.path, entry: mine) : .doneRescued(path: e.path, entry: mine, theirsPaths: saved)
+                } catch SeafileError.conflict(let cur?) where cur != base {
+                    // refused the probe, naming another version: someone saved after our check. Only a server
+                    // with the extension refuses a probe, so that is known too; then keep both as below.
+                    precondition.set(true)
+                    throw SeafileError.conflict(serverFileID: cur)
                 } catch SeafileError.conflict(let cur?) where cur == base {
                     precondition.set(true) // refused the probe, naming the version we expect: the extension is there
                     opts.probeExpectedFileID = nil; opts.serverEnforcesPrecondition = true

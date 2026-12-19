@@ -2,20 +2,38 @@
 # Scratch Seafile for SeafileCore integration tests (127.0.0.1 only, throwaway).
 # up: create secrets if missing, start, wait for /api2/ping/. stop: stop, keep data. down: stop and delete the volumes.
 # env: prints the variables the integration tests read (SEAFILE_TEST_URL/USER/PASSWORD).
-# up --notify: also run the notification server (compose.notification.yaml); remembered until up --no-notify.
+# Options to up (each remembered until its opposite is given):
+#   --notify / --no-notify      also run the notification server (compose.notification.yaml)
+#   --fork / --stock            the server forks this client is built for (compose.fork.yaml, fork/Dockerfile),
+#                               as a separate instance (own volumes and secrets, port 8092); stop/down/env/logs
+#                               act on whichever is selected
+#   --throttle / --no-throttle  limit uploads to SCRATCH_UPLOAD_KBPS KB/s (default 256) so one stays in
+#                               flight long enough to cancel (compose.throttle.yaml)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 envdir=$HOME/.config/seafile-scratch
-envf=$envdir/env
-case "${2:-}" in
---notify) mkdir -p "$envdir"; touch "$envdir/notify" ;;
---no-notify) rm -f "$envdir/notify" ;;
-esac
+cmd=${1:-}; [ $# -gt 0 ] && shift
+for opt in "$@"; do
+  case "$opt" in
+  --notify|--fork|--throttle) mkdir -p "$envdir"; touch "$envdir/${opt#--}" ;;
+  --no-notify) rm -f "$envdir/notify" ;;
+  --stock) rm -f "$envdir/fork" ;;
+  --no-throttle) rm -f "$envdir/throttle" ;;
+  *) echo "unknown option $opt" >&2; exit 2 ;;
+  esac
+done
 files=(-f "$here/compose.yaml")
+if [ -f "$envdir/fork" ]; then
+  envf=$envdir/fork.env; port=8092; project=(-p seafile-scratch-fork)
+  files+=(-f "$here/compose.fork.yaml")
+else
+  envf=$envdir/env; port=8090; project=()
+fi
 [ -f "$envdir/notify" ] && files+=(-f "$here/compose.notification.yaml")
-dc() { ${DOCKER:-sudo docker} compose --env-file "$envf" "${files[@]}" "$@"; }
+[ -f "$envdir/throttle" ] && files+=(-f "$here/compose.throttle.yaml")
+dc() { ${DOCKER:-sudo docker} compose ${project[@]+"${project[@]}"} --env-file "$envf" "${files[@]}" "$@"; }
 rnd() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-32}"; }
-case "${1:-}" in
+case "$cmd" in
 up)
   if [ ! -f "$envf" ]; then
     mkdir -p "$envdir"; chmod 700 "$envdir"; umask 077
@@ -26,11 +44,15 @@ SEAFILE_REDIS_PASSWORD=$(rnd)
 SEAFILE_JWT_PRIVATE_KEY=$(rnd 40)
 SEAFILE_ADMIN_EMAIL=scratch-admin@example.invalid
 SEAFILE_ADMIN_PASSWORD=$(rnd)
-SCRATCH_PORT=8090
+SCRATCH_PORT=$port
 EOT
   fi
+  [ -f "$envdir/fork" ] && dc build seafile  # first time: builds the fork fileserver and overlay (a few minutes)
   dc up -d --remove-orphans
   . "$envf"
+  if [ -f "$envdir/throttle" ]; then
+    SCRATCH_UPLOAD_KBPS=${SCRATCH_UPLOAD_KBPS:-256} dc run --rm throttle-setup
+  fi
   for _ in $(seq 1 90); do
     if curl -fsS "http://127.0.0.1:$SCRATCH_PORT/api2/ping/" >/dev/null 2>&1; then
       [ -f "$envdir/notify" ] || { echo "scratch seafile up on 127.0.0.1:$SCRATCH_PORT"; exit 0; }
@@ -46,5 +68,5 @@ down) dc down -v; rm -f "$envf" ;;
 env) . "$envf"; echo "export SEAFILE_TEST_URL=http://127.0.0.1:$SCRATCH_PORT SEAFILE_TEST_USER=$SEAFILE_ADMIN_EMAIL SEAFILE_TEST_PASSWORD=$SEAFILE_ADMIN_PASSWORD"
      [ -f "$envdir/notify" ] && echo "export SEAFILE_TEST_NOTIFICATION=1"; true ;;
 logs) dc logs --tail 100 seafile; [ -f "$envdir/notify" ] && dc logs --tail 50 notification-server; true ;;
-*) echo "usage: $0 up [--notify|--no-notify]|stop|down|env|logs" >&2; exit 2 ;;
+*) echo "usage: $0 up [--notify|--no-notify] [--fork|--stock] [--throttle|--no-throttle]|stop|down|env|logs" >&2; exit 2 ;;
 esac

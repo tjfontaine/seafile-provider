@@ -29,6 +29,35 @@ enables the push test. A test of the optional version-checked update (see ARCHIT
 
 `DOCKER="docker"` overrides the default `sudo docker` if your user can talk to Docker directly.
 
+#### The forked server
+
+The client is built for Seafile 13.0.32 with three public forks: the Go fileserver
+([tjfontaine/seafile-server](https://github.com/tjfontaine/seafile-server), tag `house-13.0.32-0010`: version-checked
+updates, block and commit verification on the sync protocol, sync-token expiry) and Seahub and seafevents
+([tjfontaine/seahub](https://github.com/tjfontaine/seahub), [tjfontaine/seafevents](https://github.com/tjfontaine/seafevents):
+stable file ids and their change log). `up --fork` runs that server instead of stock, as a separate instance
+(own volumes and secrets in `~/.config/seafile-scratch/fork.env`, port 8092):
+
+```sh
+scratch/scratch.sh up --fork   # first time: builds the image from the public sources (a few minutes)
+eval "$(scratch/scratch.sh env)"
+swift test
+scratch/scratch.sh up --stock  # back to the stock instance; stop/down/env/logs act on the one selected
+```
+
+`scratch/fork/Dockerfile` builds the fileserver from the tag (checked against its commit) for the host's
+architecture, so it runs natively on Apple Silicon, and lays the Seahub/seafevents files the fork commits change
+over the pinned `seafile-mc` image (`fork/make-overlay.sh`, checked against a pinned MANIFEST hash).
+`compose.fork.yaml` turns on `ENABLE_FILE_ID`. The build needs network access to Docker Hub and GitHub.
+
+#### Holding an upload in flight
+
+`up --throttle` puts a TCP proxy (toxiproxy) in front of the published port and limits uploads (client to server)
+to `SCRATCH_UPLOAD_KBPS` KB/s, default 256, so a 20 MB upload takes over a minute: long enough to cancel, delete
+or quit during it. Downloads are not limited. Works with either instance; remembered until `up --no-throttle`.
+`SCRATCH_UPLOAD_KBPS=64 scratch/scratch.sh up` changes the rate. (nginx's `limit_rate` limits only responses, so
+it can't slow an upload.)
+
 ### Type-checking the Apple sources on Linux
 
 On Linux, `swift build` also compiles `Apple/` against `Apple/Stubs` (AppleStubs), signature-only stand-ins for

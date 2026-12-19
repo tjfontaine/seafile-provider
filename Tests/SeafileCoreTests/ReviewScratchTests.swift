@@ -6,7 +6,9 @@ import Synchronization
 /// A transport that lets a test act around chosen requests: run code before a request goes out, after
 /// its answer arrives (before the caller sees it), lose the answer, or answer for the server.
 final class HookTransport: HTTPTransport, @unchecked Sendable {
-    enum Action: Sendable { case pass, loseResponse, answer(HTTPResponse), cancelBeforeSending }
+    /// `loseResponseIfAccepted`: like loseResponse, but only when the server accepted (2xx); a refusal is
+    /// delivered (the fork refuses the first update's feature probe without committing anything).
+    enum Action: Sendable { case pass, loseResponse, loseResponseIfAccepted, answer(HTTPResponse), cancelBeforeSending }
     typealias Before = @Sendable (HTTPRequest) async throws -> Action
     typealias After = @Sendable (HTTPRequest, HTTPResponse) async throws -> Void
     let inner: HTTPTransport
@@ -23,6 +25,10 @@ final class HookTransport: HTTPTransport, @unchecked Sendable {
         case .loseResponse:
             _ = try await inner.send(request)
             throw SeafileError.transport("simulated: connection dropped after the server answered")
+        case .loseResponseIfAccepted:
+            let r = try await inner.send(request)
+            if (200..<300).contains(r.status) { throw SeafileError.transport("simulated: connection dropped after the server answered") }
+            return r
         }
         let r = try await inner.send(request)
         try await after?(request, r)
@@ -137,7 +143,7 @@ struct ReviewScratchTests {
     @Test func f04_lostResponseAfterCommitIsFinishedNotRetried() async throws {
         try await Self.withEngine("f04") { env in
             let e = env.engine
-            env.hooks.set(before: { r in r.isUpload ? .loseResponse : .pass })
+            env.hooks.set(before: { r in r.isUpload ? .loseResponseIfAccepted : .pass })
             let made = try await e.create(in: env.lib, name: "a.txt", isDirectory: false, stagedFile: try Self.stage(env, Data("a".utf8)), mtime: nil)
             let edited = try await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try Self.stage(env, Data("b".utf8)), mtime: nil)
             env.hooks.clear()
@@ -207,8 +213,8 @@ struct ReviewScratchTests {
             let made = try await e.create(in: env.lib, name: "m.txt", isDirectory: false, stagedFile: try Self.stage(env, Data("v1".utf8)), mtime: nil)
             let mine = Data("mine".utf8)
             let other = env.other, repo = env.repo
-            env.hooks.set(after: { r, _ in
-                if r.isUpload {
+            env.hooks.set(after: { r, resp in
+                if r.isUpload, (200..<300).contains(resp.status) { // after the update that landed (not a refused probe)
                     let cur = try await other.fileID(repo, path: "/m.txt")!
                     _ = try await other.upload(repo, parentDir: "/", name: "m.txt", source: DataSource(Data("theirs-after".utf8)), precondition: .expectFileID(cur))
                 }
@@ -243,6 +249,9 @@ struct ReviewScratchTests {
             // a small update first: the probe finds a stock server (scratch runs the stock fileserver)
             let small = try await e.create(in: env.lib, name: "s.txt", isDirectory: false, stagedFile: try Self.stage(env, Data("s1".utf8)), mtime: nil)
             _ = try await e.modifyContents(small.id, baseContentVersion: small.contentVersion, stagedFile: try Self.stage(env, Data("s2".utf8)), mtime: nil)
+            // the forked server refuses a stale update itself, so there is no window to race (that refusal is
+            // covered by LostUpdateScratchTests and f07 with the extension)
+            if await e.executor.precondition.known == true { return }
             #expect(await e.executor.precondition.known == false)
 
             let made = try await e.create(in: env.lib, name: "r.txt", isDirectory: false, stagedFile: try Self.stage(env, Data("base".utf8)), mtime: nil)

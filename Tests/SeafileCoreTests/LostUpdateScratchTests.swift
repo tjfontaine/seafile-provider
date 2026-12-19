@@ -5,7 +5,8 @@ import Testing
 
 /// Finding 153 (P0): on a stock server (no expected_file_id at commit), a version saved between our check
 /// and our commit was overwritten with no trace. Now both contents survive: ours holds the name, theirs is a
-/// keep-both copy, with a Needs a Look item and a notification.
+/// keep-both copy, with a Needs a Look item and a notification. On the fork the probe path never opens that
+/// window: the server refuses the stale update, and the usual keep-both applies (ours is the copy).
 @Suite(.enabled(if: Scratch.enabled), .serialized, .timeLimit(.minutes(5)))
 struct LostUpdateScratchTests {
     /// `knownStock`: the server is already known to lack the extension (the narrow-window path); otherwise
@@ -27,6 +28,23 @@ struct LostUpdateScratchTests {
                                                  stagedFile: try EngineScratchTests.stage(env, ours), mtime: nil)
             await e.setBeforeCommit(nil)
             #expect(ran.withLock { $0 })
+            if !knownStock, await e.executor.precondition.known == true {
+                // The fork refuses the stale update itself (expected_file_id): theirs keeps the name, ours is
+                // the keep-both copy, and nothing is overwritten even for an instant.
+                func content(_ path: String) async throws -> Data? {
+                    guard let d = try await env.client.dirent(env.repo, path: path), !d.isDirectory else { return nil }
+                    let layout = try await BlockReader(client: env.client, repo: env.repo).layout(file: d.id)
+                    return try await BlockReader(client: env.client, repo: env.repo).read(layout, range: 0..<layout.size)
+                }
+                #expect(try await content("/nconf.txt") == theirs)
+                let copies = try await env.client.listDirectory(env.repo, path: "/").filter { $0.name.hasPrefix("nconf (") }
+                #expect(copies.count == 1)
+                let copy = try #require(copies.first)
+                #expect(out.filename == copy.name)
+                #expect(try await content("/" + copy.name) == ours)
+                #expect(try await e.needsALook().contains { $0.kind == .keptBoth })
+                return
+            }
             #expect(out.id == file.id && out.filename == "nconf.txt")
             #expect(try await EngineScratchTests.fetch(env, file.id) == ours)
 

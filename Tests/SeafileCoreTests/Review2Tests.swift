@@ -356,7 +356,10 @@ struct Review2ScratchTests {
     @Test func f191_sameItemWritesRunOneAtATime() async throws {
         try await R.withEngine("r2-191") { env in
             let e = env.engine
-            let f = try await e.create(in: env.lib, name: "same.bin", isDirectory: false, stagedFile: try R.stage(env, Data("v0".utf8)), mtime: nil)
+            let f0 = try await e.create(in: env.lib, name: "same.bin", isDirectory: false, stagedFile: try R.stage(env, Data("v0".utf8)), mtime: nil)
+            // one save first, so the server's precondition support is known: on the fork, the first update is
+            // also a refused probe (a second POST that is not what this test counts)
+            let f = try await e.modifyContents(f0.id, baseContentVersion: f0.contentVersion, stagedFile: try R.stage(env, Data("v0b".utf8)), mtime: nil)
             let v = pseudoRandom(256 << 10, seed: 191)
             let s2 = try R.stage(env, v)
             let fired = Mutex(false), uploads = Mutex(0)

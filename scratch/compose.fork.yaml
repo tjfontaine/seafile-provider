@@ -1,0 +1,9 @@
+# The forks this client is built for (scratch.sh up --fork): the seafile service built from fork/Dockerfile
+# (fork fileserver + Seahub/seafevents file-id overlay, public sources only), with file ids on.
+services:
+  seafile:
+    image: seafile-provider-scratch-fork:house-13.0.32-0010
+    build:
+      context: fork
+    environment:
+      - ENABLE_FILE_ID=true

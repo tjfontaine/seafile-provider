@@ -55,6 +55,10 @@ eval "$(scratch/scratch.sh env)"; swift test  # adds the integration tests
 scratch/scratch.sh down                       # remove it and its data
 ```
 
+`scratch.sh up --fork` runs the forked server the client is built for instead (built from the public forks; runs on
+Apple Silicon), and `up --throttle` slows uploads so one can be cancelled mid-flight. See
+[BUILDING.md](BUILDING.md#the-forked-server).
+
 The integration tests refuse any server that is not on 127.0.0.1. Never point them at a server with real data.
 
 ## Architecture
