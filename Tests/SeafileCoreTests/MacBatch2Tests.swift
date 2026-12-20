@@ -227,4 +227,14 @@ import Testing
         #expect(LastSyncSeed.seed(status: known, stateFiles: files) == known)
         #expect(LastSyncSeed.seed(status: nil, stateFiles: files, now: then.addingTimeInterval(-60)) == nil) // never in the future
     }
+
+    /// Mac check 2026-12-19: Open in Finder raised Finder's "does not have permission to open" alert.
+    /// The domain root from getUserVisibleURL is security-scoped, so the open starts access first.
+    @Test func openInFinderStartsSecurityScopedAccess() throws {
+        let m = try MacBatchTests.app("AppModel.swift")
+        let open = MacBatchTests.slice(m, from: "static func openFolder", to: "log.notice")
+        #expect(open.contains("startAccessingSecurityScopedResource()"))
+        #expect(open.contains("stopAccessingSecurityScopedResource()"))
+        #expect(MacBatchTests.slice(m, from: "func openInFinder", to: "static func openFolder").contains("Self.openFolder(u)"))
+    }
 }

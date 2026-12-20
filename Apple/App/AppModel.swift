@@ -496,7 +496,16 @@ final class AppModel {
 
     func openInFinder(_ account: AccountConfig) {
         if isPreview { return }
-        Task { if let u = await DomainController.rootURL(account) { NSWorkspace.shared.open(u) } }
+        Task { if let u = await DomainController.rootURL(account) { Self.openFolder(u) } }
+    }
+
+    /// The root URL from getUserVisibleURL is security-scoped: a sandboxed app that opens it without
+    /// starting access gets Finder's "does not have permission to open" alert (Mac check, 2026-12-19).
+    static func openFolder(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let opened = NSWorkspace.shared.open(url)
+        log.notice("open in finder: scoped \(scoped, privacy: .public) opened \(opened, privacy: .public)")
     }
 
     func openInBrowser(_ account: AccountConfig) { if !isPreview { NSWorkspace.shared.open(account.primaryURL) } }
