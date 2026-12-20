@@ -17,10 +17,10 @@ import AppKit
         for s in [MenuBarState.needsALook, .cantSync, .signedOut] { #expect(s.tint == .attention) }
         for s in [MenuBarState.offline, .notSetUp] { #expect(s.tint == .quiet) }
     }
-    // a green check means synced: no status yet and paused get their own quiet symbols
+    // a green check means synced: no status yet is starting and paused is paused, quiet both
     @Test func rowSymbolAndTint() {
         func snap(_ st: StatusSnapshot.State) -> StatusSnapshot { StatusSnapshot(accountID: "a", state: st) }
-        #expect(StatusPresentation.rowSymbol(nil, signedOut: false) == "clock")
+        #expect(StatusPresentation.rowSymbol(nil, signedOut: false) == MenuBarState.starting.panelSymbol)
         #expect(StatusPresentation.rowTint(nil, signedOut: false) == .quiet)
         #expect(StatusPresentation.rowSymbol(snap(.paused), signedOut: false) == "pause.circle.fill")
         #expect(StatusPresentation.rowTint(snap(.paused), signedOut: false) == .quiet)
@@ -29,17 +29,7 @@ import AppKit
         #expect(StatusPresentation.rowSymbol(snap(.syncing), signedOut: false) == MenuBarState.syncing.panelSymbol)
         #expect(StatusPresentation.rowTint(snap(.syncing), signedOut: false) == .active)
         #expect(StatusPresentation.rowSymbol(snap(.upToDate), signedOut: false) == "checkmark.circle.fill")
-        #expect(StatusPresentation.allSymbols.contains("clock") && StatusPresentation.allSymbols.contains("pause.circle.fill"))
-    }
-    @Test func headerOverrides() {
-        let up = StatusSnapshot(accountID: "a", state: .upToDate), paused = StatusSnapshot(accountID: "b", state: .paused)
-        let missing = StatusPresentation.header(.upToDate, statuses: ["a": up], accountIDs: ["a", "b"])
-        #expect(missing?.symbol == "clock" && missing?.tint == .quiet && missing?.title == "Starting…")
-        let allPaused = StatusPresentation.header(.upToDate, statuses: ["b": paused], accountIDs: ["b"])
-        #expect(allPaused?.symbol == "pause.circle.fill" && allPaused?.tint == .quiet && allPaused?.title == "Paused")
-        #expect(StatusPresentation.header(.upToDate, statuses: ["a": up, "b": paused], accountIDs: ["a", "b"]) == nil)
-        #expect(StatusPresentation.header(.syncing, statuses: [:], accountIDs: ["a"]) == nil)
-        #expect(StatusPresentation.header(.upToDate, statuses: ["a": up], accountIDs: ["a"]) == nil)
+        #expect(MenuBarState.starting.tint == .quiet && MenuBarState.paused.tint == .quiet)
     }
     @Test func shortLine_signedOutWins() {
         #expect(StatusPresentation.shortLine(nil, signedOut: true) == "Signed out")

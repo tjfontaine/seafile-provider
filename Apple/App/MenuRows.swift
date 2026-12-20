@@ -31,14 +31,11 @@ struct MenuHeader: View {
     let state: MenuBarState
     let title: String
     let detail: String?
-    /// "Starting…" or "Paused" when the state says up to date but an account isn't (StatusPresentation.header).
-    var override: (symbol: String, tint: StatusTint, title: String)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let title = override?.title ?? self.title
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: override?.symbol ?? state.panelSymbol).font(.title2).tinted(override?.tint ?? state.tint)
+            Image(systemName: state.panelSymbol).font(.title2).tinted(state.tint)
                 .frame(width: 28)
                 .symbolEffect(.rotate, isActive: state == .syncing && !reduceMotion)
             VStack(alignment: .leading, spacing: 2) {
