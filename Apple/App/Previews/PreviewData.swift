@@ -90,6 +90,12 @@ enum PreviewData {
                  libraries: [home.id: libraries, work.id: Array(libraries.prefix(4))])
     }
 
+    /// One account syncing with nothing counted yet: plain "Syncing", never "Syncing 0 items".
+    static func syncing() -> AppModel {
+        AppModel(preview: [home], status: [home.id: StatusSnapshot(accountID: home.id, state: .syncing)],
+                 libraries: [home.id: libraries])
+    }
+
     /// Just added: macOS hasn't turned the location on and the login item waits for approval.
     static func needsSetup() -> AppModel {
         let facts = Setup.Facts(signedIn: true, domainRegistered: true, userEnabled: false, extensionReported: false, enabledFor: nil)

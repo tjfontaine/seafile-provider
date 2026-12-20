@@ -61,7 +61,8 @@ struct NeedsALookRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: StatusPresentation.kindSymbol(item.kind))
-                .foregroundStyle(item.kind == .uploadFailed || item.kind == .deleteRefused ? Color.orange : Color.secondary)
+                // quiet kinds turn primary under Increase Contrast, like `.secondaryText()` (finding 149)
+                .tinted(item.kind == .uploadFailed || item.kind == .deleteRefused ? .attention : .quiet)
                 .frame(width: 20) // symbols differ in width; keep the text column aligned
                 .accessibilityHidden(true) // the reason sentence says it in words
             VStack(alignment: .leading, spacing: 4) {

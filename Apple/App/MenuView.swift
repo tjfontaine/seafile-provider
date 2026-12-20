@@ -134,8 +134,8 @@ struct ProblemRow: View {
 #Preview("Menu – long names, errors") { MenuView(model: PreviewData.crowded()).frame(width: 360) } // the panel's ideal width
 // Increased contrast is read-only in the environment: use the canvas's Variants control for it.
 #Preview("Menu – dark") { MenuView(model: PreviewData.trouble()).preferredColorScheme(.dark) }
-// typical(): Studio Shared Files is syncing, so its row shows the spinner and the header "Syncing 6 items"
-#Preview("Menu – syncing") { MenuView(model: PreviewData.typical()) }
+// typical() already shows "Syncing 6 items"; this is the count-less case: spinner, "Syncing" in row and header
+#Preview("Menu – syncing") { MenuView(model: PreviewData.syncing()) }
 #Preview("Menu – every header state") {
     VStack(alignment: .leading, spacing: 12) {
         ForEach(MenuBarState.allCases, id: \.self) { s in

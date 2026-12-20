@@ -4,14 +4,26 @@
 
 extension StatusTint {
     /// Meaning, never the only cue: every state also has its own symbol shape and words beside it.
-    var color: Color {
+    /// Quiet is secondary, and primary under Increase Contrast, like `.secondaryText()` (finding 149).
+    func color(_ contrast: ColorSchemeContrast) -> Color {
         switch self {
         case .ok: .green
         case .active: .accentColor
         case .attention: .orange
-        case .quiet: .secondary
+        case .quiet: contrast == .increased ? .primary : .secondary
         }
     }
+}
+
+/// A status tint, read live from the environment so Increase Contrast applies at once.
+struct Tinted: ViewModifier {
+    let tint: StatusTint
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View { content.foregroundStyle(tint.color(contrast)) }
+}
+
+extension View {
+    func tinted(_ tint: StatusTint) -> some View { modifier(Tinted(tint: tint)) }
 }
 
 /// The overall state: its symbol, the title, and one secondary line (last synced, or what is moving).
@@ -26,7 +38,7 @@ struct MenuHeader: View {
     var body: some View {
         let title = override?.title ?? self.title
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: override?.symbol ?? state.panelSymbol).font(.title2).foregroundStyle((override?.tint ?? state.tint).color)
+            Image(systemName: override?.symbol ?? state.panelSymbol).font(.title2).tinted(override?.tint ?? state.tint)
                 .frame(width: 28)
                 .symbolEffect(.rotate, isActive: state == .syncing && !reduceMotion)
             VStack(alignment: .leading, spacing: 2) {
@@ -57,7 +69,7 @@ struct AccountRow: View {
             // one column for every shape, so the names line up
             // a check only when synced: no status yet is a clock, paused a pause
             Image(systemName: StatusPresentation.rowSymbol(snap, signedOut: signedOut))
-                .foregroundStyle(StatusPresentation.rowTint(snap, signedOut: signedOut).color)
+                .tinted(StatusPresentation.rowTint(snap, signedOut: signedOut))
                 .frame(width: 20)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -90,13 +102,15 @@ struct AccountRow: View {
                                 .fixedSize()
                                 .help(n.message)
                                 .accessibilityLabel(AccountSpeech.itemAction(title, file: name))
+                                .accessibilityHint(n.message)
                                 .accessibilityIdentifier(A11yID.Menu.accountNoticeButton(account.id, step: n.step.rawValue))
                         }
                     }
                 }
             }
             Spacer(minLength: 4)
-            if state == .syncing { ProgressView().controlSize(.small) }
+            // the row's words already say "Syncing"
+            if state == .syncing { ProgressView().controlSize(.small).accessibilityHidden(true) }
             if signedOut || notices.contains(where: { $0.step == .signIn }) {
                 Button("Sign In…") { model.showSignIn(account) }
                     .fixedSize()
@@ -144,7 +158,7 @@ struct ImportRow: View {
                         Text(job.progressLine).font(.caption).secondaryText()
                     }
                     Button { model.imports.cancel(job.id) } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered) // every icon button is bordered
                         .help("Stop")
                         .accessibilityLabel("Stop")
                         .accessibilityIdentifier(A11yID.Menu.importJobStop(job.id))
@@ -165,13 +179,13 @@ struct ImportRow: View {
                     Spacer(minLength: 4)
                     if let a = model.accounts.first(where: { $0.id == job.accountID }) {
                         Button { model.openInFinder(a) } label: { Image(systemName: "folder") }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.bordered) // every icon button is bordered
                             .help("Show in Finder")
                             .accessibilityLabel("Show in Finder")
                             .accessibilityIdentifier(A11yID.Menu.importJobShow(job.id))
                     }
                     Button { model.imports.remove(job.id) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered) // every icon button is bordered
                         .help("Close")
                         .accessibilityLabel("Close")
                         .accessibilityIdentifier(A11yID.Menu.importJobRemove(job.id))

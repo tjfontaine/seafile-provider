@@ -79,16 +79,16 @@ struct AccountsSettings: View {
                         // part), then user and server, then the status; the tooltip adds the full address
                         // instead of repeating the name (finding 144: names wrapped mid-token)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        // the state's symbol, tinted; the combined label below already says the state, and a check means synced
-                        Image(systemName: StatusPresentation.rowSymbol(model.status[a.id], signedOut: model.isSignedOut(a)))
-                            .foregroundStyle(StatusPresentation.rowTint(model.status[a.id], signedOut: model.isSignedOut(a)).color)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading) {
-                            // the tooltip on one view only: on the stack each child repeated it (finding 166)
-                            Text(a.displayName).lineLimit(1).truncationMode(.tail).help(AccountRowText.help(a))
-                            Text(AccountRowText.caption(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
-                            Text(model.line(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
-                        }
+                            // the state's symbol, tinted; the combined label below already says the state, and a check means synced
+                            Image(systemName: StatusPresentation.rowSymbol(model.status[a.id], signedOut: model.isSignedOut(a)))
+                                .tinted(StatusPresentation.rowTint(model.status[a.id], signedOut: model.isSignedOut(a)))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading) {
+                                // the tooltip on one view only: on the stack each child repeated it (finding 166)
+                                Text(a.displayName).lineLimit(1).truncationMode(.tail).help(AccountRowText.help(a))
+                                Text(AccountRowText.caption(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
+                                Text(model.line(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
+                            }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(AccountSpeech.summary(a.displayName, status: model.line(a)))
@@ -234,13 +234,26 @@ struct AccountDetail: View {
                                 if show { a.hiddenLibraries.remove(l.id.value) } else { a.hiddenLibraries.insert(l.id.value) }
                                 model.update(a)
                             })) {
-                            Label(l.name, systemImage: StatusPresentation.librarySymbol(l))
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(l.name)
+                                    // read-only has no row below, so its kind is said here, not by the lock alone
+                                    if l.isReadOnly {
+                                        Text(StatusPresentation.libraryKind(l)).font(.caption).secondaryText()
+                                    }
+                                }
+                            } icon: {
+                                // one column for every symbol, so the names line up
+                                Image(systemName: StatusPresentation.librarySymbol(l)).frame(width: 20, alignment: .center)
+                            }
+                            .help(StatusPresentation.libraryKind(l))
                         }
                         .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
-                        .accessibilityValue(StatusPresentation.libraryKind(l)) // the icon's meaning in words
+                        // the icon's meaning in words; the value stays the checkbox's on or off
+                        .accessibilityLabel("\(l.name), \(StatusPresentation.libraryKind(l))")
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
                         // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
-                        // read-only shared libraries get no row: the lock icon and the value say so
+                        // read-only libraries get no row: the caption and the label say so
                         if !l.isOwned && !l.isReadOnly {
                             VStack(alignment: .leading, spacing: 2) {
                                 Toggle(SettingsText.allowChanges, isOn: Binding(
