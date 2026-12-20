@@ -51,9 +51,12 @@ import Testing
         // a cancellation is reported as one, not as an unreachable server (review finding 30)
         let c = ProviderErrorMapping.nsError(CancellationError())
         #expect(c.domain == NSCocoaErrorDomain && c.code == NSUserCancelledError)
-        // paused: the system waits as for an unreachable server; a full disk: Cocoa's out-of-space error
+        // paused: never serverUnreachable, which holds every read of the domain (081c225: an open timed
+        // out). A held write is retried per item; a refused fetch fails at once. A full disk: out of space.
         let p = ProviderErrorMapping.nsError(EngineError.paused)
-        #expect(p.domain == NSFileProviderErrorDomain && p.code == NSFileProviderError.Code.serverUnreachable.rawValue)
+        #expect(p.domain == NSFileProviderErrorDomain && p.code == NSFileProviderError.Code.cannotSynchronize.rawValue)
+        let pf = ProviderErrorMapping.nsError(EngineError.pausedFetch)
+        #expect(pf.domain == NSCocoaErrorDomain && pf.code == NSFileReadUnknownError)
         let d = ProviderErrorMapping.nsError(EngineError.lowDiskSpace)
         #expect(d.domain == NSCocoaErrorDomain && d.code == NSFileWriteOutOfSpaceError)
     }

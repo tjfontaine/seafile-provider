@@ -10,7 +10,7 @@ import Testing
     static var all: [String] {
         let a = account
         return [
-            A11yID.Menu.pause, A11yID.Menu.freeUpSpace(a),
+            A11yID.Menu.pause, A11yID.Menu.freeUpSpace(a), A11yID.Menu.freeingSpace, A11yID.Menu.spaceResult, A11yID.Menu.spaceResultClose, A11yID.Menu.header,
             A11yID.Menu.window, A11yID.Menu.setUp, A11yID.Menu.needsALook, A11yID.Menu.importFolder, A11yID.Menu.syncNow,
             A11yID.Menu.diagnostics, A11yID.Menu.settings, A11yID.Menu.quit, A11yID.Menu.lastError,
             A11yID.Menu.account(a), A11yID.Menu.accountName(a), A11yID.Menu.accountFinder(a), A11yID.Menu.accountBrowser(a),
