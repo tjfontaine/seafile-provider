@@ -67,3 +67,11 @@ struct ImportView: View {
         }
     }
 }
+
+#if DEBUG && canImport(SwiftUI)
+#Preview("Import") {
+    let model = PreviewData.typical()
+    model.pendingImportFolder = URL(fileURLWithPath: "/Users/pat/Pictures/Camera Roll 2026", isDirectory: true)
+    return ImportView(model: model)
+}
+#endif

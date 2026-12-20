@@ -54,3 +54,7 @@ struct DiagnosticsView: View {
         .task { if accountID == nil { accountID = model.accounts.first?.id } }
     }
 }
+
+#if DEBUG && canImport(SwiftUI)
+#Preview("Diagnostics") { DiagnosticsView(model: PreviewData.trouble()) }
+#endif

@@ -61,6 +61,14 @@ Apple Silicon), and `up --throttle` slows uploads so one can be cancelled mid-fl
 
 The integration tests refuse any server that is not on 127.0.0.1. Never point them at a server with real data.
 
+### UI previews
+
+Every window has SwiftUI previews (open a view file in Xcode and show the canvas) that need no server, keychain or
+File Provider domain. They run on sample scenarios in `Apple/App/Previews/PreviewData.swift`: first launch, two
+healthy accounts, setup still to do, everything going wrong, long names and many rows. A preview model
+(`AppModel(preview:)`, DEBUG only) holds only that state. Its actions do nothing, and the wording comes from the real
+code. Use the canvas's Variants control for dark mode and increased contrast.
+
 ## Architecture
 
 SeafileCore (platform-neutral Swift, tested on Linux) makes every decision: protocols, tree diffs, stable item

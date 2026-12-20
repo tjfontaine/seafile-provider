@@ -11,9 +11,10 @@ final class ImportController {
     @ObservationIgnored private var clients: [String: SeafileClient] = [:]
     // The app's own container, not the shared one: the extension (or anything else writing the App Group)
     // cannot swap a job's destination under its bookmark (review finding 22).
-    private let file = AppGroup.appPrivateDirectory.appendingPathComponent("imports.json")
+    private let file: URL
 
     init() {
+        file = AppGroup.appPrivateDirectory.appendingPathComponent("imports.json")
         let old = AppGroup.container.appendingPathComponent("imports.json")
         if !FileManager.default.fileExists(atPath: file.path), FileManager.default.fileExists(atPath: old.path) {
             try? FileManager.default.moveItem(at: old, to: file)
@@ -24,6 +25,14 @@ final class ImportController {
         }
         if let d = try? Data(contentsOf: file), let j = try? JSONDecoder().decode([ImportJob].self, from: d) { jobs = j }
     }
+
+    #if DEBUG
+    /// Previews: these jobs, saved to a temporary file that nothing else reads.
+    init(preview jobs: [ImportJob]) {
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("seafile-preview-imports.json")
+        self.jobs = jobs
+    }
+    #endif
 
     func save() { try? JSONEncoder().encode(jobs).write(to: file, options: .atomic) }
 

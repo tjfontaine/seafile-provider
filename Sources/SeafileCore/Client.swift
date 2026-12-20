@@ -61,6 +61,12 @@ public struct Library: Sendable, Equatable {
     /// The fork's per-library case setting as the library list carries it (finding 245); nil when the
     /// list says nothing (stock, or an older fork), and then repo info is asked.
     public var caseInsensitiveNames: Bool? = nil
+    /// For callers outside the module (the app's SwiftUI previews); the engine builds these from the server.
+    public init(id: RepoID, name: String, type: String, permission: String, encrypted: Bool = false,
+                headCommitID: ObjectID? = nil, version: Int = 1, mtime: Int64? = nil, caseInsensitiveNames: Bool? = nil) {
+        self.id = id; self.name = name; self.type = type; self.permission = permission; self.encrypted = encrypted
+        self.headCommitID = headCommitID; self.version = version; self.mtime = mtime; self.caseInsensitiveNames = caseInsensitiveNames
+    }
     public var isReadOnly: Bool { permission != "rw" }
     /// The signed-in person's own library (api2/repos/ type "repo"). Shared and group libraries, and a list
     /// entry with no type, are not: they are read-only in Finder unless the person allows changes (P0).

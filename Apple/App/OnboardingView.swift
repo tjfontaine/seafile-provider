@@ -335,3 +335,12 @@ struct OnboardingView: View {
         token = nil
     }
 }
+
+#if DEBUG && canImport(SwiftUI)
+#Preview("Set up – new account") { OnboardingView(model: PreviewData.empty()) }
+#Preview("Set up – sign in again") {
+    let model = PreviewData.trouble()
+    model.signInAccount = PreviewData.lapsed
+    return OnboardingView(model: model)
+}
+#endif

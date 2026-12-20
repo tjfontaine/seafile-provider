@@ -312,3 +312,17 @@ struct AccountDetail: View {
         }
     }
 }
+
+#if DEBUG && canImport(SwiftUI)
+// SettingsView opens on General; the Accounts previews show that tab's pane on its own.
+#Preview("Settings – General") { SettingsView(model: PreviewData.typical()) }
+#Preview("Accounts – typical") { AccountsSettings(model: PreviewData.typical()).frame(width: 680, height: 640) }
+#Preview("Accounts – none") { AccountsSettings(model: PreviewData.empty()).frame(width: 680, height: 640) }
+#Preview("Accounts – long name, many libraries") { AccountsSettings(model: PreviewData.crowded()).frame(width: 680, height: 640) }
+#Preview("Account detail") {
+    AccountDetail(model: PreviewData.typical(), account: PreviewData.home, remove: {}).frame(width: 460, height: 600)
+}
+#Preview("Account detail – signed out") {
+    AccountDetail(model: PreviewData.trouble(), account: PreviewData.lapsed, remove: {}).frame(width: 460, height: 600)
+}
+#endif

@@ -96,3 +96,12 @@ struct RowActions: ViewModifier {
         }
     }
 }
+
+#if DEBUG && canImport(SwiftUI)
+#Preview("Needs a Look – every kind") { NeedsALookView(model: PreviewData.trouble()) }
+#Preview("Needs a Look – nothing") { NeedsALookView(model: PreviewData.typical()) }
+#Preview("Needs a Look – 30 rows") { NeedsALookView(model: PreviewData.crowded()) }
+#Preview("Row", traits: .sizeThatFitsLayout) {
+    NeedsALookRow(item: PreviewData.everyLook[0], accountName: "Home") { _ in }.padding()
+}
+#endif

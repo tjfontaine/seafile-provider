@@ -15,11 +15,14 @@ final class AppModel {
     /// approve the login item, sign in again.
     var notices: [String: [SetupNotice]] = [:]
     var startAtLogin: Bool = LoginItem.wanted
-    let imports = ImportController()
+    let imports: ImportController
     @ObservationIgnored let watcher = AppWatcher()
     @ObservationIgnored private var enabledSince: [String: Date] = [:]
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
-    let credentials: any CredentialStore = KeychainCredentialStore()
+    let credentials: any CredentialStore
+    /// Previews only (DEBUG): sample state, nothing read from or written to the shared container, the
+    /// keychain, the server or the system. See Previews/PreviewData.swift.
+    @ObservationIgnored private(set) var isPreview = false
     @ObservationIgnored private var refresher: Task<Void, Never>?
     @ObservationIgnored private var clients: [String: SeafileClient] = [:]
     @ObservationIgnored let sso = SSOSession()
@@ -27,6 +30,8 @@ final class AppModel {
     var signInAccount: AccountConfig?
 
     init() {
+        credentials = KeychainCredentialStore()
+        imports = ImportController()
         if let problem = AppGroup.setupProblem {
             self.problem = AppProblem(problem) // shown instead of running against a container the extension can't see (finding 51)
             return
@@ -78,6 +83,25 @@ final class AppModel {
         }
     }
 
+    #if DEBUG
+    /// Libraries each preview account lists (by account id), in place of the server's answer.
+    @ObservationIgnored var previewLibraries: [String: [Library]] = [:]
+
+    /// Previews: the state given, and nothing else. No App Group, keychain, server, domains, login item or
+    /// timers; tokens live in memory, so `signedIn` decides which accounts read as signed in.
+    init(preview accounts: [AccountConfig], status: [String: StatusSnapshot] = [:], signedIn: Set<String>? = nil,
+         notices: [String: [SetupNotice]] = [:], problem: AppProblem? = nil, libraries: [String: [Library]] = [:],
+         imports: [ImportJob] = []) {
+        let store = InMemoryCredentialStore()
+        for a in accounts where signedIn?.contains(a.id) ?? true { try? store.write(a.credentialKey, "preview") }
+        credentials = store
+        self.imports = ImportController(preview: imports)
+        isPreview = true
+        self.accounts = accounts; self.status = status; self.notices = notices; self.problem = problem
+        previewLibraries = libraries
+    }
+    #endif
+
     /// Reads each domain's state, the login item and the extension's status, and updates `notices`.
     func checkSetup() async {
         var out: [String: [SetupNotice]] = [:]
@@ -96,6 +120,7 @@ final class AppModel {
     }
 
     func perform(_ action: SetupAction, account: AccountConfig) {
+        if isPreview { return }
         switch action {
         case .openFileProviderSettings: if let u = URL(string: Setup.fileProviderSettingsURL) { NSWorkspace.shared.open(u) }
         case .openLoginItemsSettings: SMAppService.openSystemSettingsLoginItems()
@@ -110,6 +135,7 @@ final class AppModel {
     }
 
     func setStartAtLogin(_ on: Bool) {
+        if isPreview { return }
         startAtLogin = on
         LoginItem.wanted = on
         applyLoginItem()
@@ -309,6 +335,7 @@ final class AppModel {
     /// Opens the onboarding window: for `account`, pre-filled to sign in again (finding 90); for nil, a
     /// new account (finding 89).
     func showSignIn(_ account: AccountConfig?) {
+        if isPreview { return }
         signInAccount = account
         signInRequest += 1 // the form starts over each time (finding 138)
         show(WindowID.onboarding)
@@ -398,6 +425,7 @@ final class AppModel {
     }
 
     func signOut(_ account: AccountConfig) async {
+        if isPreview { return }
         do { try await SignInFlow(transport: URLSessionTransport(), credentials: credentials).signOut(account) }
         catch { Self.log.error("sign out: \(Redact.code(error), privacy: .public)"); problem = .signOut } // the server could not revoke the token
         clients[account.id] = nil
@@ -416,6 +444,7 @@ final class AppModel {
     /// Removes the account and its domain. The system keeps changes not yet uploaded in a folder it
     /// returns; that folder is kept and shown (finding 119: it was discarded).
     func remove(_ account: AccountConfig) async {
+        if isPreview { return }
         // the account's folder, read before it goes: the kept files land in a dated folder beside it (272)
         let folder = await DomainController.rootURL(account)
         let since = Date()
@@ -438,6 +467,7 @@ final class AppModel {
     }
 
     func update(_ account: AccountConfig) {
+        if isPreview { if let i = accounts.firstIndex(where: { $0.id == account.id }) { accounts[i] = account }; return }
         do {
             try account.validate()
             try AppGroup.accounts.upsert(account)
@@ -452,6 +482,7 @@ final class AppModel {
     // MARK: actions
 
     func post(_ c: AppCommand, to account: AccountConfig) {
+        if isPreview { return }
         do { try AppGroup.inbox(account.id).post(c); if problem == .inbox { problem = nil } }
         catch { Self.log.error("inbox: \(Redact.code(error), privacy: .public)"); problem = .inbox }
         Task { await DomainController.signal(account) }
@@ -460,12 +491,14 @@ final class AppModel {
     func syncNow() { for a in accounts { post(.syncNow, to: a) } }
 
     func openInFinder(_ account: AccountConfig) {
+        if isPreview { return }
         Task { if let u = await DomainController.rootURL(account) { NSWorkspace.shared.open(u) } }
     }
 
-    func openInBrowser(_ account: AccountConfig) { NSWorkspace.shared.open(account.primaryURL) }
+    func openInBrowser(_ account: AccountConfig) { if !isPreview { NSWorkspace.shared.open(account.primaryURL) } }
 
     func perform(_ action: NeedsALookItem.Action, on item: NeedsALookItem, account: AccountConfig) {
+        if isPreview { return }
         // public, no names: whether a press reached the model (finding 267, VERIFY 136)
         Self.log.notice("needs a look: \(action.rawValue, privacy: .public) on \(item.id, privacy: .public) pressed")
         switch action {
@@ -483,6 +516,7 @@ final class AppModel {
     }
 
     func reveal(_ itemID: String, in account: AccountConfig) {
+        if isPreview { return }
         Task {
             if let u = await DomainController.url(for: itemID, in: account) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
         }
@@ -490,6 +524,7 @@ final class AppModel {
 
     /// A library's trash on the website, where deleted files are restored (finding 133).
     func openTrash(_ library: Library, account: AccountConfig) {
+        if isPreview { return }
         NSWorkspace.shared.open(WebLinks.trashURL(server: account.primaryURL, repo: library.id) ?? account.primaryURL)
     }
 
@@ -498,6 +533,7 @@ final class AppModel {
     var pendingImportFolder: URL?
 
     func beginImport(folder: URL? = nil) {
+        if isPreview { return }
         if let folder {
             pendingImportFolder = folder
             show(WindowID.importFolder)
@@ -523,12 +559,19 @@ final class AppModel {
 
     /// Throws when signed out (NotSignedIn) or when the list can't be read (finding 120 shows each).
     func loadLibraries(for account: AccountConfig, writableOnly: Bool) async throws -> [Library] {
+        #if DEBUG
+        if isPreview {
+            if isSignedOut(account) { throw NotSignedIn() }
+            return Library.choices(previewLibraries[account.id] ?? [], writableOnly: writableOnly)
+        }
+        #endif
         guard let c = client(for: account.id) else { throw NotSignedIn() }
         return Library.choices(try await c.libraries(), writableOnly: writableOnly)
     }
 
     /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.
     func createLibrary(named name: String, for account: AccountConfig) async throws {
+        if isPreview { return }
         guard let c = client(for: account.id) else { throw NotSignedIn() }
         _ = try await c.createLibrary(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
         post(.refreshLibraries, to: account) // Finder shows it now, not at the next 5-minute refresh
@@ -536,12 +579,14 @@ final class AppModel {
 
     /// Top-level folders of a library, for the import destination pop-up (finding 127).
     func topFolders(_ library: Library, account: AccountConfig) async -> [String] {
+        if isPreview { return ["Documents", "Photos", "Projects"] }
         guard let c = client(for: account.id) else { return [] }
         return ((try? await c.listDirectory(library.id, path: "/")) ?? []).filter(\.isDirectory).map(\.name)
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     func startImport(account: AccountConfig, library: Library, destination: String) {
+        if isPreview { return }
         guard let folder = pendingImportFolder, let c = client(for: account.id) else { return }
         do { try imports.start(folder: folder, account: account, client: c, library: library, destination: destination) }
         catch { Self.log.error("import: \(Redact.code(error), privacy: .public)"); problem = .importFailed(ImportText.reason(error)) }

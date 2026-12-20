@@ -248,3 +248,14 @@ struct ImportRow: View {
         .accessibilityIdentifier(A11yID.Menu.importJob(job.id))
     }
 }
+
+#if DEBUG && canImport(SwiftUI)
+#Preview("Menu – typical") { MenuView(model: PreviewData.typical()) }
+#Preview("Menu – first launch") { MenuView(model: PreviewData.empty()) }
+#Preview("Menu – needs setup") { MenuView(model: PreviewData.needsSetup()) }
+#Preview("Menu – trouble") { MenuView(model: PreviewData.trouble()) }
+// macOS has no Dynamic Type: larger text is the system's Text Size setting, which previews can't set.
+#Preview("Menu – long names, errors") { MenuView(model: PreviewData.crowded()) }
+// Increased contrast is read-only in the environment: use the canvas's Variants control for it.
+#Preview("Menu – dark") { MenuView(model: PreviewData.trouble()).preferredColorScheme(.dark) }
+#endif
