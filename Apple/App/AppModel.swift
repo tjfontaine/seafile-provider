@@ -251,6 +251,8 @@ final class AppModel {
     @ObservationIgnored var systemPending: [String: Int] = [:]
     @ObservationIgnored var pendingCheckedAt: Date = .distantPast
     @ObservationIgnored var pendingCheck: Task<Void, Never>?
+    /// When each account's extension was last woken for writes it left waiting (ExtensionWake).
+    @ObservationIgnored var wokenAt: [String: Date] = [:]
 
     func readStatus() {
         // every 5 s while anything is waiting or syncing, else every 30 s (finding 261: a copy of 30 files
@@ -280,7 +282,13 @@ final class AppModel {
             let since = signedInAt[a.id]
             // the watcher's refusal from before a new sign-in no longer counts (its next poll clears it)
             let refused = tokenRefused.contains(a.id) && (since.map { Date().timeIntervalSince($0) > 60 } ?? true)
-            let snap = AppGroup.status(a.id).read() ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
+            let raw = AppGroup.status(a.id).read()
+            if ExtensionWake.shouldWake(raw, now: Date(), lastWake: wokenAt[a.id]) {
+                wokenAt[a.id] = Date()
+                AppModel.log.notice("extension wake: \(raw?.pendingUploads ?? 0, privacy: .public) write(s) waiting and no status for \(Int(Date().timeIntervalSince(raw?.updated ?? Date())), privacy: .public) s; signalling the working set")
+                Task { await DomainController.signal(a) }
+            }
+            let snap = raw ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
             s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
                                   systemPending: systemPending[a.id])
         }
