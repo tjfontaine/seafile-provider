@@ -23,3 +23,10 @@ The stubs follow those declarations: optionality, `any`, `throws`/`async`, `@Sen
 shown. Objective-C optional protocol requirements are modelled as protocol-extension defaults returning an
 optional, which is how they read through the protocol in Swift. When you use a new Apple API, add it to
 `apple-symbols.txt`, regenerate, and write the stub from the reference. The Xcode build stays the final check.
+
+## Sparkle
+
+`Sparkle/` is a separate Linux-only module named `Sparkle`, so `import Sparkle` in `Apple/App/Updater.swift`
+reads the same on both platforms. It is written from Sparkle 2.11.0's headers (the version `Apple/project.yml`
+pins): `SPUUpdater`, `SPUUpdaterDelegate` and `SPUStandardUpdaterController` are `NS_SWIFT_UI_ACTOR`, so the
+stubs are `@MainActor`; the delegate's optional methods are protocol-extension defaults. Update it with the pin.

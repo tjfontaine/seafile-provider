@@ -14,6 +14,8 @@
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
 	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
 	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
+	<!-- the User-Agent names the build: seafile-provider/<marketing> (<build>; <sha>) -->
+	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-actionsui</string>

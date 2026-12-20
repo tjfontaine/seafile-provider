@@ -33,13 +33,16 @@ let package = Package(
 // uses Apple/project.yml and never sees these targets.
 #if os(Linux)
 package.targets += [
-    .target(name: "AppleStubs", path: "Apple/Stubs", exclude: ["README.md", "APPLE-DECLARATIONS.md", "apple-symbols.txt"]),
+    .target(name: "AppleStubs", path: "Apple/Stubs", exclude: ["README.md", "APPLE-DECLARATIONS.md", "apple-symbols.txt", "Sparkle"]),
+    // Sparkle 2 (the app's updater; a SwiftPM package on the Mac) stands in as its own module, so
+    // `import Sparkle` reads the same on both platforms.
+    .target(name: "Sparkle", path: "Apple/Stubs/Sparkle"),
     .target(name: "ProviderShared", dependencies: ["SeafileCore", "AppleStubs"], path: "Apple/Shared"),
     .target(name: "ProviderExtension", dependencies: ["ProviderShared"], path: "Apple/Extension",
             exclude: ["Info.plist", "Extension.entitlements"]),
     .target(name: "ProviderUI", dependencies: ["ProviderShared"], path: "Apple/FileProviderUI",
             exclude: ["Info.plist", "FileProviderUI.entitlements"]),
-    .executableTarget(name: "ProviderApp", dependencies: ["ProviderShared"], path: "Apple/App",
+    .executableTarget(name: "ProviderApp", dependencies: ["ProviderShared", "Sparkle"], path: "Apple/App",
                       exclude: ["Info.plist", "App.entitlements", "Assets.xcassets"]),
     .testTarget(name: "ProviderSharedTests", dependencies: ["ProviderShared"], path: "Apple/Tests/ProviderSharedTests"),
 ]

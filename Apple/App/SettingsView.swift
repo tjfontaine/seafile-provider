@@ -51,6 +51,7 @@ struct GeneralSettings: View {
                 Button("Diagnostics…") { model.show(WindowID.diagnostics) }
                     .accessibilityIdentifier(A11yID.Settings.diagnostics)
             }
+            UpdatesSection() // version and Check for Updates… (Apple/App/UpdatesSettings.swift)
         }
         .formStyle(.grouped)
     }

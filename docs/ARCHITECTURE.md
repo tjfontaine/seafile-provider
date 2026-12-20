@@ -314,6 +314,66 @@ Round 2, daily use (findings 198-207):
   The open panel for Import goes the same way. `activate(ignoringOtherApps:)` is deprecated in macOS 27
   and isn't used. Every check logs `activation <window>: path=click|request|regular active= key=`.
 
+## Updates
+
+The app updates itself with [Sparkle 2](https://sparkle-project.org) (pinned exactly, 2.11.0, in
+`Apple/project.yml`; 2.7.3 is the floor for its security fixes). Sparkle is linked into the app target only;
+the extensions never update anything. Linux type-checks `Apple/App/Updater.swift` against a Sparkle stub
+(`Apple/Stubs/Sparkle`).
+
+- **Feeds and keys.** `SUFeedURL` (stable), `SeafileBetaFeedURL` and `SUPublicEDKey` come from
+  `Apple/Config/Updates.xcconfig`. The repository has placeholders (an `.invalid` host, an empty key); the
+  real values go in the gitignored `Signing.local.xcconfig`. A build without them never starts the updater
+  (`UpdateFeed`), so a build from a fresh clone checks nothing. The private EdDSA key stays in the
+  releasing Mac's keychain.
+- **Sandbox.** As Sparkle's sandboxing guide says: `SUEnableInstallerLauncherService` on, and the
+  `com.apple.security.temporary-exception.mach-lookup.global-name` entitlement with
+  `$(PRODUCT_BUNDLE_IDENTIFIER)-spks` and `-spki`. The Downloader service is off: the app already has
+  `network.client`.
+- **Checks and installs, without asking.** `SUEnableAutomaticChecks`, `SUAutomaticallyUpdate` and
+  `SUScheduledCheckInterval` 86400 (daily); `SUVerifyUpdateBeforeExtraction` on. Sparkle verifies the
+  update's EdDSA signature and its Apple code signature against the installed app.
+- **Channels.** `SeafileUpdateChannel` (xcconfig `UPDATE_CHANNEL`, default stable) is the build's default;
+  a Mac's own user default of the same name overrides it (`UpdateChannel.resolve`). A promotion copies the
+  same signed build from beta to stable, so the channel can't live only in the bundle. Beta Macs get the
+  beta feed through `feedURLString(for:)`.
+- **When it installs** (`UpdateGate`, `UpdatePolicy`, in SeafileCore and tested). The gate is clear when
+  no domain has pending writes (the journal's pending or sent entries, or what the system still holds), a
+  transfer in flight (a status file older than 180 s doesn't count: the extension has stopped), or a held
+  delete in Needs a look. After a background download, `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)`
+  takes the install over. Beta installs as soon as the gate is clear; stable installs between 02:00 and
+  06:00 local time with the gate clear. A held install looks again every minute.
+  `updater(_:shouldPostponeRelaunchForUpdate:untilInvokingBlock:)` holds any relaunch until the gate is
+  clear. Sparkle still installs a downloaded update when the app quits; that path doesn't go through the
+  gate. It's safe because pending writes, the staging area and the store live in the App Group, not in the
+  bundle, and every write is journaled and conditional, so a cut-off write is retried, not duplicated.
+- **After an update.** The first launch of a new build logs `updated from <old> to <new> (<sha>)` and asks
+  each domain to sync. The existing domain-format upgrade runs as at every launch.
+- **Versions.** `CFBundleVersion` is `git rev-list --count HEAD` on the public main (linear, so it only
+  rises), and `SeafileGitCommit` is the short sha. `scripts/release.sh` passes both to xcodebuild; they
+  are never edited by hand. A build from Xcode says build 1, commit `dev`. Every request's User-Agent is
+  `seafile-provider/<marketing> (<build>; <sha>)` (`BuildInfo`), from the app and the extensions alike, so
+  the server log shows which build each Mac runs. Settings › General and Diagnostics show the same.
+- **Rollback.** Sparkle never downgrades. A rollback is the old code under a new build number: a revert
+  commit on main. That build then opens the store the newer one wrote, so store changes must be additive:
+  new tables, and new columns that are nullable or have a default. Every insert and select names its
+  columns, so a column added later doesn't break an earlier build. `meta.schema` is the highest schema
+  that wrote the store, and no build lowers it. `meta.schema_compat` is the oldest schema that can read it.
+  A change an older build would misread raises `StateStore.compatVersion`. An older build then refuses the
+  store before changing anything (`StateStore.OpenError.newerStore`), and the menu says "Update Seafile to
+  keep syncing". `StoreCompatibilityTests` covers all three cases: the previous schema opens, a newer
+  additive store opens, and a newer incompatible one is refused.
+- **Releasing.** `scripts/release.sh` runs on the Mac. It refuses a dirty tree and a commit not on
+  `origin/main`. It archives Release, exports Developer ID (automatic signing), notarizes
+  (`notarytool --keychain-profile`), staples, zips with `ditto --norsrc --noextattr --keepParent`, and
+  checks that the keychain's EdDSA public key is the app's. It then signs with Sparkle's `sign_update`
+  from the SwiftPM artifacts and writes the appcast `<item>`. The item has `sparkle:version`,
+  `sparkle:shortVersionString`, `sparkle:minimumSystemVersion` 26.0, the commit, the sha256, and the
+  enclosure's length and `sparkle:edSignature`. Every key is named by a parameter. Before publishing,
+  `scripts/verify-release.py` checks the zip against the item: sha256, the ed25519 signature with the
+  public key, and the version above the current feed's. It also checks that the XML is well-formed and
+  has no DTD.
+
 ## Security model
 
 - Account tokens live only in the keychain (data-protection keychain, shared access group). Never in files,
@@ -321,7 +381,8 @@ Round 2, daily use (findings 198-207):
 - Passwords are sent once to obtain a token and not stored. SSO uses Seafile's client SSO flow in an
   `ASWebAuthenticationSession`; the app polls for the token.
 - HTTPS is required unless the person explicitly allows plain HTTP; loopback is exempt for testing.
-- App and extensions are sandboxed with the minimum entitlements: network client, App Group, keychain group;
+- App and extensions are sandboxed with the minimum entitlements: network client, App Group, keychain group
+  (the app also has Sparkle's two mach-lookup exceptions for its installer, see Updates);
   the app also has access to files and folders the person picks (user-selected read-write): folders for
   import (read only in practice; security-scoped bookmarks) and the file "Save Diagnostics…" writes (finding
   204).

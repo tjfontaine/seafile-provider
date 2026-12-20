@@ -1,0 +1,15 @@
+// Updates (ARCHITECTURE.md, "Updates"). Placeholders: a build with these never starts its updater. Put the
+// real values in the gitignored Signing.local.xcconfig, which Signing.xcconfig includes after this file:
+//   FEED_URL = https:/$()/<your host>/<path>/stable/appcast.xml
+//   BETA_FEED_URL = https:/$()/<your host>/<path>/beta/appcast.xml
+//   SPARKLE_PUBLIC_ED_KEY = <base64 public key from Sparkle's generate_keys>
+// ("/$()/" keeps "//" from starting an xcconfig comment.)
+FEED_URL = https:/$()/updates.example.invalid/seafile-app/stable/appcast.xml
+BETA_FEED_URL = https:/$()/updates.example.invalid/seafile-app/beta/appcast.xml
+SPARKLE_PUBLIC_ED_KEY =
+// The channel a fresh install follows; a Mac's own SeafileUpdateChannel default overrides it, so the
+// one signed build promoted from beta to stable keeps each Mac on its channel.
+UPDATE_CHANNEL = stable
+// Set by scripts/release.sh (git rev-parse --short HEAD), together with CURRENT_PROJECT_VERSION
+// (git rev-list --count HEAD). A build from Xcode says "dev" and build 1.
+SEAFILE_GIT_COMMIT = dev

@@ -39,6 +39,11 @@ public struct JournalEntry: Sendable, Equatable {
         self.expectedFileID = expectedFileID; state = .pending; attempts = 0; created = now; updated = now
     }
 
+    /// The columns `row` fills, in its order. Named in every insert and select (rollback: a later build may
+    /// add a column, and this build must still write and read the table, ARCHITECTURE.md "Updates").
+    static let columns = "op_id,kind,item_id,repo,path,target_path,base_fs_id,staged_file,expected_fs_id,state,attempts,created,updated,last_error,result_fs_id,result_name,target_repo,template_id,fail_reason,upload_session"
+    static let placeholders = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+
     var row: [SQLiteDB.Value] {
         func t(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }
         return [.text(opID), .text(kind.rawValue), .text(itemID.raw), .text(repo.value), .text(path), t(targetPath), t(baseFileID?.hex),

@@ -13,5 +13,9 @@ KEYCHAIN_GROUP_ID = $(TEAM_ID).$(BUNDLE_PREFIX).shared
 // Group otherwise stops with a setup error rather than splitting its state.
 SEAFILE_ALLOW_CONTAINER_FALLBACK = NO
 
-// Optional, uncommitted (gitignored): your real TEAM_ID and BUNDLE_PREFIX. Overrides the values above.
+// Feed URLs, the update key, the channel and the commit (placeholders; see the file).
+#include "Updates.xcconfig"
+
+// Optional, uncommitted (gitignored): your real TEAM_ID and BUNDLE_PREFIX, and the update feed and key.
+// Overrides the values above.
 #include? "Signing.local.xcconfig"

@@ -29,6 +29,20 @@
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
 	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
 	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
+	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
+	<!-- Sparkle 2 (ARCHITECTURE.md, "Updates"; keys from sparkle-project.org/documentation/customization).
+	     Sandboxed: the Installer Launcher XPC service is required; the Downloader service is not used
+	     because the app has network.client. Checks daily, downloads and installs without asking
+	     (Updater.swift decides when). The feed and key come from Config/Updates.xcconfig. -->
+	<key>SUFeedURL</key><string>$(FEED_URL)</string>
+	<key>SeafileBetaFeedURL</key><string>$(BETA_FEED_URL)</string>
+	<key>SUPublicEDKey</key><string>$(SPARKLE_PUBLIC_ED_KEY)</string>
+	<key>SUEnableInstallerLauncherService</key><true/>
+	<key>SUEnableAutomaticChecks</key><true/>
+	<key>SUAutomaticallyUpdate</key><true/>
+	<key>SUScheduledCheckInterval</key><integer>86400</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key><true/>
+	<key>SeafileUpdateChannel</key><string>$(UPDATE_CHANNEL)</string>
 	<!-- Finder: Services > Import into Seafile (folders). VERIFY-ON-MAC: NSSendFileTypes on macOS 27. -->
 	<key>NSServices</key>
 	<array>

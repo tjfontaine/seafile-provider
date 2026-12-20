@@ -6,14 +6,53 @@ import Foundation
 public actor StateStore {
     let db: SQLiteDB
     public static let schemaVersion: Int64 = 9
+    /// The oldest schema that can safely open a store this build writes. Every change so far is additive
+    /// (new tables and nullable columns an older build ignores), so any build can open it: this stays 1
+    /// until a change an older build would misread, which then raises it to that change's version.
+    public static let compatVersion: Int64 = 1
+
+    /// A store this build must not open: written by a build whose changes it would misread (rollback,
+    /// ARCHITECTURE.md "Updates"). Nothing in the file is changed.
+    public enum OpenError: Error, Equatable, Sendable, CustomStringConvertible {
+        case newerStore(stored: Int64, needs: Int64, current: Int64)
+        public var description: String {
+            switch self {
+            case .newerStore(let stored, let needs, let current):
+                "This account's sync database was written by a newer version of Seafile (schema \(stored), needs \(needs) or later; this version has \(current)). Update Seafile to go on; nothing was changed."
+            }
+        }
+    }
 
     /// `path` nil = in memory (tests).
     public init(path: String?) throws {
-        db = try SQLiteDB(path: path)
-        try Self.migrate(db)
+        try self.init(path: path, schema: Self.schemaVersion, compat: Self.compatVersion)
     }
 
-    static func migrate(_ db: SQLiteDB) throws {
+    /// Test seam: open as a build with this schema and compat version (a previous or a later build).
+    init(path: String?, schema: Int64, compat: Int64) throws {
+        db = try SQLiteDB(path: path)
+        try Self.checkCompatible(db, schema: schema)
+        try Self.migrate(db, schema: schema, compat: compat)
+    }
+
+    /// The stored schema and compat markers, nil when absent (a new store, or one from before the marker).
+    static func markers(_ db: SQLiteDB) throws -> (schema: Int64?, compat: Int64?) {
+        let hasMeta = try !db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'").isEmpty
+        guard hasMeta else { return (nil, nil) }
+        func read(_ k: String) throws -> Int64? {
+            try db.query("SELECT value FROM meta WHERE key=?", [.text(k)]).first?[0].text.flatMap { Int64($0) }
+        }
+        return (try read("schema"), try read("schema_compat"))
+    }
+
+    /// Refuses, before anything is written, a store whose compat marker is above `schema`.
+    static func checkCompatible(_ db: SQLiteDB, schema: Int64) throws {
+        let m = try markers(db)
+        if let needs = m.compat, needs > schema { throw OpenError.newerStore(stored: m.schema ?? needs, needs: needs, current: schema) }
+    }
+
+    static func migrate(_ db: SQLiteDB, schema schemaVersion: Int64 = StateStore.schemaVersion, compat: Int64 = StateStore.compatVersion) throws {
+        let before = try markers(db)
         try db.exec("""
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS libraries(repo TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
@@ -78,14 +117,17 @@ public actor StateStore {
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("upload_session")) {
             try db.exec("ALTER TABLE journal ADD COLUMN upload_session TEXT")
         }
-        try db.query("INSERT OR REPLACE INTO meta VALUES('schema', ?)", [.text(String(schemaVersion))])
+        // an older build never lowers the markers a newer one wrote (rollback: the newer build reopens it
+        // with its own additions intact, and an older build after that still sees what it needs)
+        try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?)", [.text(String(max(schemaVersion, before.schema ?? 0)))])
+        try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_compat', ?)", [.text(String(max(compat, before.compat ?? 0)))])
     }
 
     // MARK: meta
 
     public func meta(_ key: String) throws -> String? { try db.query("SELECT value FROM meta WHERE key=?", [.text(key)]).first?[0].text }
     public func setMeta(_ key: String, _ value: String?) throws {
-        if let value { try db.query("INSERT OR REPLACE INTO meta VALUES(?, ?)", [.text(key), .text(value)]) }
+        if let value { try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", [.text(key), .text(value)]) }
         else { try db.query("DELETE FROM meta WHERE key=?", [.text(key)]) }
     }
 
@@ -174,7 +216,7 @@ public actor StateStore {
         // Deletes first, so a path freed by a delete can be taken by an upsert in the same save. OR REPLACE
         // also settles UNIQUE(repo, path_key) when items swap paths (every touched row is rewritten).
         try db.transaction {
-            for e in journal { try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", e.row) }
+            for e in journal { try db.query("INSERT OR REPLACE INTO journal(\(JournalEntry.columns)) VALUES(\(JournalEntry.placeholders))", e.row) }
             try saveFault?()
             for d in Set(dels + extra) {
                 try db.query("DELETE FROM items WHERE id=?", [.text(d.raw)])
@@ -277,7 +319,7 @@ public actor StateStore {
         try db.query("SELECT commit_id FROM anchors WHERE repo=?", [.text(repo.value)]).first?[0].text.flatMap(ObjectID.init)
     }
     public func setAnchor(_ repo: RepoID, _ commit: ObjectID?) throws {
-        if let commit { try db.query("INSERT OR REPLACE INTO anchors VALUES(?, ?)", [.text(repo.value), .text(commit.hex)]) }
+        if let commit { try db.query("INSERT OR REPLACE INTO anchors(repo, commit_id) VALUES(?, ?)", [.text(repo.value), .text(commit.hex)]) }
         else {
             try db.query("DELETE FROM anchors WHERE repo=?", [.text(repo.value)])
             try setMeta(Self.fileIDCursorKey(repo), nil) // the id log's place goes with the tree's
@@ -311,7 +353,7 @@ public actor StateStore {
         try db.transaction {
             for (item, repo, u) in ids {
                 try db.query("DELETE FROM server_ids WHERE uuid=? AND item_id<>?", [.text(u.raw), .text(item.raw)])
-                try db.query("INSERT OR REPLACE INTO server_ids VALUES(?,?,?)", [.text(item.raw), .text(repo.value), .text(u.raw)])
+                try db.query("INSERT OR REPLACE INTO server_ids(item_id, repo, uuid) VALUES(?,?,?)", [.text(item.raw), .text(repo.value), .text(u.raw)])
             }
         }
     }
@@ -326,28 +368,28 @@ public actor StateStore {
     // MARK: journal
 
     public func journalInsert(_ op: JournalEntry) throws {
-        try db.query("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT INTO journal(\(JournalEntry.columns)) VALUES(\(JournalEntry.placeholders))", op.row)
     }
     public func journalUpdate(_ op: JournalEntry) throws {
-        try db.query("INSERT OR REPLACE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", op.row)
+        try db.query("INSERT OR REPLACE INTO journal(\(JournalEntry.columns)) VALUES(\(JournalEntry.placeholders))", op.row)
     }
     public func journal(states: [JournalEntry.State]) throws -> [JournalEntry] {
-        let q = "SELECT * FROM journal WHERE state IN (\(states.map { _ in "?" }.joined(separator: ","))) ORDER BY created"
+        let q = "SELECT \(JournalEntry.columns) FROM journal WHERE state IN (\(states.map { _ in "?" }.joined(separator: ","))) ORDER BY created"
         return try db.query(q, states.map { .text($0.rawValue) }).compactMap(JournalEntry.init(row:))
     }
     /// The creates made from one createItem template, newest first (finding 81).
     public func journal(templateID: String) throws -> [JournalEntry] {
-        try db.query("SELECT * FROM journal WHERE template_id=? ORDER BY created DESC", [.text(templateID)]).compactMap(JournalEntry.init(row:))
+        try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE template_id=? ORDER BY created DESC", [.text(templateID)]).compactMap(JournalEntry.init(row:))
     }
     /// One item's entries, newest first (finding 189: the versions our own writes sent).
     public func journal(itemID: ItemID, limit: Int = 50) throws -> [JournalEntry] {
-        try db.query("SELECT * FROM journal WHERE item_id=? ORDER BY created DESC LIMIT ?", [.text(itemID.raw), .int(Int64(limit))]).compactMap(JournalEntry.init(row:))
+        try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE item_id=? ORDER BY created DESC LIMIT ?", [.text(itemID.raw), .int(Int64(limit))]).compactMap(JournalEntry.init(row:))
     }
     public func setUploadSession(_ opID: String, _ session: String?) throws {
         try db.query("UPDATE journal SET upload_session=? WHERE op_id=?", [session.map { .text($0) } ?? .null, .text(opID)])
     }
     public func journalEntry(_ id: String) throws -> JournalEntry? {
-        try db.query("SELECT * FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))
+        try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))
     }
     public func pruneJournal(olderThan: Date) throws {
         try db.query("DELETE FROM journal WHERE state IN ('done','cancelled') AND updated < ?", [.double(olderThan.timeIntervalSinceReferenceDate)])
@@ -386,7 +428,7 @@ public actor StateStore {
         try db.transaction {
             if m.isEmpty { try db.query("DELETE FROM local_meta WHERE item_id=?", [.text(id.raw)]) }
             else {
-                try db.query("INSERT OR REPLACE INTO local_meta VALUES(?,?,?,?)", [.text(id.raw), m.tagData.map { .blob($0) } ?? .null,
+                try db.query("INSERT OR REPLACE INTO local_meta(item_id, tag_data, last_used, favorite_rank) VALUES(?,?,?,?)", [.text(id.raw), m.tagData.map { .blob($0) } ?? .null,
                     m.lastUsedDate.map { .double($0.timeIntervalSinceReferenceDate) } ?? .null, m.favoriteRank.map { .int($0) } ?? .null])
             }
             try logChange(id)
@@ -397,7 +439,7 @@ public actor StateStore {
 
     public func pinned() throws -> Set<ItemID> { Set(try db.query("SELECT item_id FROM pins").map { ItemID(raw: $0[0].text!) }) }
     public func setPinned(_ id: ItemID, _ on: Bool) throws {
-        if on { try db.query("INSERT OR IGNORE INTO pins VALUES(?)", [.text(id.raw)]) }
+        if on { try db.query("INSERT OR IGNORE INTO pins(item_id) VALUES(?)", [.text(id.raw)]) }
         else { try db.query("DELETE FROM pins WHERE item_id=?", [.text(id.raw)]) }
         try logChange(id)
     }

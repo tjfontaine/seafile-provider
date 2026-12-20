@@ -128,7 +128,8 @@ public actor SeafileClient {
     private var accountToken: String?
     private var syncTokens: [RepoID: String] = [:]
     let credentials: ClientCredentials?
-    public nonisolated let userAgent = "seafile-provider/0.1 (SeafileCore)"
+    /// `seafile-provider/<marketing> (<build>; <sha>)` from the bundle (BuildInfo), so the server log names the build.
+    public nonisolated let userAgent = BuildInfo.current.userAgent
 
     /// `policy`: which plain-http origins requests may go to (loopback and https always); every request,
     /// including server-provided upload links, passes through it. `credentials`: where the token is

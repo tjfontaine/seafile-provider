@@ -9,5 +9,15 @@
 	<!-- Import into Seafile: the folder the person picks, remembered across launches -->
 	<key>com.apple.security.files.user-selected.read-write</key><true/>
 	<key>com.apple.security.files.bookmarks.app-scope</key><true/>
+	<!-- Sparkle 2 in a sandboxed app: its installer's status and connection services. Exactly as Sparkle's
+	     sandboxing guide (sparkle-project.org/documentation/sandboxing, read 2026-12-19) says:
+	     "com.apple.security.temporary-exception.mach-lookup.global-name" with
+	     "$(PRODUCT_BUNDLE_IDENTIFIER)-spks" and "$(PRODUCT_BUNDLE_IDENTIFIER)-spki"; Xcode substitutes the
+	     app's bundle identifier. -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
+	</array>
 </dict>
 </plist>

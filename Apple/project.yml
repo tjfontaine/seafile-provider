@@ -16,6 +16,7 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     MARKETING_VERSION: "0.1.0"
+    # the release build's is `git rev-list --count HEAD` on main, passed by scripts/release.sh (never edited)
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
@@ -24,6 +25,12 @@ settings:
 packages:
   SeafileCore:
     path: ..
+  # the app's updater (ARCHITECTURE.md, "Updates"); 2.7.3 or later for its security fixes. Pinned exactly so
+  # CI and release builds resolve the same binary (the package checks its checksum). The release script
+  # takes sign_update from this package's artifacts.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.0
 targets:
   ProviderShared:
     type: framework
@@ -103,6 +110,10 @@ targets:
       - package: SeafileCore
         product: SeafileCore
         link: false
+      # the app target only: the extensions never update anything. VERIFY-ON-MAC: Xcode embeds and
+      # re-signs Sparkle.framework and its XPC services on export (Sparkle: never add --deep).
+      - package: Sparkle
+        product: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX)

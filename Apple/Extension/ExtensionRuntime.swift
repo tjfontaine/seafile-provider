@@ -117,7 +117,15 @@ actor ExtensionRuntime {
         // the token is re-read from the keychain on a 401 (a new sign-in in the app takes effect without a
         // restart), and sync tokens are kept there across launches (review finding 28)
         let client = account.makeClient(transport: transport, credentials: keychain)
-        let store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path)
+        let store: StateStore
+        do { store = try StateStore(path: AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path) }
+        catch let e as StateStore.OpenError {
+            // a newer build's store this build would misread (rollback): refused untouched, and said in the menu
+            log.error("state store refused: \(e.description, privacy: .public)")
+            try? AppGroup.status(accountID).write(StatusSnapshot(accountID: accountID, state: .error,
+                                                                 message: "Update Seafile to keep syncing (a newer version used this account)"))
+            throw e
+        }
         // the engine's events go to the unified log too (finding 204: the default Diagnostics had no sink).
         // Categories and levels are public; messages may hold names, so they stay private there, except
         // the ones the engine marks public (lifecycle lines with op ids only, finding 246c).

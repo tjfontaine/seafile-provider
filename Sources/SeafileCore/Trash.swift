@@ -55,7 +55,7 @@ public struct TrashRecord: Sendable, Equatable {
 
 extension StateStore {
     public func trashInsert(_ t: TrashRecord) throws {
-        try db.query("INSERT OR REPLACE INTO trashed VALUES(?,?,?,?,?,?,?,?,?)", [
+        try db.query("INSERT OR REPLACE INTO trashed(item_id, repo, path, is_dir, size, mtime, fs_id, commit_id, trashed_at) VALUES(?,?,?,?,?,?,?,?,?)", [
             .text(t.id.raw), .text(t.repo.value), .text(t.path), .int(t.isDirectory ? 1 : 0), .int(t.size), .int(t.mtime),
             t.fileID.map { .text($0.hex) } ?? .null, t.commitID.map { .text($0.hex) } ?? .null,
             .double(t.trashedAt.timeIntervalSinceReferenceDate)])

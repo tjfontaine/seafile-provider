@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: System libraries
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev curl
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev curl python3-cryptography
           curl -V   # Foundation's URLSessionWebSocketTask on Linux needs a libcurl with ws/wss among its protocols
       - name: Swift toolchain (swift.org tarball, signature checked)
         run: |
@@ -45,6 +45,8 @@ jobs:
         run: swift build --build-tests
       - name: Unit tests
         run: swift test --skip-build
+      - name: Release check tests (scripts/verify-release.py)
+        run: python3 -m unittest discover -s scripts/tests -v
       - name: Start throwaway Seafile
         run: scratch/scratch.sh up --notify   # with the notification server: covers push too
       - name: Integration tests

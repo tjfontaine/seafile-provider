@@ -551,9 +551,8 @@ final class AppModel {
     // MARK: diagnostics
 
     func diagnosticsReport() -> String {
-        let info = Bundle.main.infoDictionary
         var lines = ["seafile-provider diagnostics", "generated: \(Date())",
-                     "app: \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))",
+                     "app: \(BuildInfo.current.line)  user agent: \(BuildInfo.current.userAgent)", Updater.diagnosticsLine(self), // Updater.swift
                      "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)", ""]
         for a in accounts {
             lines.append("account \(a.displayName) (\(a.id))")

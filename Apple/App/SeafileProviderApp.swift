@@ -125,6 +125,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var services: ServicesProvider?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // a new build's first launch: say so, and have each domain look again (the domain upgrade itself
+        // runs in the model's start-up); then Sparkle, which installs only when nothing is pending
+        let model = self.model, defaults = UserDefaults.standard
+        if let line = UpdateRecord.launched(previous: defaults.string(forKey: UpdateRecord.key), current: .current) {
+            AppModel.log.notice("\(line, privacy: .public)")
+            model.syncNow()
+        }
+        defaults.set(BuildInfo.current.build, forKey: UpdateRecord.key)
+        let u = Updater(gate: { model.updateGate() })
+        Updater.current = u // holds it: Sparkle keeps its delegate weakly
+        u.start()
+
         let s = ServicesProvider(model: model)
         services = s
         NSApplication.shared.servicesProvider = s

@@ -78,6 +78,28 @@ extensions must be signed for the system to load them).
 4. Build and run the `SeafileProvider` scheme. The app appears in the menu bar; choose "Set up…".
 5. Finder shows the account under Locations once sign-in finishes.
 
+Updates (Sparkle, see ARCHITECTURE.md › Updates) are off in a build from the repository: its feed URLs and
+EdDSA public key are placeholders in `Apple/Config/Updates.xcconfig`. To build one that updates itself, add to
+`Signing.local.xcconfig` (write `https:/$()/` for `https://`: `//` starts an xcconfig comment):
+
+```
+FEED_URL = https:/$()/<host>/<path>/stable/appcast.xml
+BETA_FEED_URL = https:/$()/<host>/<path>/beta/appcast.xml
+SPARKLE_PUBLIC_ED_KEY = <the base64 key Sparkle's generate_keys prints>
+```
+
+A Mac follows the stable feed unless `defaults write <bundle id> SeafileUpdateChannel beta` puts it on beta.
+
+### Releasing
+
+`scripts/release.sh --notary-profile <notarytool profile> --download-base https://<host>/<path>/beta` builds
+the commit at HEAD (clean, and on `origin/main`) into a notarized, stapled, EdDSA-signed zip and its appcast
+`<item>` under `build/release/`. `--help` lists the other parameters (Sparkle key account, team, output). It needs
+a Developer ID Application identity, a `notarytool store-credentials` profile and the EdDSA key in the login
+keychain; nothing secret is read from the repository. Check the result on any machine with
+`scripts/verify-release.py <zip> <item> --public-key <key> --current-feed <appcast.xml>` (needs Python's
+`cryptography`; tests: `python3 -m unittest discover -s scripts/tests`).
+
 Unit tests for the shared module: `xcodebuild test -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider`.
 
 CI builds unsigned (`CODE_SIGNING_ALLOWED=NO`), which checks that everything compiles but cannot load the
