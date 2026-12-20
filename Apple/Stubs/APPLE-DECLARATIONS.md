@@ -5582,3 +5582,178 @@ enum NWEndpoint
   ```swift
   func wifiAware(port: NWEndpoint.Port) -> WAEndpoint?
   ```
+
+## init(initialValue:)
+
+`swiftui/state/init(initialvalue:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+@export(implementation) init(initialValue value: Value)
+```
+
+## symbolEffect(_:options:isActive:)
+
+`swiftui/view/symboleffect(_:options:isactive:)` · Mac Catalyst 17.0+, macOS 14.0+
+
+```swift
+@export(implementation) nonisolated func symbolEffect<T>(_ effect: T, options: SymbolEffectOptions = .default, isActive: Bool = true) -> some View where T : IndefiniteSymbolEffect, T : SymbolEffect
+
+```
+
+## RotateSymbolEffect
+
+`symbols/rotatesymboleffect` · Mac Catalyst 18.0+, macOS 15.0+
+
+Conforms to / inherits from: Copyable, DiscreteSymbolEffect, Equatable, Escapable, Hashable, IndefiniteSymbolEffect, Sendable, SendableMetatype, SymbolEffect
+
+```swift
+struct RotateSymbolEffect
+```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `symbols/rotatesymboleffect/bylayer`
+
+  ```swift
+  var byLayer: RotateSymbolEffect { get }
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `symbols/rotatesymboleffect/clockwise`
+
+  ```swift
+  var clockwise: RotateSymbolEffect { get }
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `symbols/rotatesymboleffect/configuration`
+
+  ```swift
+  var configuration: SymbolEffectConfiguration { get }
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `symbols/rotatesymboleffect/counterclockwise`
+
+  ```swift
+  var counterClockwise: RotateSymbolEffect { get }
+  ```
+
+- Mac Catalyst 18.0+, macOS 15.0+ · `symbols/rotatesymboleffect/wholesymbol`
+
+  ```swift
+  var wholeSymbol: RotateSymbolEffect { get }
+  ```
+
+## contextMenu(menuItems:)
+
+`swiftui/view/contextmenu(menuitems:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func contextMenu<MenuItems>(@ContentBuilder menuItems: () -> MenuItems) -> some View where MenuItems : View
+
+```
+
+## menuIndicator(_:)
+
+`swiftui/view/menuindicator(_:)` · Mac Catalyst 15.0+, macOS 12.0+
+
+```swift
+nonisolated func menuIndicator(_ visibility: Visibility) -> some View
+
+```
+
+## accessibilityHint(_:)
+
+`swiftui/view/accessibilityhint(_:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+@export(implementation) nonisolated func accessibilityHint(_ hint: LocalizedStringResource) -> ModifiedContent<Self, AccessibilityAttachmentModifier>
+```
+
+## accessibilityHidden(_:)
+
+`swiftui/view/accessibilityhidden(_:)` · Mac Catalyst 14.0+, macOS 11.0+
+
+```swift
+nonisolated func accessibilityHidden(_ hidden: Bool) -> ModifiedContent<Self, AccessibilityAttachmentModifier>
+```
+
+## focusable(_:)
+
+`swiftui/view/focusable(_:)` · Mac Catalyst 17.0+, macOS 12.0+
+
+```swift
+nonisolated func focusable(_ isFocusable: Bool = true) -> some View
+
+```
+
+## allowsHitTesting(_:)
+
+`swiftui/view/allowshittesting(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func allowsHitTesting(_ enabled: Bool) -> some View
+
+```
+
+## opacity(_:)
+
+`swiftui/view/opacity(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func opacity(_ opacity: Double) -> some View
+
+```
+
+## background(alignment:content:)
+
+`swiftui/view/background(alignment:content:)` · Mac Catalyst 15.0+, macOS 12.0+
+
+```swift
+nonisolated func background<V>(alignment: Alignment = .center, @ContentBuilder content: () -> V) -> some View where V : View
+
+```
+
+## init(isOn:label:)
+
+`swiftui/toggle/init(ison:label:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated init(isOn: Binding<Bool>, @ContentBuilder label: () -> Label)
+```
+
+## init(content:label:)
+
+`swiftui/menu/init(content:label:)` · Mac Catalyst 14.0+, macOS 11.0+
+
+```swift
+nonisolated init(@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label)
+```
+
+## title2
+
+`swiftui/font/title2` · Mac Catalyst 14.0+, macOS 11.0+
+
+```swift
+static let title2: Font
+```
+
+## accentColor
+
+`swiftui/color/accentcolor` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+static var accentColor: Color { get }
+```
+
+## primary
+
+`swiftui/color/primary` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+static let primary: Color
+```
+
+## accessibilityReduceMotion
+
+`swiftui/environmentvalues/accessibilityreducemotion` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+var accessibilityReduceMotion: Bool { get }
+```

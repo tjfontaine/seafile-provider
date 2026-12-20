@@ -181,3 +181,21 @@ network/nwparameters/tcp
 network/nwparameters/tcp
 network/nwerror
 network/nwendpoint
+# status-first UI
+swiftui/state/init(initialvalue:)
+swiftui/view/symboleffect(_:options:isactive:)
+symbols/rotatesymboleffect
+swiftui/view/contextmenu(menuitems:)
+swiftui/view/menuindicator(_:)
+swiftui/view/accessibilityhint(_:)
+swiftui/view/accessibilityhidden(_:)
+swiftui/view/focusable(_:)
+swiftui/view/allowshittesting(_:)
+swiftui/view/opacity(_:)
+swiftui/view/background(alignment:content:)
+swiftui/toggle/init(ison:label:)
+swiftui/menu/init(content:label:)
+swiftui/font/title2
+swiftui/color/accentcolor
+swiftui/color/primary
+swiftui/environmentvalues/accessibilityreducemotion

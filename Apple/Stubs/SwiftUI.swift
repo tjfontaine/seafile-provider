@@ -172,7 +172,7 @@ public struct Font: Sendable {
 public protocol ShapeStyle: Sendable {}
 public struct HierarchicalShapeStyle: ShapeStyle { public static let primary = Self(), secondary = Self(), tertiary = Self() }
 public struct Color: ShapeStyle {
-    public static let red = Color(), green = Color(), orange = Color(), secondary = Color(), accentColor = Color()
+    public static let red = Color(), green = Color(), orange = Color(), primary = Color(), secondary = Color(), accentColor = Color()
 }
 extension ShapeStyle where Self == HierarchicalShapeStyle {
     public static var secondary: HierarchicalShapeStyle { .secondary }
@@ -312,6 +312,7 @@ extension NotificationCenter {
 
 @propertyWrapper public struct State<Value> {
     public init(wrappedValue value: Value) {}
+    public init(initialValue value: Value) {}
     public init() where Value: ExpressibleByNilLiteral {}
     public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
     public var projectedValue: Binding<Value> { stub() }
