@@ -6,7 +6,7 @@ import PackageDescription
 
 let package = Package(
     name: "SeafileCore",
-    platforms: [.macOS("26.0")], // macOS 26+; macOS 27 APIs (namespace policy) are gated with @available
+    platforms: [.macOS("26.0"), .iOS("26.0")], // macOS/iOS 26+; 27 APIs (namespace policy) are gated with @available
     products: [
         .library(name: "SeafileCore", targets: ["SeafileCore"]),
     ],
@@ -39,11 +39,11 @@ package.targets += [
     .target(name: "Sparkle", path: "Apple/Stubs/Sparkle"),
     .target(name: "ProviderShared", dependencies: ["SeafileCore", "AppleStubs"], path: "Apple/Shared"),
     .target(name: "ProviderExtension", dependencies: ["ProviderShared"], path: "Apple/Extension",
-            exclude: ["Info.plist", "Extension.entitlements"]),
+            exclude: ["Info.plist", "Info-iOS.plist", "Extension.entitlements", "Extension-iOS.entitlements"]),
     .target(name: "ProviderUI", dependencies: ["ProviderShared"], path: "Apple/FileProviderUI",
-            exclude: ["Info.plist", "FileProviderUI.entitlements"]),
+            exclude: ["Info.plist", "Info-iOS.plist", "FileProviderUI.entitlements", "FileProviderUI-iOS.entitlements"]),
     .executableTarget(name: "ProviderApp", dependencies: ["ProviderShared", "Sparkle"], path: "Apple/App",
-                      exclude: ["Info.plist", "App.entitlements", "Assets.xcassets", "LaunchAgents"]),
+                      exclude: ["Info.plist", "Info-iOS.plist", "App.entitlements", "App-iOS.entitlements", "Assets.xcassets", "LaunchAgents", "iOS"]),
     .testTarget(name: "ProviderSharedTests", dependencies: ["ProviderShared"], path: "Apple/Tests/ProviderSharedTests"),
 ]
 #endif

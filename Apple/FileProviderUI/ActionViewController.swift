@@ -17,6 +17,7 @@ final class ActionViewController: FPUIActionExtensionViewController {
     nonisolated static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "actions")
     let model = SheetModel()
 
+    #if os(macOS) || os(Linux)
     override func loadView() {
         let host = NSHostingView(rootView: SheetView(model: model, close: { [weak self] in self?.close() }))
         host.frame = NSRect(x: 0, y: 0, width: 420, height: 180)
@@ -24,6 +25,22 @@ final class ActionViewController: FPUIActionExtensionViewController {
         host.sizingOptions = [.preferredContentSize]
         view = host
     }
+    #elseif os(iOS)
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let host = UIHostingController(rootView: SheetView(model: model, close: { [weak self] in self?.close() }))
+        addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        host.didMove(toParent: self)
+    }
+    #endif
 
     /// Done or dismissed: the request ends either way, so the sheet always goes away.
     func close() {
@@ -109,10 +126,15 @@ final class ActionViewController: FPUIActionExtensionViewController {
         var code: Int32?
         switch ActionLink.webURL(server: account?.primaryURL, stateDB: db, id: id, dbCode: &code) {
         case .success(let url):
+            #if os(macOS) || os(Linux)
             let opened = NSWorkspace.shared.open(url)
             Self.log.info("action: link built, browser \(opened ? "opened" : "did not open", privacy: .public)")
             if opened { extensionContext.completeRequest() }
             else { model.show("Couldn't open the browser", url.absoluteString, failed: true) } // the link, to copy
+            #elseif os(iOS)
+            Self.log.info("action: link built for iOS sheet")
+            model.show("Open in Web Browser", url.absoluteString, failed: false, browserURL: url)
+            #endif
         case .failure(let f):
             Self.log.error("action: no link: \(f.rawValue, privacy: .public)\(code.map { " (sqlite \($0))" } ?? "", privacy: .public)")
             model.show("Can't open this item", Self.message(f), failed: true)

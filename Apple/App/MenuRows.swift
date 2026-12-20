@@ -2,30 +2,6 @@
 /// icon footer. Short words come from `StatusPresentation`; the full sentences stay as tooltips and
 /// VoiceOver text.
 
-extension StatusTint {
-    /// Meaning, never the only cue: every state also has its own symbol shape and words beside it.
-    /// Quiet is secondary, and primary under Increase Contrast, like `.secondaryText()` (finding 149).
-    func color(_ contrast: ColorSchemeContrast) -> Color {
-        switch self {
-        case .ok: .green
-        case .active: .accentColor
-        case .attention: .orange
-        case .quiet: contrast == .increased ? .primary : .secondary
-        }
-    }
-}
-
-/// A status tint, read live from the environment so Increase Contrast applies at once.
-struct Tinted: ViewModifier {
-    let tint: StatusTint
-    @Environment(\.colorSchemeContrast) private var contrast
-    func body(content: Content) -> some View { content.foregroundStyle(tint.color(contrast)) }
-}
-
-extension View {
-    func tinted(_ tint: StatusTint) -> some View { modifier(Tinted(tint: tint)) }
-}
-
 /// The overall state: its symbol, the title, and one secondary line (last synced, or what is moving).
 struct MenuHeader: View {
     let state: MenuBarState

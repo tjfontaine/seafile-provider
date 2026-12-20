@@ -26,7 +26,9 @@ struct NeedsALookView: View {
                 }
             }
         }
+        #if os(macOS) || os(Linux)
         .frame(minWidth: 480, idealWidth: 560, minHeight: 300)
+        #endif
     }
 }
 

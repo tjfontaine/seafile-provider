@@ -64,13 +64,16 @@ public enum StatusPresentation {
 
     private static func syncingLine(_ n: Int) -> String { n > 0 ? "Syncing \(Wording.count(n, "item"))" : "Syncing" }
 
-    public static func notice(_ step: OnboardingStep) -> (symbol: String, label: String) {
+    public static func notice(_ step: OnboardingStep, platform: HostPlatform = .current) -> (symbol: String, label: String) {
         switch step {
-        case .enableInSettings: ("switch.2", "Turn on in System Settings")
+        case .enableInSettings:
+            platform == .iOS
+                ? ("folder.badge.gearshape", "Turn on in Files")
+                : ("switch.2", "Turn on in System Settings")
         case .loginItem: ("person.badge.clock", "Allow in Login Items")
-        case .addDomain: ("folder.badge.questionmark", "Not in Finder")
+        case .addDomain: ("folder.badge.questionmark", "Not in \(platform.fileAppName)")
         case .firstListing: ("hourglass", "Waiting for the first sync")
-        case .extensionOff: ("puzzlepiece.extension", "Finder extension is off")
+        case .extensionOff: ("puzzlepiece.extension", "\(platform.fileAppName) extension is off")
         case .signIn: ("person.crop.circle.badge.exclamationmark", "Signed out")
         case .keychain: ("key", "Keychain problem")
         case .saveAccount: ("exclamationmark.triangle", "Couldn't save the account")

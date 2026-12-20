@@ -108,3 +108,25 @@ extension. To debug the extension, attach to `SeafileFileProvider` in Xcode, and
 
 Resetting during development: remove the account in Settings (this removes the File Provider domain), or
 `fileproviderctl` for low-level inspection.
+
+## The iOS & iPadOS app
+
+Requirements: Xcode 27, iOS/iPadOS 26.0+ simulator or device. For signed device/simulator runs with a real
+File Provider extension, register the App Group `group.<BUNDLE_PREFIX>` and keychain access group in your
+Apple Developer team (configured via `APP_GROUP_ID[sdk=iphone*] = group.$(BUNDLE_PREFIX)` in
+`Apple/Config/Signing.xcconfig`).
+
+1. `cd Apple && xcodegen generate && open SeafileProvider.xcodeproj`
+2. Select the `SeafileProvider-iOS` scheme and an iPhone or iPad destination.
+3. Build and run. After signing in, open the **Files** app and enable **Seafile** under **Browse › ⋯ › Edit**.
+
+Unsigned build check (compiles without provisioning):
+
+```sh
+xcodebuild test -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider-iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' CODE_SIGNING_ALLOWED=NO
+```
+
+Note: bulk folder Import, macOS Login Items, Sparkle self-updates, `NSFileProviderSearching`, and
+`NSFileProviderPartialContentFetching` are macOS-only in v1. On iOS/iPadOS, removing an account uses
+`.removeAll` (there is no `.preserveDirtyUserData` on iOS).

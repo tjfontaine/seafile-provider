@@ -237,7 +237,8 @@ import Testing
         let step = MacBatchTests.slice(dc, from: "case .removeAndAdd:", to: "log.notice(\"domain upgrade: removeAndAdd added\")")
         #expect(step.contains("PreservedOnUpgrade.handle(kept)") && step.contains("\\(outcome.logLine, privacy: .public)"))
         #expect(step.contains("path=\\(kept?.path ?? \"\", privacy: .private)"))
-        #expect(try Self.src("App/AppModel.swift").contains("case .reveal(let u): NSWorkspace.shared.activateFileViewerSelecting([u])"))
+        #expect(try Self.src("App/AppModel.swift").contains("case .reveal(let u): PlatformOpen.reveal(u)"))
+        #expect(try Self.src("App/ViewHelpers.swift").contains("NSWorkspace.shared.activateFileViewerSelecting([url])"))
     }
 
     /// Finding 185: the open panel's checks never ran (the main queue doesn't run while it is modal);

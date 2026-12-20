@@ -826,7 +826,7 @@ public actor SyncEngine {
 
     /// Downloads a whole file into `url` (created or truncated), blocks in parallel, each verified.
     /// Returns the item as it was fetched (its version is what the content matches).
-    public func fetchContents(_ id: ItemID, to url: URL, maxInFlight: Int = 6, asker: FetchAsker = .person,
+    public func fetchContents(_ id: ItemID, to url: URL, maxInFlight: Int = BlockReader.defaultMaxInFlight, asker: FetchAsker = .person,
                               progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         let admitted = try await admitFetch(whole: true, asker: asker)
         // a trashed file is read through its file id while the server still has it (finding 151)

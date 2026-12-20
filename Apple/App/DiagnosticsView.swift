@@ -18,11 +18,16 @@ struct DiagnosticsView: View {
             }
             HStack {
                 Button("Copy Report") {
+                    #if os(macOS) || os(Linux)
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.diagnosticsReport(), forType: .string)
+                    #elseif os(iOS)
+                    UIPasteboard.general.string = model.diagnosticsReport()
+                    #endif
                 }
                 .accessibilityIdentifier(A11yID.Diagnostics.copyReport)
                 // a file to attach to a report (finding 204)
+                #if os(macOS) || os(Linux)
                 Button("Save Diagnostics…") {
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "Seafile diagnostics.txt"
@@ -30,6 +35,12 @@ struct DiagnosticsView: View {
                     try? model.diagnosticsReport().write(to: url, atomically: true, encoding: .utf8)
                 }
                 .accessibilityIdentifier(A11yID.Diagnostics.saveReport)
+                #elseif os(iOS)
+                ShareLink(item: model.diagnosticsReport()) {
+                    Label("Share…", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier(A11yID.Diagnostics.saveReport)
+                #endif
                 Spacer()
                 // one picker and one button, however many accounts (finding 129: a row per account overflowed)
                 if !model.accounts.isEmpty {
@@ -50,7 +61,9 @@ struct DiagnosticsView: View {
             }
         }
         .padding()
+        #if os(macOS) || os(Linux)
         .frame(minWidth: 560, minHeight: 360)
+        #endif
         .task { if accountID == nil { accountID = model.accounts.first?.id } }
     }
 }

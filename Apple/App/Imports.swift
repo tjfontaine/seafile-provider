@@ -4,11 +4,16 @@
 @_exported import FoundationNetworking
 #endif
 #else
+#if os(macOS)
 @_exported import AppKit
+@_exported import ServiceManagement
+#elseif os(iOS)
+@_exported import UIKit
+@_exported import BackgroundTasks
+#endif
 @_exported import SwiftUI
 @_exported import FileProvider
 @_exported import AuthenticationServices
-@_exported import ServiceManagement
 @_exported import UserNotifications
 @_exported import UniformTypeIdentifiers
 @_exported import os

@@ -84,7 +84,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         // who asked, in the clear (the incident on a trial Mac: a ~300 GB folder came down for one Finder
         // request): the request's kind and size, never a path. The program is named only on a Mac whose
         // MDM profile installed the app (Apple: requestingExecutable is nil otherwise), so it is mostly "unknown".
+        #if os(macOS) || os(Linux)
         let who = request.requestingExecutable?.lastPathComponent ?? "unknown"
+        #else
+        let who = "unknown"
+        #endif
         let viewer = request.isFileViewerRequest, system = request.isSystemRequest
         let t = Task {
             do {

@@ -5,10 +5,18 @@ import Foundation
 public struct BlockReader: Sendable {
     public let client: SeafileClient
     public let repo: RepoID
+    /// Default concurrent block fetches: lower on iOS to stay well inside the extension Jetsam memory limit.
+    public static let defaultMaxInFlight: Int = {
+        #if os(iOS)
+        return 2
+        #else
+        return 6
+        #endif
+    }()
     /// Blocks in flight per file. SeaDrive uses 1; 4-8 hides per-block latency on the LAN and RTT away.
     public var maxInFlight: Int
 
-    public init(client: SeafileClient, repo: RepoID, maxInFlight: Int = 6) {
+    public init(client: SeafileClient, repo: RepoID, maxInFlight: Int = BlockReader.defaultMaxInFlight) {
         self.client = client; self.repo = repo; self.maxInFlight = max(1, maxInFlight)
     }
 

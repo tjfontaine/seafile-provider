@@ -4,6 +4,23 @@ import Foundation
 // gathers the facts (sign-in result, the domain's userEnabled, the login item's status, whether the
 // extension has written a status file); the decisions and the words are here, tested on Linux.
 
+/// The Apple platform the app is running on, used to keep user-facing copy accurate and testable on Linux.
+public enum HostPlatform: String, Sendable, Equatable {
+    case macOS, iOS
+
+    public static var current: HostPlatform {
+        #if os(iOS)
+        return .iOS
+        #else
+        return .macOS
+        #endif
+    }
+
+    public var fileAppName: String { self == .iOS ? "Files" : "Finder" }
+    public var devicePhrase: String { self == .iOS ? "this device" : "this Mac" }
+    public var osName: String { self == .iOS ? "iOS" : "macOS" }
+}
+
 /// The login item (`SMAppService.mainApp.status`), platform-neutral.
 public enum LoginItemState: String, Sendable, Equatable {
     case enabled, notRegistered, requiresApproval, notFound
@@ -54,18 +71,32 @@ public enum Setup {
     /// How long after the domain is on the app waits for the extension's first status before saying so.
     public static let firstListingGrace: TimeInterval = 60
 
-    public static func message(_ step: OnboardingStep, detail: String) -> String {
+    public static func message(_ step: OnboardingStep, detail: String, platform: HostPlatform = .current) -> String {
         // raw error text goes to the log, not into the sentence (findings 107, 114)
         let why = detail.isEmpty ? "" : " (\(detail))"
-        switch step {
-        case .signIn: return "Sign-in failed\(why). Check the address, your username and password, and try again."
-        case .keychain: return "Signed in, but this Mac's keychain could not store what Seafile needs\(why). Nothing was added; try again, or restart the Mac if it keeps failing."
-        case .saveAccount: return "Signed in, but the account could not be saved\(why). Nothing was added to Finder; try again."
-        case .addDomain: return "Signed in, but Seafile could not be added to Finder\(why). Choose Try Again. If it keeps failing, check that the app is in Applications."
-        case .enableInSettings: return "Turn on Seafile in System Settings › General › Login Items & Extensions › File Providers. Your files appear in Finder once it's on."
-        case .loginItem: return "Seafile couldn't add itself to Login Items\(why). Open Login Items Settings to allow it; until then it notices changes only while it's open."
-        case .firstListing: return "Seafile is on but has not listed your files yet\(why). Open it in Finder to start it; if nothing appears, check Diagnostics."
-        case .extensionOff: return ExtensionHealth.message
+        switch platform {
+        case .macOS:
+            switch step {
+            case .signIn: return "Sign-in failed\(why). Check the address, your username and password, and try again."
+            case .keychain: return "Signed in, but this Mac's keychain could not store what Seafile needs\(why). Nothing was added; try again, or restart the Mac if it keeps failing."
+            case .saveAccount: return "Signed in, but the account could not be saved\(why). Nothing was added to Finder; try again."
+            case .addDomain: return "Signed in, but Seafile could not be added to Finder\(why). Choose Try Again. If it keeps failing, check that the app is in Applications."
+            case .enableInSettings: return "Turn on Seafile in System Settings › General › Login Items & Extensions › File Providers. Your files appear in Finder once it's on."
+            case .loginItem: return "Seafile couldn't add itself to Login Items\(why). Open Login Items Settings to allow it; until then it notices changes only while it's open."
+            case .firstListing: return "Seafile is on but has not listed your files yet\(why). Open it in Finder to start it; if nothing appears, check Diagnostics."
+            case .extensionOff: return ExtensionHealth.message
+            }
+        case .iOS:
+            switch step {
+            case .signIn: return "Sign-in failed\(why). Check the address, your username and password, and try again."
+            case .keychain: return "Signed in, but this device's keychain could not store what Seafile needs\(why). Nothing was added; try again, or restart the device if it keeps failing."
+            case .saveAccount: return "Signed in, but the account could not be saved\(why). Nothing was added to Files; try again."
+            case .addDomain: return "Signed in, but Seafile could not be added to Files\(why). Choose Try Again."
+            case .enableInSettings: return "Turn on Seafile in the Files app (Browse › ⋯ › Edit). Your files appear in Files once it's on."
+            case .loginItem: return ""
+            case .firstListing: return "Seafile is on but has not listed your files yet\(why). Open it in Files to start it; if nothing appears, check Diagnostics."
+            case .extensionOff: return ExtensionHealth.message
+            }
         }
     }
 
@@ -93,7 +124,7 @@ public enum Setup {
     }
 
     /// What to show for one account, most important first (empty: all well).
-    public static func notices(_ f: Facts, startAtLogin: Bool, loginItem: LoginItemState) -> [SetupNotice] {
+    public static func notices(_ f: Facts, startAtLogin: Bool, loginItem: LoginItemState, platform: HostPlatform = .current) -> [SetupNotice] {
         var out: [SetupNotice] = []
         if !f.signedIn {
             out.append(SetupNotice(step: .signIn, message: "Signed out. Sign in again to keep your files in sync.", action: .signIn, button: "Sign In…"))
@@ -101,16 +132,24 @@ public enum Setup {
         if f.extensionOff, f.domainRegistered != false {
             // one line for the account, whatever else fails because of it (Mac check: 24 libraries each
             // said "macOS didn't say why (NSFileProviderErrorDomain -2001 < -2014)")
-            out.append(SetupNotice(step: .extensionOff, message: message(.extensionOff, detail: ""), action: .openFileProviderSettings, button: "Open System Settings"))
+            if platform == .iOS {
+                out.append(SetupNotice(step: .extensionOff, message: message(.extensionOff, detail: "", platform: platform), action: nil, button: nil))
+            } else {
+                out.append(SetupNotice(step: .extensionOff, message: message(.extensionOff, detail: "", platform: platform), action: .openFileProviderSettings, button: "Open System Settings"))
+            }
         } else if f.domainRegistered == false {
-            out.append(SetupNotice(step: .addDomain, message: message(.addDomain, detail: "not registered"), action: .addDomainAgain, button: "Try Again"))
+            out.append(SetupNotice(step: .addDomain, message: message(.addDomain, detail: "not registered", platform: platform), action: .addDomainAgain, button: "Try Again"))
         } else if f.userEnabled == false {
-            out.append(SetupNotice(step: .enableInSettings, message: message(.enableInSettings, detail: ""), action: .openFileProviderSettings, button: "Open System Settings"))
+            if platform == .iOS {
+                out.append(SetupNotice(step: .enableInSettings, message: message(.enableInSettings, detail: "", platform: platform), action: nil, button: nil))
+            } else {
+                out.append(SetupNotice(step: .enableInSettings, message: message(.enableInSettings, detail: "", platform: platform), action: .openFileProviderSettings, button: "Open System Settings"))
+            }
         } else if f.userEnabled == true, !f.extensionReported, let t = f.enabledFor, t >= firstListingGrace {
-            out.append(SetupNotice(step: .firstListing, message: message(.firstListing, detail: ""), action: nil, button: nil))
+            out.append(SetupNotice(step: .firstListing, message: message(.firstListing, detail: "", platform: platform), action: nil, button: nil))
         }
-        if startAtLogin, loginItem == .requiresApproval {
-            out.append(SetupNotice(step: .loginItem, message: message(.loginItem, detail: "needs your approval"), action: .openLoginItemsSettings, button: "Open Login Items Settings"))
+        if platform == .macOS, startAtLogin, loginItem == .requiresApproval {
+            out.append(SetupNotice(step: .loginItem, message: message(.loginItem, detail: "needs your approval", platform: platform), action: .openLoginItemsSettings, button: "Open Login Items Settings"))
         }
         return out
     }

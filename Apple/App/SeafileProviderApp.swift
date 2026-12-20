@@ -40,13 +40,6 @@ struct SeafileProviderApp: App {
     }
 }
 
-enum WindowID {
-    static let onboarding = "onboarding"
-    static let needsALook = "needs-a-look"
-    static let importFolder = "import"
-    static let diagnostics = "diagnostics"
-}
-
 /// Opens the app's windows on request, from a view that exists from launch: the menu bar item's label.
 /// Before (finding 100) this lived in the menu's content, which SwiftUI builds only when the menu is first
 /// opened, so Services › Import, reopening the app and first-launch setup did nothing until then.
@@ -74,10 +67,6 @@ struct WindowRouter: ViewModifier {
             }
             .task { model.launched() }
     }
-}
-
-extension WindowID {
-    static let settings = "settings"
 }
 
 /// Getting our windows in front of Finder (finding 172; ActivationPlan says why and in which order).

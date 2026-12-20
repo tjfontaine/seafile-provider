@@ -18,6 +18,7 @@ final class AppWatcher {
     let log = Logger(subsystem: AppGroup.bundlePrefix, category: "watch")
 
     init() {
+        #if os(macOS) || os(Linux)
         let nc = NSWorkspace.shared.notificationCenter
         observers.append(nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.each { await $0.pause() } }
@@ -25,6 +26,15 @@ final class AppWatcher {
         observers.append(nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.each { await $0.resume() } }
         })
+        #elseif os(iOS)
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.each { await $0.pause() } }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.each { await $0.resume() } }
+        })
+        #endif
     }
 
     private func each(_ f: @escaping @Sendable (ServerWatch) async -> Void) {
@@ -86,6 +96,7 @@ final class AppWatcher {
 /// once the agent is registered, and is used again only if registering the agent fails. Applied at every
 /// launch with an account (fc99e08, item 1), from the setting, and at the end of setup; every change and
 /// failure is logged ("login item: ...").
+#if os(macOS) || os(Linux)
 @MainActor
 enum LoginItem {
     static let key = "startAtLogin"
@@ -265,3 +276,4 @@ enum Handover {
         await quitWhenLaunchdsIsUp()
     }
 }
+#endif

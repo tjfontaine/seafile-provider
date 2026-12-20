@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleName</key><string>Seafile File Provider</string>
+	<key>CFBundleDisplayName</key><string>Seafile</string>
+	<key>CFBundlePackageType</key><string>XPC!</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
+	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
+	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
+	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
+	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-nonui</string>
+		<key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).FileProviderExtension</string>
+		<key>NSExtensionFileProviderSupportsEnumeration</key><true/>
+		<key>NSExtensionFileProviderAdditionalSyncableExtendedAttributes</key>
+		<array><string>com.apple.quarantine</string></array>
+		<key>NSExtensionFileProviderDocumentGroup</key><string>$(APP_GROUP_ID)</string>
+		<key>NSExtensionFileProviderActions</key>
+		<array>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.sync-now</string>
+				<key>NSExtensionFileProviderActionName</key><string>Sync Now</string>
+				<key>NSExtensionFileProviderActionActivationRule</key><string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.kind == "file" ).@count == 0</string>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</plist>

@@ -22,6 +22,14 @@ final class SSOSession: NSObject, ASWebAuthenticationPresentationContextProvidin
 
     // The protocol is @MainActor (Apple docs), like this class.
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        NSApplication.shared.keyWindow ?? NSWindow()
+        #if os(macOS) || os(Linux)
+        return NSApplication.shared.keyWindow ?? NSWindow()
+        #elseif os(iOS)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        if let window = active?.windows.first(where: \.isKeyWindow) ?? active?.windows.first { return window }
+        guard let active else { preconditionFailure("No UIWindowScene available for SSO presentation") }
+        return UIWindow(windowScene: active)
+        #endif
     }
 }

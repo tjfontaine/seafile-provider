@@ -6,6 +6,7 @@
 // to known items). One page: the server answers in one go, cut to what the system asked for.
 // FileProviderItem's NSFileProviderSearchResult conformance is declared with the class (Shared/Mapping.swift).
 
+#if os(macOS) || os(Linux)
 extension FileProviderExtension: NSFileProviderSearching {
     func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator {
         // whether the system calls us at all (finding 87); never the query text
@@ -46,3 +47,4 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator, @uncheck
         task.with { $0?.cancel(); $0 = t }
     }
 }
+#endif

@@ -28,6 +28,15 @@ public final class UploadSpool: @unchecked Sendable {
         return f
     }
 
+    /// Copies an existing file into the spool without loading it into memory. Owned until `release`.
+    public func copy(from source: URL) throws -> URL {
+        let name = UUID().uuidString
+        let f = directory.appendingPathComponent(name)
+        lock.withLock { _ = owned.insert(name) }
+        do { try FileManager.default.copyItem(at: source, to: f) } catch { lock.withLock { _ = owned.remove(name) }; throw error }
+        return f
+    }
+
     /// The request is over: its body goes.
     public func release(_ file: URL) {
         lock.withLock { _ = owned.remove(file.lastPathComponent) }

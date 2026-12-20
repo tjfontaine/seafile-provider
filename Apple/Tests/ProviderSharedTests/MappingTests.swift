@@ -24,7 +24,11 @@ import Testing
         let f: NSFileProviderItemFields = [.contents, .filename, .parentItemIdentifier, .tagData]
         #expect(ItemFields(f) == [.contents, .filename, .parent, .tagData])
         #expect(ItemFields(f).fileProvider == f)
+        #if os(macOS) || os(Linux)
         #expect(ContentPolicy.downloadEagerlyAndKeepDownloaded.fileProvider == .downloadEagerlyAndKeepDownloaded)
+        #elseif os(iOS)
+        #expect(ContentPolicy.downloadEagerlyAndKeepDownloaded.fileProvider == .downloadLazilyAndEvictOnRemoteUpdate)
+        #endif
     }
 
     /// Finding 77b: libraries and every other item carry a modification and a creation date (the item's
@@ -68,7 +72,11 @@ import Testing
         let item = FileProviderItem(p)
         #expect(item.contentType.conforms(to: .image))
         #expect(item.documentSize == 42)
+        #if os(macOS) || os(Linux)
         #expect(item.contentPolicy == .downloadEagerlyAndKeepDownloaded)
+        #elseif os(iOS)
+        #expect(item.contentPolicy == .downloadLazilyAndEvictOnRemoteUpdate)
+        #endif
         #expect(item.itemVersion.contentVersion == Data("abc".utf8))
     }
     #endif

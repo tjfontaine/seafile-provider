@@ -9,6 +9,7 @@
 /// forums thread 802063, against the documentation's "after" may be sparse); the range starts and ends on multiples of
 /// `alignment` (or ends at end of file); with `.strictVersioning` a version we cannot serve is
 /// `versionNoLongerAvailable`. The engine does all of that (EngineScratchTests.partialFetchIsSparseAlignedAndVersioned).
+#if os(macOS) || os(Linux)
 extension FileProviderExtension: NSFileProviderPartialContentFetching {
     func fetchPartialContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion,
                               request: NSFileProviderRequest, minimalRange requestedRange: NSRange, aligningTo alignment: Int,
@@ -37,6 +38,7 @@ extension FileProviderExtension: NSFileProviderPartialContentFetching {
         }
     }
 }
+#endif
 
 // MARK: thumbnails (server-side, images only; everything else gets the system's icon)
 

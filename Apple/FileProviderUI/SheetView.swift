@@ -9,9 +9,12 @@ final class SheetModel {
     var failed = false
     /// Opens the app at the sign-in form (finding 132).
     var signInURL: URL?
+    /// Link to open in Safari from the iOS action sheet.
+    var browserURL: URL?
 
-    func show(_ title: String, _ message: String, failed: Bool, working: Bool = false, signInURL: URL? = nil) {
-        self.title = title; self.message = message; self.failed = failed; self.working = working; self.signInURL = signInURL
+    func show(_ title: String, _ message: String, failed: Bool, working: Bool = false, signInURL: URL? = nil, browserURL: URL? = nil) {
+        self.title = title; self.message = message; self.failed = failed; self.working = working
+        self.signInURL = signInURL; self.browserURL = browserURL
     }
 }
 
@@ -19,6 +22,9 @@ struct SheetView: View {
     nonisolated static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "actions")
     let model: SheetModel
     let close: @MainActor () -> Void
+    #if os(iOS)
+    @Environment(\.openURL) private var openURL
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -31,13 +37,31 @@ struct SheetView: View {
             }
             HStack {
                 Spacer()
+                if let u = model.browserURL {
+                    #if os(iOS)
+                    Button("Open Link") {
+                        openURL(u) { opened in
+                            SheetView.log.info("action: open link pressed, browser \(opened ? "opened" : "did not open", privacy: .public)")
+                            if opened { Task { @MainActor in close() } }
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    #endif
+                }
                 if let u = model.signInURL {
                     Button(ActionSheetText.signInButton) {
+                        #if os(macOS) || os(Linux)
                         // public, so a press that does nothing can be told apart from one Finder's banner
                         // never passed on (Mac VERIFY 147: the first AX press did nothing)
                         let opened = NSWorkspace.shared.open(u)
                         SheetView.log.info("action: sign in pressed, app \(opened ? "opened" : "did not open", privacy: .public)")
                         close()
+                        #elseif os(iOS)
+                        openURL(u) { opened in
+                            SheetView.log.info("action: sign in pressed, app \(opened ? "opened" : "did not open", privacy: .public)")
+                            Task { @MainActor in close() }
+                        }
+                        #endif
                     }
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier(A11yID.Action.signIn)
@@ -48,7 +72,9 @@ struct SheetView: View {
             }
         }
         .padding(20)
+        #if os(macOS) || os(Linux)
         .frame(minWidth: 380, idealWidth: 420) // finding 136
+        #endif
     }
 }
 

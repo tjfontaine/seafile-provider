@@ -30,7 +30,9 @@ enum DomainController {
     /// `NSFileProviderDomain.supportsStringSearchRequest` (macOS 26): lets Finder and
     /// Spotlight search the server through the extension's NSFileProviderSearching conformance.
     static func configure(_ d: NSFileProviderDomain) {
+        #if os(macOS) || os(Linux)
         d.supportsStringSearchRequest = true
+        #endif
         // no trash syncing: deletes go to the library's own trash on the server (finding 75)
         d.supportsSyncingTrash = ProviderContainers.syncsTrash
     }
@@ -43,10 +45,16 @@ enum DomainController {
         return (true, d.userEnabled)
     }
 
-    /// Signing out: edits not yet uploaded are kept by the system (it returns where it put them).
+    /// Signing out: on macOS edits not yet uploaded are kept by the system (it returns where it put them).
+    /// On iOS only `.removeAll` is available.
     @discardableResult
     static func remove(_ account: AccountConfig) async throws -> URL? {
-        try await NSFileProviderManager.remove(account.domain, mode: .preserveDirtyUserData)
+        #if os(macOS) || os(Linux)
+        return try await NSFileProviderManager.remove(account.domain, mode: .preserveDirtyUserData)
+        #elseif os(iOS)
+        try await NSFileProviderManager.remove(account.domain, mode: .removeAll)
+        return nil
+        #endif
     }
 
     /// Makes sure every account has its domain (after an update or a reset). A domain is removed only
@@ -64,7 +72,11 @@ enum DomainController {
         let plan = DomainReconcile.plan(registered: Set(have.map(\.identifier.rawValue)), accounts: accounts)
         for a in accounts ?? [] where plan.add.contains(a.id) { try? await add(a) }
         for d in have where plan.remove.contains(d.identifier.rawValue) {
+            #if os(macOS) || os(Linux)
             _ = try? await NSFileProviderManager.remove(d, mode: .preserveDirtyUserData)
+            #elseif os(iOS)
+            _ = try? await NSFileProviderManager.remove(d, mode: .removeAll)
+            #endif
         }
         return nil
     }
@@ -112,7 +124,12 @@ enum DomainController {
                         // the same identifier and name as registered: its folder keeps its path (181)
                         let again = DomainFormat.reRegistration(registeredID: registered.identifier.rawValue, registeredName: registered.displayName, account: a)
                         log.notice("domain upgrade: removeAndAdd \(again.id, privacy: .public) as \(again.name, privacy: .private)") // the name holds the username and host (233)
+                        #if os(macOS) || os(Linux)
                         let kept = try await NSFileProviderManager.remove(registered, mode: .preserveDirtyUserData)
+                        #elseif os(iOS)
+                        let kept: URL? = nil
+                        _ = try await NSFileProviderManager.remove(registered, mode: .removeAll)
+                        #endif
                         // the system returned a folder every time on the Mac although nothing was pending
                         // (finding 184): an empty one is removed, one with files is left and shown
                         let outcome = PreservedOnUpgrade.handle(kept)
@@ -208,12 +225,14 @@ enum DomainController {
     /// disconnect builds up to 081c225 made (an error just means it wasn't disconnected).
     static func setPaused(_ account: AccountConfig, _ on: Bool) async {
         guard let m = await manager(account) else { log.error("pause: no manager for the domain"); return }
+        #if os(macOS) || os(Linux)
         do {
             try await m.reconnect()
             log.notice("pause: \(on ? "paused" : "resumed", privacy: .public); domain connected for \(account.id, privacy: .public)")
         } catch {
             log.notice("pause: \(on ? "paused" : "resumed", privacy: .public); reconnect: \(Redact.code(error), privacy: .public)")
         }
+        #endif
         // a hold from an older build's serverUnreachable goes too, so reads aren't waiting on it
         await serverReachable(account, why: on ? "paused" : "resumed")
     }

@@ -1,3 +1,4 @@
+#if os(macOS) || os(Linux)
 /// Settings, in two panes (finding 117): General, and Accounts (a list with + and − and the selected
 /// account's detail, like Internet Accounts).
 struct SettingsView: View {
@@ -144,6 +145,7 @@ struct AccountsSettings: View {
         }
     }
 }
+#endif
 
 struct AccountDetail: View {
     let model: AppModel
@@ -248,7 +250,7 @@ struct AccountDetail: View {
                             }
                             .help(StatusPresentation.libraryKind(l))
                         }
-                        .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
+                        .checkboxStyleIfMac() // a list of choices, not settings that switch modes (finding 120)
                         // the icon's meaning in words; the value stays the checkbox's on or off
                         .accessibilityLabel("\(l.name), \(StatusPresentation.libraryKind(l))")
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
@@ -263,7 +265,7 @@ struct AccountDetail: View {
                                         if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
                                         model.update(a)
                                     }))
-                                .toggleStyle(.checkbox)
+                                .checkboxStyleIfMac()
                                 .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
                                 Text(SettingsText.sharedFooter).font(.callout).secondaryText()
                             }
@@ -347,16 +349,18 @@ struct AccountDetail: View {
 }
 
 #if DEBUG && canImport(SwiftUI)
+#if os(macOS) || os(Linux)
 // SettingsView opens on General; the Accounts previews show that tab's pane on its own.
 #Preview("Settings – General") { SettingsView(model: PreviewData.typical()) }
 #Preview("Accounts – typical") { AccountsSettings(model: PreviewData.typical()).frame(width: 680, height: 640) }
 #Preview("Accounts – none") { AccountsSettings(model: PreviewData.empty()).frame(width: 680, height: 640) }
 #Preview("Accounts – long name, many libraries") { AccountsSettings(model: PreviewData.crowded()).frame(width: 680, height: 640) }
-#Preview("Account detail") {
-    AccountDetail(model: PreviewData.typical(), account: PreviewData.home, remove: {}).frame(width: 460, height: 600)
-}
 #Preview("Accounts – second selected") {
     AccountsSettings(model: PreviewData.typical(), selected: PreviewData.work.id).frame(width: 680, height: 640)
+}
+#endif
+#Preview("Account detail") {
+    AccountDetail(model: PreviewData.typical(), account: PreviewData.home, remove: {}).frame(width: 460, height: 600)
 }
 #Preview("Account detail – libraries failed") {
     let m = PreviewData.typical()

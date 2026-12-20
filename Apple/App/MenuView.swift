@@ -108,19 +108,6 @@ struct MenuView: View {
     }
 }
 
-/// Secondary text that turns primary under Increase Contrast (finding 149), read live from the
-/// environment so a change in System Settings applies at once.
-struct SecondaryText: ViewModifier {
-    @Environment(\.colorSchemeContrast) private var contrast
-    func body(content: Content) -> some View {
-        content.foregroundStyle(contrast == .increased ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
-    }
-}
-
-extension View {
-    func secondaryText() -> some View { modifier(SecondaryText()) }
-}
-
 /// Free Up Space's outcome: a check when every library was freed, an info sign when some kept files;
 /// the words name the library and the one reason that applied. Not a warning and not a "needs a look".
 struct ResultRow: View {
