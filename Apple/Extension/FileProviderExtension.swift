@@ -103,14 +103,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if item.kind == .folder {
                     // only a package is fetched as a whole: its tree, rebuilt in a directory (finding 250;
                     // Apple DTS: a directory URL is a supported package handoff)
-                    let fetched = try await rt.track { try await engine.fetchPackage(id, to: url, progress: { n in progress.completedUnitCount += n }) }
+                    let fetched = try await rt.track { try await engine.fetchPackage(id, to: url, asker: system ? .system : .person, progress: { n in progress.completedUnitCount += n }) }
                     rt.log.notice("package fetched: \(id.raw, privacy: .public)")
                     done.value(url, FileProviderItem(fetched), nil); return
                 }
                 guard item.kind == .file else { throw EngineError.noSuchItem(id) }
                 progress.totalUnitCount = max(item.size, 1)
                 let fetched = try await rt.track {
-                    try await engine.fetchContents(id, to: url, progress: { n in progress.completedUnitCount += n })
+                    // paused: what the system fetches by itself waits for Resume; a file someone opens comes down
+                    try await engine.fetchContents(id, to: url, asker: system ? .system : .person, progress: { n in progress.completedUnitCount += n })
                 }
                 done.value(url, FileProviderItem(fetched), nil)
             } catch {

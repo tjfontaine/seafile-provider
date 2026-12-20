@@ -6,6 +6,13 @@ final class AppModel {
     var status: [String: StatusSnapshot] = [:]
     /// A problem shown in the menu until the next success or until closed (finding 107).
     var problem: AppProblem?
+    /// Free Up Space while it runs, per account: the progress line (Mac results for 081c225: 6 s with
+    /// nothing shown).
+    var freeingSpace: [String: String] = [:]
+    /// The last Free Up Space result, shown as its own row (success or info, not a problem) until closed.
+    /// Not a "needs a look" item and never counted as one.
+    var spaceResult: SpaceResult?
+    struct SpaceResult: Equatable { let accountID: String; let level: EvictionSummary.Level; let text: String }
     /// Where removing an account saved its changes not yet uploaded (finding 119).
     /// What Remove Account kept (finding 142); nil while no alert is due.
     var removed: RemovedAccount?
@@ -192,6 +199,15 @@ final class AppModel {
     /// Asks the window router (on the menu bar item's label, built at launch) to open and bring forward a window.
     func show(_ window: String) { NotificationCenter.default.post(name: .showWindow, object: window) }
 
+    /// The Needs a Look list, from the header or the footer badge. Logs which rows were counted, by kind
+    /// and id (no names), so a count can be matched to its rows (Mac results for 081c225: "2 items need
+    /// a look" with one row anyone could find).
+    func showNeedsALook() {
+        let ids = accounts.map(\.id)
+        Self.log.notice("needs a look: \(self.needsALookCount, privacy: .public) shown: \(NeedsALookCount.logLine(accounts: ids, status: self.status), privacy: .public)")
+        show(WindowID.needsALook)
+    }
+
     @ObservationIgnored private var didLaunch = false
     /// First launch with no account: setup opens by itself. With accounts and the menu bar item hidden
     /// (System Settings › Menu Bar), Settings opens instead, so a launch never shows nothing (finding 157).
@@ -364,7 +380,9 @@ final class AppModel {
         return base
     }
 
-    var needsALookCount: Int { status.values.reduce(0) { $0 + $1.needsALook.count } }
+    /// Only the listed accounts' items: the Needs a Look window shows exactly these rows (a status file
+    /// left by a removed account counted before and had no row). Free Up Space's result row isn't one.
+    var needsALookCount: Int { NeedsALookCount.count(accounts: accounts.map(\.id), status: status) }
 
     func client(for accountID: String) -> SeafileClient? {
         if let c = clients[accountID] { return c }
@@ -568,17 +586,38 @@ final class AppModel {
     }
 
     /// Free Up Space for one account: the local copies of its libraries go (NSFileProviderManager.evictItem,
-    /// recursive); what is pinned, not yet uploaded or open stays. The outcome is said in the menu.
+    /// recursive); what is pinned, not yet uploaded or open stays. Progress shows in the panel while it
+    /// runs; the outcome goes to a notification at once and to a result row that stays until closed.
+    /// Only a run that freed nothing is a problem (Mac results for 081c225: a 23-of-24 run showed as a
+    /// warning, found only when the panel was opened again).
     func freeUpSpace(_ account: AccountConfig) {
         if isPreview { return }
+        guard freeingSpace[account.id] == nil else { return }
+        let id = account.id
+        freeingSpace[id] = "Freeing up space…"
+        spaceResult = nil
         Task {
+            defer { freeingSpace[id] = nil }
             let hidden = Set(account.hiddenLibraries)
             let libs = await libraries(for: account, writableOnly: false).filter { !hidden.contains($0.id.value) }
             guard !libs.isEmpty else { problem = AppProblem("Seafile couldn't list the libraries to free up. Try again when the server can be reached."); return }
-            let summary = await DomainController.evict(libs.map { ItemID.library($0.id) }, in: account)
-            Self.log.notice("free up space: \(summary.outcomes.filter { $0 == .freed }.count, privacy: .public) of \(summary.outcomes.count, privacy: .public) libraries freed")
-            problem = AppProblem(summary.sentence)
+            let before = Self.availableBytes()
+            var summary = await DomainController.evict(libs.map { (ItemID.library($0.id), $0.name) }, in: account) { [weak self] done, total in
+                self?.freeingSpace[id] = EvictionSummary.progressLine(done: done, total: total)
+            }
+            // eviction can finish just after the call returns
+            try? await Task.sleep(for: .seconds(1))
+            if let before, let after = Self.availableBytes() { summary.bytesFreed = after - before }
+            Self.log.notice("free up space: \(summary.freedCount, privacy: .public) of \(summary.libraries.count, privacy: .public) libraries freed, \(summary.kept.count, privacy: .public) kept, level \(summary.level.rawValue, privacy: .public)")
+            if summary.level == .problem { problem = AppProblem(summary.sentence) }
+            else { spaceResult = SpaceResult(accountID: id, level: summary.level, text: summary.sentence) }
+            notifier.spaceFreed(summary.notice(accountID: id))
         }
+    }
+
+    /// Free space for important use on the home volume, where the domains live.
+    static func availableBytes() -> Int64? {
+        DiskReading.of(URL(fileURLWithPath: NSHomeDirectory()))?.available
     }
 
     func openInFinder(_ account: AccountConfig) {

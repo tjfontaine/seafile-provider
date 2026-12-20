@@ -168,7 +168,7 @@ extension NeedsALookItem {
 
 /// A notification worth sending. Never for routine sync.
 public struct UserNotice: Sendable, Equatable {
-    public enum Kind: String, Sendable { case signedOut, keptBoth, uploadFailed, importDone, importFailed }
+    public enum Kind: String, Sendable { case signedOut, keptBoth, uploadFailed, importDone, importFailed, spaceFreed, spaceNotFreed }
     public enum Action: Sendable, Equatable { case signIn, showInFinder(itemID: String?), retry(needsALookID: String), openApp }
     public let kind: Kind
     public let accountID: String
@@ -630,7 +630,6 @@ public enum PauseText {
     public static let pause = "Pause Syncing"
     public static let resume = "Resume Syncing"
     /// What the system shows for the disconnected domain (NSFileProviderManager.disconnect).
-    public static let disconnectReason = "Seafile is paused. Choose Resume Syncing in the Seafile menu to sync again."
     public static let freeUpSpace = "Free Up Space"
 }
 
@@ -638,6 +637,7 @@ public enum PermissionText {
     public static let readOnly = "This library is shared with you as read-only. To edit this file, copy it to another folder first."
     public static let encrypted = "This library is encrypted. Open it on the website to use it."
     public static let paused = "Seafile is paused. Choose Resume Syncing in the Seafile menu to download and upload again."
+    public static let pausedFetch = "Seafile is paused, so it isn't downloading this now. Open the file again, or choose Resume Syncing in the Seafile menu."
     public static let lowDiskSpace = "This Mac is low on space, so Seafile stopped downloading. Free up space, then open the file again."
 }
 

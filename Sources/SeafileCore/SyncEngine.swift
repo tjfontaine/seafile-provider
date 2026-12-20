@@ -62,6 +62,7 @@ public enum EngineError: Error, Equatable, Sendable {
     case keptLocal                  // a re-import of an item the server never had: kept, retried (finding 85)
     case paused                     // the person paused syncing in the app's menu (SyncPause)
     case lowDiskSpace               // a download would leave this Mac too little free space (DiskGuard)
+    case pausedFetch                // paused: a bulk or system download refused at once (PausedFetches)
 
     /// A notAllowed reason as a fixed tag for public logs: the known reasons by a phrase they hold, the
     /// rest "other". No part of the reason's text is copied, so a name in it never reaches the log.
@@ -154,6 +155,9 @@ public actor SyncEngine {
     /// Partial fetches in flight, by item: with ReadAhead's streams, one download per item in the menu.
     var partialDownloads: [UUID: ItemID] = [:]
     var readAhead = ReadAhead()
+    /// Downloads let through while paused, and when whole ones started (PausedFetches).
+    var admittedWhilePaused: Set<UUID> = []
+    var pausedFetchStarts: [Date] = []
     /// The volume downloads go to (tests give a fake disk).
     var diskReading: @Sendable (URL) -> DiskReading? = { DiskReading.of($0) }
     /// How long a write answered early waits for a running app to take it before this process uploads it
@@ -820,8 +824,9 @@ public actor SyncEngine {
 
     /// Downloads a whole file into `url` (created or truncated), blocks in parallel, each verified.
     /// Returns the item as it was fetched (its version is what the content matches).
-    public func fetchContents(_ id: ItemID, to url: URL, maxInFlight: Int = 6, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
-        try checkRunning()
+    public func fetchContents(_ id: ItemID, to url: URL, maxInFlight: Int = 6, asker: FetchAsker = .person,
+                              progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        let admitted = try await admitFetch(whole: true, asker: asker)
         // a trashed file is read through its file id while the server still has it (finding 151)
         let (item, repo, path, layout): (ProviderItem, RepoID, String, FileLayout)
         if let t = trashedRecord(id) {
@@ -844,7 +849,7 @@ public actor SyncEngine {
             try h.truncate(atOffset: UInt64(layout.size))
             let writer = BlockFileWriter(handle: h)
             // refused while paused or when the disk would get too full; stopped mid-way by either (DiskGuard)
-            try await guardedDownload(size: layout.size, to: url) { written in
+            try await guardedDownload(size: layout.size, to: url, admitted: admitted) { written in
                 try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
                     try await writer.write(d, at: layout.start(ofBlock: i))
                     progress?(Int64(d.count))
@@ -867,7 +872,7 @@ public actor SyncEngine {
     /// `versionNoLongerAvailable` instead. The returned item describes the version actually served.
     public func fetchPartial(_ id: ItemID, range: Range<Int64>, alignment: Int = 1, version: Data? = nil,
                              strictVersion: Bool = false, to url: URL) async throws -> (ProviderItem, Range<Int64>) {
-        try checkRunning()
+        let admitted = try await admitFetch(whole: false, asker: .person)
         let r = try record(id)
         guard !r.entry.isDirectory else { throw EngineError.notAllowed("not a file") }
         var item = providerItem(r)
@@ -899,7 +904,7 @@ public actor SyncEngine {
             guard !idx.isEmpty else { return (item, 0..<0) } // an empty file: nothing to fetch
             let writer = BlockFileWriter(handle: h)
             let size = idx.isEmpty ? 0 : layout.ends[idx.upperBound - 1] - layout.start(ofBlock: idx.lowerBound)
-            try await guardedDownload(size: size, to: url, item: id) { written in
+            try await guardedDownload(size: size, to: url, item: id, admitted: admitted) { written in
                 try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)); try await written(Int64(d.count)) }
             }
             // The temp file ends where the served range ends (finding 83): a file longer than the range (we
@@ -1394,7 +1399,8 @@ public actor SyncEngine {
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
                        template: String? = nil, systemPackage: Bool? = nil, background: Bool = false,
                        progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
-        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
+        // paused: a file is journalled and answered early, and sent after Resume (createItem); never an
+        // error the system takes as an outage (it would hold every read too, 081c225)
         let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
                                         template: template, packageWithoutContents: isDirectory && stagedFile == nil && systemPackage == true,
                                         background: background, progress: progress)
@@ -1501,7 +1507,9 @@ public actor SyncEngine {
         // known holds (else the answer could not be exact: a keep-both name, or another item's id)
         let size = stagedFile.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value } ?? 0
         e.answeredEarly = background && !isDirectory && stagedFile != nil && !PackageTree.isPackage(stagedFile)
-            && UploadPolicy.answersEarly(size: size, threshold: backgroundThreshold) && map.id(repo: repo, path: path) == nil
+            && UploadPolicy.answersEarly(size: size, threshold: paused ? 0 : backgroundThreshold) && map.id(repo: repo, path: path) == nil
+        // paused: only what can wait in the journal goes; a package or a file at a taken name is refused
+        if paused, stagedFile != nil, !e.answeredEarly { throw EngineError.paused }
         try await begin(e)
         journaled = true
         if e.answeredEarly {
@@ -1693,7 +1701,6 @@ public actor SyncEngine {
     /// never with `failOnConflict`, whose conflict must be the call's answer.
     public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?, failOnConflict: Bool = false,
                                background: Bool = false, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
-        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
         var journaled = false
         defer { if !journaled { try? FileManager.default.removeItem(atPath: stagedFile) } }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
@@ -1711,6 +1718,7 @@ public actor SyncEngine {
             // a package edited (TextEdit saving an .rtfd): its tree goes to the folder, what it no longer
             // has to the library trash (finding 250)
             let e = JournalEntry(kind: .modifyPackage, itemID: id, repo: r.repo, path: r.path, stagedFile: stagedFile)
+            try checkRunning() // a package's tree goes in the call: refused while paused
             try await begin(e)
             journaled = true
             _ = try await run(e, mtime: mtime, progress: progress)
@@ -1732,7 +1740,9 @@ public actor SyncEngine {
         }
         var e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
         let size = (try? FileManager.default.attributesOfItem(atPath: stagedFile)[.size] as? NSNumber)?.int64Value ?? 0
-        e.answeredEarly = background && !failOnConflict && UploadPolicy.answersEarly(size: size, threshold: backgroundThreshold)
+        e.answeredEarly = background && !failOnConflict && UploadPolicy.answersEarly(size: size, threshold: paused ? 0 : backgroundThreshold)
+        // paused: an edit waits in the journal, answered early, and is sent after Resume
+        if paused, !e.answeredEarly { throw EngineError.paused }
         try await begin(e)
         journaled = true
         if e.answeredEarly {
@@ -1763,7 +1773,7 @@ public actor SyncEngine {
 
     /// Rename and/or move within a library.
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
-        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
+        // paused: renames, moves and deletes still go (no bulk data; an error here would hold every read, 081c225)
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
         // P0: an item with a local-only name is never moved or renamed on the server, nor is one renamed to
@@ -1888,7 +1898,7 @@ public actor SyncEngine {
     /// seen; returns false then. A folder delete without `recursive` fails on a non-empty server folder.
     @discardableResult
     public func delete(_ id: ItemID, baseContentVersion: Data?, recursive: Bool = true) async throws -> Bool {
-        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
+        // paused: renames, moves and deletes still go (no bulk data; an error here would hold every read, 081c225)
         await clearRefusals([id.raw])
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
         // deleting from Finder's Trash forgets our record; the server's trash keeps its copy (finding 151)

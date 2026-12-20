@@ -5985,3 +5985,182 @@ class func `default`() -> DistributedNotificationCenter
 ```swift
 func postNotificationName(_ name: NSNotification.Name, object: String?, userInfo: [AnyHashable : Any]? = nil, deliverImmediately: Bool)
 ```
+
+## getNotificationSettings(completionHandler:)
+
+`usernotifications/unusernotificationcenter/getnotificationsettings(completionhandler:)` · Mac Catalyst 13.1+, macOS 10.14+
+
+```swift
+func getNotificationSettings(completionHandler: @escaping @Sendable (UNNotificationSettings) -> Void)
+func notificationSettings() async -> UNNotificationSettings
+```
+
+## UNNotificationSettings
+
+`usernotifications/unnotificationsettings` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: NSObject, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSCoding, NSCopying, NSObjectProtocol, NSSecureCoding
+
+```swift
+class UNNotificationSettings
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/authorizationstatus`
+
+  ```swift
+  var authorizationStatus: UNAuthorizationStatus { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/notificationcentersetting`
+
+  ```swift
+  var notificationCenterSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/lockscreensetting`
+
+  ```swift
+  var lockScreenSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+ · `usernotifications/unnotificationsettings/carplaysetting`
+
+  ```swift
+  var carPlaySetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/alertsetting`
+
+  ```swift
+  var alertSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/badgesetting`
+
+  ```swift
+  var badgeSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/soundsetting`
+
+  ```swift
+  var soundSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/criticalalertsetting`
+
+  ```swift
+  var criticalAlertSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+ · `usernotifications/unnotificationsettings/announcementsetting`
+
+  ```swift
+  var announcementSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unnotificationsettings/scheduleddeliverysetting`
+
+  ```swift
+  var scheduledDeliverySetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unnotificationsettings/timesensitivesetting`
+
+  ```swift
+  var timeSensitiveSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/alertstyle`
+
+  ```swift
+  var alertStyle: UNAlertStyle { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/showpreviewssetting`
+
+  ```swift
+  var showPreviewsSetting: UNShowPreviewsSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/providesappnotificationsettings`
+
+  ```swift
+  var providesAppNotificationSettings: Bool { get }
+  ```
+
+- Mac Catalyst 15.0+, macOS 12.0+ · `usernotifications/unnotificationsettings/directmessagessetting`
+
+  ```swift
+  var directMessagesSetting: UNNotificationSetting { get }
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unnotificationsettings/init(coder:)`
+
+  ```swift
+  init?(coder: NSCoder)
+  ```
+
+## UNAuthorizationStatus
+
+`usernotifications/unauthorizationstatus` · Mac Catalyst 13.1+, macOS 10.14+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+enum UNAuthorizationStatus
+```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationstatus/notdetermined`
+
+  ```swift
+  case notDetermined
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationstatus/denied`
+
+  ```swift
+  case denied
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationstatus/authorized`
+
+  ```swift
+  case authorized
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationstatus/provisional`
+
+  ```swift
+  case provisional
+  ```
+
+- Mac Catalyst 14.0+ · `usernotifications/unauthorizationstatus/ephemeral`
+
+  ```swift
+  case ephemeral
+  ```
+
+- Mac Catalyst 13.1+, macOS 10.14+ · `usernotifications/unauthorizationstatus/init(rawvalue:)`
+
+  ```swift
+  init?(rawValue: Int)
+  ```
+
+## evictItem(identifier:completionHandler:)
+
+`fileprovider/nsfileprovidermanager/evictitem(identifier:completionhandler:)` · Mac Catalyst 16.0+, macOS 11.0+
+
+```swift
+func evictItem(identifier itemIdentifier: NSFileProviderItemIdentifier, completionHandler: @escaping @Sendable ((any Error)?) -> Void)
+func evictItem(identifier itemIdentifier: NSFileProviderItemIdentifier) async throws
+```
+
+## getIdentifierForUserVisibleFile(at:completionHandler:)
+
+`fileprovider/nsfileprovidermanager/getidentifierforuservisiblefile(at:completionhandler:)` · Mac Catalyst 16.0+, macOS 11.0+
+
+```swift
+class func getIdentifierForUserVisibleFile(at url: URL, completionHandler: @escaping @Sendable (NSFileProviderItemIdentifier?, NSFileProviderDomainIdentifier?, (any Error)?) -> Void)
+class func identifierForUserVisibleFile(at url: URL) async throws -> (NSFileProviderItemIdentifier, NSFileProviderDomainIdentifier)
+```

@@ -208,7 +208,7 @@ struct MenuFooter: View {
         HStack(spacing: 8) {
             let n = model.needsALookCount
             if n > 0 {
-                Button { fromMenu { model.show(WindowID.needsALook) } } label: { // findings 92, 105
+                Button { fromMenu { model.showNeedsALook() } } label: { // findings 92, 105
                     Label("\(n)", systemImage: "exclamationmark.circle.fill")
                 }
                 .fixedSize()

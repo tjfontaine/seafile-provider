@@ -328,7 +328,7 @@ actor ExtensionRuntime {
         let kind = ProviderErrors.classify(e)
         switch kind {
         case .serverUnreachable: online = false; unreachable.reportedUnreachable()
-        case .paused: unreachable.reportedUnreachable() // the server is fine; Resume signals the error resolved
+        case .paused: break // a per-item retry (cannotSynchronize), not a domain-wide hold (081c225)
         case .notAuthenticated:
             // the keychain had no better token either (finding 28): signed out until it does (finding 91)
             if engineReady { gate.failed(token: currentToken()) }

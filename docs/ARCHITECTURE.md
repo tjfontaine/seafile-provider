@@ -754,39 +754,85 @@ early. The extension keeps everything else:
   - **Free Up Space** is in the footer's ⋯ menu, per account, and is also the action of the low-space
     Needs a look row. It calls `evictItem(identifier:)` on each library the account shows; Apple: "When
     called on a directory, the system recursively evicts the directory's content."
-  - Free Up Space keeps going past libraries that can't be fully evicted and says how many kept files:
-    pinned (`nonEvictable`, `nonEvictableChildren`), changes not yet uploaded (`unsyncedEdits`,
-    `NSFileWriteNoPermissionError`), or open in an app (EBUSY). Each outcome is logged publicly by item id
-    and code.
+  - **Per-library handling** (Mac results for 081c225: 23 of 24 libraries freed; the 24th failed whole
+    with only "NSCocoaErrorDomain 256", NSFileReadUnknownError with no underlying error. It held a
+    pinned file, a folder the server had replaced minutes before, partly fetched files, and a file the
+    system was still reconciling). Which of these the system refused for isn't known: a pinned child
+    should give `nonEvictableChildren`, not 256, so the replaced or reconciling item is the likelier
+    cause, unproven. So Free Up Space no longer depends on knowing (`EvictionPlan`, tested):
+    - Pinned is never an error. `nonEvictable` counts as one item kept; `nonEvictableChildren` sends the
+      library item by item, so the rest is freed and the pinned items are counted ("kept 1 item set to
+      Keep Downloaded").
+    - A busy (EBUSY) or unknown refusal is tried once more after 2 s (the system may still be
+      reconciling a change), then item by item: the library's user-visible URL is listed (security-scoped,
+      as for the root), each child's identifier comes from
+      `NSFileProviderManager.identifierForUserVisibleFile(at:)`, and each child is evicted on its own. A
+      refused folder is opened in turn, at most 3 levels and 2,000 items.
+    - What is left is one reason per library, the most actionable first: "has changes not yet uploaded"
+      (`unsyncedEdits`, `NSFileWriteNoPermissionError`), "busy syncing, try again in a minute" (EBUSY),
+      or "macOS didn't say why (<code>)". No list of guesses.
+    - Every refusal is logged publicly with its whole error chain (`Redact.code`: domain and code at each
+      `NSUnderlyingErrorKey` and `NSMultipleUnderlyingErrorsKey` level), by item id. Library names stay
+      out of the log.
+  - **Reporting.** While it runs the panel shows "Freeing up space… 3 of 24 libraries" with a spinner.
+    When it ends, a notification says the outcome at once ("Freed 3.2 GB in 23 libraries. They stay on
+    the server. Kept: <library>: busy syncing, try again in a minute."), and a result row with a close
+    button stays in the panel: a check when every library was freed, an info sign when some kept files.
+    Only a run that freed nothing goes in the problem row. The amount is the growth of the home volume's
+    free space for important use, read before and 1 s after; it is left out when it didn't grow.
+    Without notification permission the panel's rows are the fallback, and the log says so. The result
+    row is not a Needs a look item and is never counted as one.
+- **Needs a look count and list.** The header's "N items need a look" and the footer's "! N" both open
+  the Needs a Look window, which lists the rows of the listed accounts, each with its reason and its
+  actions (Retry, Show in Finder, Mark as Resolved and so on). The count is taken from the same accounts
+  (`NeedsALookCount`), so it always matches the rows; a status file left by a removed account used to
+  count with no row to show for it. Opening the list logs the counted rows by kind and id, no names.
 - **Pause (`SyncPause`).**
   - A flag file, `paused.json`, sits in the App Group container, so it holds across launches of the app
     and the extension. It is written by the footer's Pause button (Resume when paused).
-  - The engine's gate (`SyncEngine.setPaused`, `checkRunning`):
-    - Fetches (whole, partial, packages) and writes (create, modify, move, delete) are refused with
-      `EngineError.paused`.
-    - A running download stops at its next block, and its half-written file is removed.
+  - The engine's gate (`SyncEngine.setPaused`, `admitFetch`, `PausedFetches`, tested). It works the way
+    iCloud Drive's pause does: uploads and bulk downloads wait, but a file someone opens comes down.
+    - A whole-file fetch the system asks for by itself (`isSystemRequest`: materializing a pinned
+      folder, a recursive download) is refused at once with `EngineError.pausedFetch`. It reaches the
+      system as Cocoa's `NSFileReadUnknownError` with the sentence "Seafile is paused, so it isn't
+      downloading this now…", not as `serverUnreachable`, so it holds nothing else.
+    - A whole-file fetch for a person or an app is admitted: at most 3 started in any 30 s and 2 at a
+      time, so selecting a folder's files in Finder can't turn into the bulk download Pause is for. The
+      next one is refused at once the same way, with the public line "paused: download refused (…)".
+    - Partial fetches (a video or a large file read in parts) are always admitted; read-ahead still
+      limits them to what is read.
+    - A download already running when Pause comes stops at its next block with `pausedFetch`, and its
+      half-written file is removed, unless it was admitted while paused.
+    - Writes (create, modify) are journalled and answered early at once (no in-call upload), so the
+      program that saved isn't kept waiting; they are sent after Resume. Renames, moves and deletes go
+      ahead: they are metadata, and holding them would make Finder show an error for a change that
+      costs nothing. A write that can't be answered early (a package's tree, which goes up in the call)
+      is refused with `EngineError.paused`, given to the system as `cannotSynchronize`: that item stays
+      pending and is retried, and nothing else is held.
     - Background uploads are cancelled at once and left pending, with their upload session kept (no
       DELETE). Resume runs recovery, which continues them from the server's offset.
   - The extension reads the flag at every request (`ready()`), every second while it runs, and before
     recovery at start.
-  - `paused` is reported to the system as `serverUnreachable`, with a description saying to resume. The
-    system then holds what it asked for until told the error is resolved (Apple: signalErrorResolved,
-    "Use this method if any of your extension's actions fail because of a … serverUnreachable error. As
-    soon as you resolve the underlying error, call this method to tell the system to retry the original
-    action"). Resume signals it, from the extension and from the app.
+  - **Why no disconnect and no serverUnreachable** (Mac results for 081c225: with Pause on, opening a
+    file that wasn't downloaded failed with "Operation timed out" after about 9 s; the app had logged
+    "pause: domain disconnected" for both domains). Up to 081c225 the app disconnected each domain
+    (`NSFileProviderManager.disconnect(reason:options: .temporary)`; Apple: "the user can continue to
+    browse its content, but the extension no longer receives updates about changes"), and a paused
+    request was answered `serverUnreachable`, which makes the system hold the domain's requests until
+    `signalErrorResolved` ("As soon as you resolve the underlying error, call this method to tell the
+    system to retry the original action"). Either one holds every read in the domain, so an open waited
+    until it timed out. Pause is now held only in our code. Pause and Resume both call `reconnect()`
+    (undoing the disconnect older builds made; an error just means the domain wasn't disconnected) and
+    `signalErrorResolved(serverUnreachable)`, both logged publicly ("pause: paused; domain connected …").
+    The incident's question, whether the system would relaunch the extension for a transfer, is
+    answered by the gate: a relaunched extension reads the flag first and refuses what the system asks
+    for itself.
   - The app's uploads (`UploadAgent.setPaused`) stop at once and start nothing until Resume. The heartbeat
     goes on, so the extension's fallback doesn't take them either.
   - While paused, the app's launch-time and back-online `signalErrorResolved` calls and its extension
     wake are skipped.
   - The menu shows Paused at once (`shown(paused:)`), ahead of "Can't reach the server". The app's upload
     line reads "2 files to upload, 1.4 GB left".
-  - As a second layer, the app also disconnects each domain for the time being:
-    `NSFileProviderManager.disconnect(reason:options: .temporary)`. Apple says "the user can continue to
-    browse its content, but the extension no longer receives updates about changes", and `.temporary` is
-    "when the disconnection is temporary". Resume calls `reconnect()`. A failure is logged, and the gate
-    still holds. This is the layer that might also keep the system from relaunching the extension for
-    the transfer, where `pluginkit` didn't. Metadata (listings, the library list) still syncs while
-    paused; only content moves stop.
 - **Disk-space guard (`DiskGuard`).**
   - The margin is 10% of the volume, at most 20 GB.
   - A download is refused before its first byte (`EngineError.lowDiskSpace`, reported as Cocoa's

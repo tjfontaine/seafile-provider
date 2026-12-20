@@ -211,3 +211,8 @@ appkit/nsapplication/reply(toapplicationshouldterminate:)
 foundation/distributednotificationcenter
 foundation/distributednotificationcenter/default()
 foundation/distributednotificationcenter/postnotificationname(_:object:userinfo:deliverimmediately:)
+usernotifications/unusernotificationcenter/getnotificationsettings(completionhandler:)
+usernotifications/unnotificationsettings
+usernotifications/unauthorizationstatus
+fileprovider/nsfileprovidermanager/evictitem(identifier:completionhandler:)
+fileprovider/nsfileprovidermanager/getidentifierforuservisiblefile(at:completionhandler:)

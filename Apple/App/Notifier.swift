@@ -71,6 +71,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                                                 skipped: job.skippedSummary)) // 255
     }
 
+    /// Free Up Space's outcome, at once. Without permission it isn't shown; the panel's result row and
+    /// the progress line are the fallback, and the log says so.
+    func spaceFreed(_ n: UserNotice) {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let allowed = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            Task { @MainActor in
+                if !allowed { AppModel.log.notice("notifications: not allowed; free up space result in the panel only") }
+                self.deliver(n)
+            }
+        }
+    }
+
     private func save() {
         if let d = try? JSONEncoder().encode(policy) { UserDefaults.standard.set(d, forKey: Self.policyKey) }
     }

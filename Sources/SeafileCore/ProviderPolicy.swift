@@ -23,6 +23,7 @@ public enum ProviderErrorKind: Sendable, Equatable {
     case excludedFromSync          // junk (.DS_Store, ._*) and symbolic links: kept on this Mac only (finding 42)
     case paused                    // the person paused syncing: the system waits as for an unreachable server
     case outOfSpace                // a download would leave this Mac too little free space (NSFileWriteOutOfSpaceError)
+    case pausedFetch               // paused: this download refused at once, the domain not held (081c225)
 }
 
 public enum ProviderErrors {
@@ -40,6 +41,7 @@ public enum ProviderErrors {
             case .keptLocal: return .cannotSynchronize("not on the server yet: kept on this Mac")
             case .paused: return .paused
             case .lowDiskSpace: return .outOfSpace
+            case .pausedFetch: return .pausedFetch
             }
         case let e as SeafileError:
             switch e {

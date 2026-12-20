@@ -148,6 +148,10 @@ extension Redact {
             let ns = e as NSError
             var s = "\(ns.domain) \(ns.code)"
             if let u = ns.userInfo[NSUnderlyingErrorKey] as? NSError { s += " < " + code(u) }
+            // macOS 11.3: NSMultipleUnderlyingErrorsKey (Free Up Space's bare "NSCocoaErrorDomain 256")
+            if let many = ns.userInfo["NSMultipleUnderlyingErrorsKey"] as? [NSError], !many.isEmpty {
+                s += " < [" + many.map { code($0) }.joined(separator: ", ") + "]"
+            }
             return s
         }
     }

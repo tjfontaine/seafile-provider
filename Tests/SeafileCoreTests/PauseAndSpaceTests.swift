@@ -46,6 +46,8 @@ import Testing
                 with { $0.blocksServed += 1 }
                 return HTTPResponse(status: 200, body: blocks[k])
             }
+            // a create's name check lists its folder (async, after the call), and the engine may probe the server; this fake serves downloads only
+            if r.method == "GET", path.hasSuffix("/dir/") || path.hasSuffix("/server-info/") { throw Down() } // and a capability probe
             with { $0.unhandled.append("\(r.method) \(path)") }
             throw Down()
         }
@@ -100,24 +102,48 @@ import Testing
         #expect(!ProviderErrors.isTransient(.outOfSpace))
     }
 
-    // while paused nothing is fetched and no write is taken; after Resume the same fetch works
-    @Test func pausedRefusesFetchesAndWrites() async throws {
+    // Mac results for 081c225: with Pause on, opening a file that wasn't downloaded hung 9 s and timed out.
+    // Now, as in iCloud Drive: what the system fetches by itself is refused at once (a plain error, not
+    // an outage), a file someone opens comes down, a run of whole files stops after a few, and a write
+    // is journalled and answered early, sent after Resume
+    @Test func pausedLetsOpenedFilesThroughAndHoldsTheRest() async throws {
         try await Self.withEnv { env in
-            await env.engine.setPaused(true)
-            await #expect(throws: EngineError.paused) { _ = try await env.engine.fetchContents(env.id, to: env.out()) }
-            await #expect(throws: EngineError.paused) { _ = try await env.engine.fetchPartial(env.id, range: 0..<10, to: env.out("p")) }
-            await #expect(throws: EngineError.paused) {
-                _ = try await env.engine.create(in: .library(repo), name: "new.txt", isDirectory: false, stagedFile: nil, mtime: nil)
-            }
-            await #expect(throws: EngineError.paused) { _ = try await env.engine.move(env.id, toParent: .library(repo), newName: "b.bin") }
-            await #expect(throws: EngineError.paused) { _ = try await env.engine.delete(env.id, baseContentVersion: nil) }
+            let e = env.engine
+            await e.setPaused(true)
+            await #expect(throws: EngineError.pausedFetch) { _ = try await e.fetchContents(env.id, to: env.out("sys"), asker: .system) }
             #expect(env.server.with { $0.blocksServed } == 0)
-            let s = await env.engine.statusSnapshot(accountID: "a", online: true, pushConnected: false, path: nil, lastSync: nil, active: 0)
-            #expect(s.state == .paused && s.line() == "Paused")
-            await env.engine.setPaused(false)
-            _ = try await env.engine.fetchContents(env.id, to: env.out())
-            #expect(try Data(contentsOf: env.out()) == env.server.contents)
+            #expect(ProviderErrors.classify(EngineError.pausedFetch) == .pausedFetch)
+            #expect(!ProviderErrors.isTransient(.pausedFetch), "an immediate failure, not an outage")
+            // opened by a person: downloaded, partial reads too
+            _ = try await e.fetchContents(env.id, to: env.out("a"))
+            #expect(try Data(contentsOf: env.out("a")) == env.server.contents)
+            _ = try await e.fetchPartial(env.id, range: 0..<10, to: env.out("p"))
+            // a burst of whole files (a folder downloaded): the fourth in 30 s waits for Resume
+            _ = try await e.fetchContents(env.id, to: env.out("b"))
+            _ = try await e.fetchContents(env.id, to: env.out("c"))
+            await #expect(throws: EngineError.pausedFetch) { _ = try await e.fetchContents(env.id, to: env.out("d")) }
+            // a write: answered early, nothing sent while paused
+            let staged = env.dir.appendingPathComponent("staged")
+            try Data("hello".utf8).write(to: staged)
+            let made = try await e.create(in: .library(repo), name: "new.txt", isDirectory: false, stagedFile: staged.path, mtime: nil, background: true)
+            #expect(made.hasLocalChanges)
+            let open = try await e.store.journal(states: [.pending])
+            #expect(open.count == 1 && open[0].answeredEarly)
+            let s = await e.statusSnapshot(accountID: "a", online: true, pushConnected: false, path: nil, lastSync: nil, active: 0)
+            #expect(s.state == .paused)
+            #expect(!env.server.with { $0.unhandled }.contains { $0.hasPrefix("POST") || $0.contains("upload") }, "nothing sent while paused")
+            await e.setPaused(false)
+            _ = try await e.fetchContents(env.id, to: env.out("d"))
+            #expect(try Data(contentsOf: env.out("d")) == env.server.contents)
+            await e.setPaused(true) // the upload isn't served by this fake: held again before it starts
         }
+    }
+
+    @Test func pausedFetchesAdmitASmallBurstOfPeople() {
+        #expect(PausedFetches.admits(asker: .person, startedInWindow: 0, inFlight: 0))
+        #expect(!PausedFetches.admits(asker: .system, startedInWindow: 0, inFlight: 0))
+        #expect(!PausedFetches.admits(asker: .person, startedInWindow: PausedFetches.burst, inFlight: 0))
+        #expect(!PausedFetches.admits(asker: .person, startedInWindow: 0, inFlight: PausedFetches.inFlight))
     }
 
     // Pause during a download: it stops at its next block, the half-written file goes, nothing is left
@@ -134,7 +160,7 @@ import Testing
             #expect(s.line().contains("Downloading 1 file, \(ByteCountFormatter.string(fromByteCount: Int64(4 << 20), countStyle: .file)) left"))
             await e.setPaused(true)
             env.server.with { $0.holdFrom = nil }
-            await #expect(throws: EngineError.paused) { _ = try await fetch.value }
+            await #expect(throws: EngineError.pausedFetch) { _ = try await fetch.value }
             #expect(env.server.with { $0.blocksServed } <= 4, "at most the blocks already asked for")
             #expect(!FileManager.default.fileExists(atPath: url.path))
             #expect(await e.downloadProgress() == nil)
@@ -247,13 +273,66 @@ import Testing
 
     // MARK: eviction
 
-    @Test func freeUpSpaceSaysWhatStayed() {
-        var s = EvictionSummary()
-        s.outcomes = [.freed, .freed]
-        #expect(s.sentence.hasPrefix("Freed up space"))
-        s.outcomes = [.freed, .keptPinned, .busy]
-        #expect(s.sentence.contains("in 1 library") && s.sentence.contains("2 libraries kept files"))
+    // Mac results for 081c225: 23 of 24 freed showed as a warning listing three guesses; the 24th said
+    // only "NSCocoaErrorDomain 256"
+    @Test func freeUpSpaceNamesTheLibraryAndTheOneReason() {
+        typealias L = EvictionSummary.Library
+        var s = EvictionSummary([L("A", .freed), L("B", .freed)], bytesFreed: 3_200_000_000)
+        #expect(s.level == .success)
+        #expect(s.sentence.hasPrefix("Freed 3.2 GB in 2 libraries. They stay on the server."))
+        #expect(!s.sentence.contains("Kept"))
+        // pinned is kept, never an error, and still counts as freed
+        s = EvictionSummary([L("A", .freed), L("Photos", .freedKeepingPinned(1))])
+        #expect(s.level == .info && s.freedCount == 2)
+        #expect(s.sentence == "Freed up space in 2 libraries. They stay on the server. Kept: Photos: kept 1 item set to Keep Downloaded.")
+        // one reason per library, from what applied; unknown said plainly with its code
+        s = EvictionSummary([L("A", .freed), L("Work", .busy), L("Old", .failed("NSCocoaErrorDomain 256"))])
+        #expect(s.level == .info)
+        #expect(s.sentence.contains("in 1 library") && s.sentence.contains("Work: busy syncing, try again in a minute"))
+        #expect(s.sentence.contains("Old: macOS didn't say why (NSCocoaErrorDomain 256)"))
+        #expect(!s.sentence.contains("open in an app"), "no list of guesses")
+        // nothing freed: the only case that is a problem
+        s = EvictionSummary([L("Work", .keptChanges)])
+        #expect(s.level == .problem && s.sentence == "Seafile couldn't free up space. Work: has changes not yet uploaded.")
+        #expect(s.notice(accountID: "a").kind == .spaceNotFreed)
+        #expect(EvictionSummary([L("A", .freed)]).notice(accountID: "a").kind == .spaceFreed)
         #expect(EvictionSummary().sentence == "Nothing to free up.")
+        // a measured shrink (eviction finishing later) isn't shown as an amount
+        #expect(EvictionSummary([L("A", .freed)], bytesFreed: -5).sentence.hasPrefix("Freed up space in 1 library"))
+        #expect(EvictionSummary.progressLine(done: 3, total: 24) == "Freeing up space… 3 of 24 libraries")
+    }
+
+    @Test func freeUpSpaceRetriesThenGoesItemByItem() {
+        typealias O = EvictionSummary.Outcome
+        #expect(EvictionPlan.next(after: .freed, attempt: 0) == .done)
+        #expect(EvictionPlan.next(after: .keptChanges, attempt: 0) == .done)
+        #expect(EvictionPlan.next(after: .failed("x"), attempt: 0) == .retry(afterSeconds: EvictionPlan.retryWait))
+        #expect(EvictionPlan.next(after: .busy, attempt: 0) == .retry(afterSeconds: EvictionPlan.retryWait))
+        #expect(EvictionPlan.next(after: .failed("x"), attempt: 1) == .itemByItem)
+        #expect(EvictionPlan.next(after: .freedKeepingPinned(0), attempt: 0) == .itemByItem, "pinned children: free the rest")
+        // item by item: pinned items add up, the most actionable reason wins
+        #expect(O.combine([.freed, .freedKeepingPinned(1), .freedKeepingPinned(2)]) == .freedKeepingPinned(3))
+        #expect(O.combine([.freed, .freed]) == .freed)
+        #expect(O.combine([.freed, .failed("x"), .busy, .freedKeepingPinned(1)]) == .busy)
+        #expect(O.combine([.busy, .keptChanges]) == .keptChanges)
+        #expect(O.combine([]) == .freed)
+    }
+
+    @Test func errorCodesCarryTheWholeChain() {
+        let inner = NSError(domain: "NSFileProviderErrorDomain", code: -1005)
+        let many = NSError(domain: "NSPOSIXErrorDomain", code: 16)
+        let e = NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: inner, "NSMultipleUnderlyingErrorsKey": [many]])
+        #expect(Redact.code(e) == "NSCocoaErrorDomain 256 < NSFileProviderErrorDomain -1005 < [NSPOSIXErrorDomain 16]")
+    }
+
+    // the count is exactly the listed accounts' rows (a removed account's status file counted with no row)
+    @Test func needsALookCountMatchesTheRows() {
+        let item = NeedsALookItem(id: "x", kind: .uploadFailed, library: "L", path: "/a", date: Date())
+        let status = ["a": StatusSnapshot(accountID: "a", state: .upToDate, needsALook: [item]),
+                      "gone": StatusSnapshot(accountID: "gone", state: .upToDate, needsALook: [item])]
+        #expect(NeedsALookCount.count(accounts: ["a"], status: status) == 1)
+        #expect(NeedsALookCount.logLine(accounts: ["a"], status: status) == "uploadFailed:x")
+        #expect(item.actions.contains(.retry), "each row offers its action")
     }
 
     // MARK: menu

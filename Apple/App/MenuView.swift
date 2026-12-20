@@ -15,8 +15,19 @@ struct MenuView: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier(A11yID.Menu.setUp)
             } else {
-                MenuHeader(state: model.menuBarState, title: model.menuLabel,
-                           detail: StatusPresentation.headerDetail(Array(model.status.values)))
+                let header = MenuHeader(state: model.menuBarState, title: model.menuLabel,
+                                        detail: StatusPresentation.headerDetail(Array(model.status.values)))
+                // "N items need a look" opens the list of exactly those N (Mac test: "need a look should be
+                // clickable and open the state"); the footer's "! N" badge does the same
+                if model.needsALookCount > 0 {
+                    Button { fromMenu { model.showNeedsALook() } } label: { header }
+                        .buttonStyle(.borderless)
+                        .help(Wording.needsALookButton(model.needsALookCount))
+                        .accessibilityHint("Opens the list")
+                        .accessibilityIdentifier(A11yID.Menu.header)
+                } else {
+                    header
+                }
                 Divider()
                 ForEach(model.accounts) { account in
                     AccountRow(model: model, account: account)
@@ -29,6 +40,19 @@ struct MenuView: View {
                 ForEach(jobs) { job in
                     ImportRow(model: model, job: job)
                 }
+            }
+            // Free Up Space: progress while it runs, then its result until closed (info or success,
+            // a problem only when nothing was freed: then it is in the problem row below)
+            ForEach(model.freeingSpace.sorted(by: { $0.key < $1.key }), id: \.key) { _, line in
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(line).font(.callout)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(A11yID.Menu.freeingSpace)
+            }
+            if let r = model.spaceResult {
+                ResultRow(result: r, close: { model.spaceResult = nil })
             }
             if let p = model.problem {
                 ProblemRow(problem: p, act: { a in if let first = model.accounts.first { model.perform(a, account: first) } else if a == .openLoginItemsSettings { SMAppService.openSystemSettingsLoginItems() } },
@@ -95,6 +119,30 @@ struct SecondaryText: ViewModifier {
 
 extension View {
     func secondaryText() -> some View { modifier(SecondaryText()) }
+}
+
+/// Free Up Space's outcome: a check when every library was freed, an info sign when some kept files;
+/// the words name the library and the one reason that applied. Not a warning and not a "needs a look".
+struct ResultRow: View {
+    let result: AppModel.SpaceResult
+    let close: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Label {
+                Text(result.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: result.level == .success ? "checkmark.circle.fill" : "info.circle.fill")
+                    .tinted(result.level == .success ? .ok : .active)
+            }
+            .accessibilityIdentifier(A11yID.Menu.spaceResult)
+            Spacer()
+            Button { close() } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier(A11yID.Menu.spaceResultClose)
+        }
+    }
 }
 
 /// A problem with an icon (not colour alone, finding 134), the action that fixes it, and a close button

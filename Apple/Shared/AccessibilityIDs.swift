@@ -31,6 +31,12 @@ public enum A11yID {
         public static let lastError = "\(prefix).lastError"
         public static let lastErrorAction = "\(prefix).lastError.action"
         public static let lastErrorClose = "\(prefix).lastError.close"
+        /// Free Up Space: its progress line while it runs, then its result row (not a problem).
+        public static let freeingSpace = "\(prefix).freeingSpace"
+        public static let spaceResult = "\(prefix).spaceResult"
+        public static let spaceResultClose = "\(prefix).spaceResult.close"
+        /// The header, a button to the Needs a Look list while something needs a look.
+        public static let header = "\(prefix).header"
         /// The menu bar item itself (its glyph, label and tooltip; findings 102, 103).
         public static let statusItem = "\(prefix).statusItem"
 

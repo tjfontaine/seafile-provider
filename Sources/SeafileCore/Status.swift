@@ -447,3 +447,15 @@ public struct JournalSummary: Codable, Sendable, Equatable {
         return out
     }
 }
+
+/// The "N items need a look" count: the items of the listed accounts, which are exactly the rows the
+/// Needs a Look window shows. A status file of an account no longer listed doesn't count.
+public enum NeedsALookCount {
+    public static func count(accounts: [String], status: [String: StatusSnapshot]) -> Int {
+        accounts.reduce(0) { $0 + (status[$1]?.needsALook.count ?? 0) }
+    }
+    /// One public log line per row, by id and kind (no names), to tell which items were counted.
+    public static func logLine(accounts: [String], status: [String: StatusSnapshot]) -> String {
+        accounts.flatMap { a in (status[a]?.needsALook ?? []).map { "\($0.kind.rawValue):\($0.id)" } }.joined(separator: " ")
+    }
+}

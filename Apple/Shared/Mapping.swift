@@ -118,11 +118,18 @@ public enum ProviderErrorMapping {
         switch kind {
         case .notAuthenticated: return NSFileProviderError(.notAuthenticated, userInfo: info) as NSError
         case .serverUnreachable: return NSFileProviderError(.serverUnreachable, userInfo: info) as NSError
-        // paused in the menu: the system holds what it asked for until the app resumes and the extension
-        // signals the error resolved, as for an unreachable server (Apple: serverUnreachable)
+        // paused in the menu, a write that couldn't be answered early (a package's tree): this item stays
+        // pending and is tried again, as for cannotSynchronize. Not serverUnreachable: that holds every
+        // request of the domain, reads included, until signalErrorResolved (081c225: an open timed out)
         case .paused:
             info[NSLocalizedDescriptionKey] = PermissionText.paused
-            return NSFileProviderError(.serverUnreachable, userInfo: info) as NSError
+            return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
+        // paused: a bulk or system download refused at once. A plain Cocoa read error, not serverUnreachable,
+        // which holds every read of the domain until signalErrorResolved (081c225: an open hung 9 s and
+        // timed out); the system asks again after Resume's working-set signal
+        case .pausedFetch:
+            info[NSLocalizedDescriptionKey] = PermissionText.pausedFetch
+            return NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError, userInfo: info)
         // Apple: NSFileWriteOutOfSpaceError, "the write failed because of lack of disk space"
         case .outOfSpace:
             info[NSLocalizedDescriptionKey] = PermissionText.lowDiskSpace

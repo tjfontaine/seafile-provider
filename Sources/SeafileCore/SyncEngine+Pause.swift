@@ -1,11 +1,13 @@
 import Foundation
 
 // Pause and the disk-space guard in the engine ("Pause, eviction and disk space", ARCHITECTURE.md).
-// While paused, no download or upload starts and the running ones stop: downloads at their next block,
-// background uploads at once (left pending; the upload session keeps what the server has, and the next
-// run continues from its offset). Writes the system hands over are refused with `paused`, which the
-// extension reports as serverUnreachable: the system keeps them and asks again once told the error is
-// resolved (on Resume).
+// While paused, no upload starts and the running ones stop at once (left pending; the upload session
+// keeps what the server has, and the next run continues from its offset). Writes the system hands over
+// are journalled and answered early, and sent after Resume. Downloads running at Pause stop at their next
+// block. A file a person or an app opens still downloads (PausedFetches); bulk and system downloads are
+// refused at once with `pausedFetch`. Nothing is refused with an error the system takes as an outage:
+// serverUnreachable, or disconnect(), holds every read of the domain until Resume, and a read then hung
+// until it timed out (Mac results for 081c225).
 
 extension SyncEngine {
     static let lowDiskKey = "disk.low"
@@ -35,6 +37,25 @@ extension SyncEngine {
         onJournalChange?()
     }
 
+    /// Whether a fetch may run while paused (true: let through; false: not paused). Throws `pausedFetch`
+    /// for one that may not: what the system asks for itself (Keep Downloaded, indexing), and whole files
+    /// past a small burst (a folder's Download Now, the 300 GB runaway). A partial read is always an app
+    /// reading a file it opened. Logged publicly when refused.
+    func admitFetch(whole: Bool, asker: FetchAsker, now: Date = Date()) async throws -> Bool {
+        guard paused else { return false }
+        if !whole { return true }
+        pausedFetchStarts = pausedFetchStarts.filter { now.timeIntervalSince($0) < PausedFetches.window }
+        let inFlight = admittedWhilePaused.count
+        let ok = PausedFetches.admits(asker: asker, startedInWindow: pausedFetchStarts.count, inFlight: inFlight)
+        guard ok else {
+            await diagnostics.log(.info, "pause", "fetch refused while paused (\(asker.rawValue))",
+                                  public: "paused: download refused (\(asker.rawValue), \(pausedFetchStarts.count) in the last \(Int(PausedFetches.window)) s, \(inFlight) running)")
+            throw EngineError.pausedFetch
+        }
+        pausedFetchStarts.append(now)
+        return true
+    }
+
     /// Throws `paused` while the person has paused syncing.
     func checkRunning() throws { if paused { throw EngineError.paused } }
 
@@ -62,8 +83,8 @@ extension SyncEngine {
 
     /// Registers a download of `size` bytes into `url`'s volume. Refused while paused, and when it and the
     /// downloads in flight would leave less than the margin free (`lowDiskSpace`, with a Needs a look row).
-    func beginDownload(size: Int64, to url: URL) async throws -> UUID {
-        try checkRunning()
+    func beginDownload(size: Int64, to url: URL, admitted: Bool = false) async throws -> UUID {
+        if paused && !admitted { throw EngineError.pausedFetch }
         if let disk = diskReading(url.deletingLastPathComponent()) {
             let needed = size + downloadBytesLeft
             if let low = DiskGuard.check(disk, needed: needed) {
@@ -75,6 +96,7 @@ extension SyncEngine {
         }
         let token = UUID()
         downloads[token] = (size, 0)
+        if admitted { admittedWhilePaused.insert(token) }
         onJournalChange?() // the status file shows it within half a second
         return token
     }
@@ -87,7 +109,8 @@ extension SyncEngine {
         let before = d.done
         d.done += n
         downloads[token] = d
-        try checkRunning()
+        // stopped by Pause, unless it was let through while paused (a file someone opened)
+        if paused && !admittedWhilePaused.contains(token) { throw EngineError.pausedFetch }
         guard before / diskRecheckEvery != d.done / diskRecheckEvery, let disk = diskReading(url.deletingLastPathComponent()) else { return }
         // what is written already takes space; what is left must still fit above the margin
         if let low = DiskGuard.check(disk, needed: downloadBytesLeft) {
@@ -99,14 +122,16 @@ extension SyncEngine {
 
     func endDownload(_ token: UUID) {
         downloads[token] = nil
+        admittedWhilePaused.remove(token)
         partialDownloads[token] = nil
         onJournalChange?()
     }
 
     /// Runs one download under the guard: registered for progress, stopped by Pause or a full disk.
     /// `item`: a partial fetch of this item (counted with its stream, downloadProgress).
-    func guardedDownload<T: Sendable>(size: Int64, to url: URL, item: ItemID? = nil, _ body: (@escaping @Sendable (Int64) async throws -> Void) async throws -> T) async throws -> T {
-        let token = try await beginDownload(size: size, to: url)
+    func guardedDownload<T: Sendable>(size: Int64, to url: URL, item: ItemID? = nil, admitted: Bool = false,
+                                      _ body: (@escaping @Sendable (Int64) async throws -> Void) async throws -> T) async throws -> T {
+        let token = try await beginDownload(size: size, to: url, admitted: admitted)
         if let item { partialDownloads[token] = item }
         defer { endDownload(token) }
         return try await body { [weak self] n in try await self?.downloaded(token, n, to: url) }
@@ -130,5 +155,23 @@ extension SyncEngine {
     func clearLowDiskSpace() async {
         try? await store.setMeta(Self.lowDiskKey, nil)
         onJournalChange?()
+    }
+}
+
+/// Who asked for a download (NSFileProviderRequest.isSystemRequest on the Mac).
+public enum FetchAsker: String, Sendable { case person, system }
+
+/// What Pause lets through (Mac results for 081c225: with the domain disconnected, opening a file that
+/// wasn't downloaded hung for 9 s and failed). As in iCloud Drive: a file someone opens still comes down;
+/// what the system fetches by itself, and a run of whole files (a folder downloaded, the 11:11 runaway),
+/// waits for Resume.
+public enum PausedFetches {
+    /// Whole files let through in `window`, and at once.
+    public static let burst = 3
+    public static let window: TimeInterval = 30
+    public static let inFlight = 2
+
+    public static func admits(asker: FetchAsker, startedInWindow: Int, inFlight running: Int) -> Bool {
+        asker == .person && startedInWindow < burst && running < inFlight
     }
 }

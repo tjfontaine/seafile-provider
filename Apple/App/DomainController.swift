@@ -201,41 +201,119 @@ enum DomainController {
     /// "when the disconnection is temporary"); Resume reconnects and tells the system the serverUnreachable
     /// it got while paused is resolved. The incident on a trial Mac: turning the extension off with
     /// pluginkit didn't hold, the system started it again. Logged publicly; a failure leaves the gate.
+    /// Pause is held in the app and the extension (SyncPause, the engine), not by the system: the domain
+    /// stays connected, so a file someone opens while paused still downloads (Mac results for 081c225:
+    /// with the domain disconnected, an open hung 9 s and timed out; Apple: while disconnected "the
+    /// extension no longer receives updates"). Both ways the domain is reconnected, which undoes the
+    /// disconnect builds up to 081c225 made (an error just means it wasn't disconnected).
     static func setPaused(_ account: AccountConfig, _ on: Bool) async {
         guard let m = await manager(account) else { log.error("pause: no manager for the domain"); return }
         do {
-            if on { try await m.disconnect(reason: PauseText.disconnectReason, options: .temporary) }
-            else { try await m.reconnect() }
-            log.notice("pause: domain \(on ? "disconnected" : "reconnected", privacy: .public) for \(account.id, privacy: .public)")
+            try await m.reconnect()
+            log.notice("pause: \(on ? "paused" : "resumed", privacy: .public); domain connected for \(account.id, privacy: .public)")
         } catch {
-            log.error("pause: \(on ? "disconnect" : "reconnect", privacy: .public) failed: \(Redact.code(error), privacy: .public)")
+            log.notice("pause: \(on ? "paused" : "resumed", privacy: .public); reconnect: \(Redact.code(error), privacy: .public)")
         }
-        if !on { await serverReachable(account, why: "resumed") }
+        // a hold from an older build's serverUnreachable goes too, so reads aren't waiting on it
+        await serverReachable(account, why: on ? "paused" : "resumed")
     }
 
     /// Free Up Space: the local copies of these libraries go, folders and files inside them included
     /// (Apple: evictItem(identifier:), "recursive for directories"); what can't go (pinned, changes not
-    /// yet uploaded, open in an app) stays and is counted. Each outcome logged publicly, by id and code.
-    static func evict(_ ids: [ItemID], in account: AccountConfig) async -> EvictionSummary {
+    /// yet uploaded, open in an app) stays and is counted. A library the system refuses whole is tried
+    /// once more after a short wait, then item by item (EvictionPlan; Mac results for 081c225: one library
+    /// failed whole with "NSCocoaErrorDomain 256" while it held a pinned file, a folder the server had just
+    /// replaced and files still being reconciled). Every refusal is logged publicly with its error chain,
+    /// by item id; library names stay out of the log.
+    static func evict(_ libs: [(id: ItemID, name: String)], in account: AccountConfig,
+                      progress: @MainActor @Sendable (Int, Int) -> Void = { _, _ in }) async -> EvictionSummary {
         var out = EvictionSummary()
         guard let m = await manager(account) else { log.error("free up space: no manager for the domain"); return out }
-        for id in ids {
-            let outcome: EvictionSummary.Outcome
-            do { try await m.evictItem(identifier: id.fileProviderIdentifier); outcome = .freed }
-            catch { outcome = evictionOutcome(error) }
-            out.outcomes.append(outcome)
-            log.notice("free up space: \(id.raw, privacy: .public) \(String(describing: outcome), privacy: .public)")
+        for (i, lib) in libs.enumerated() {
+            await progress(i, libs.count)
+            let outcome = await evictPlanned(lib.id.fileProviderIdentifier, m)
+            out.libraries.append(.init(lib.name, outcome))
+            log.notice("free up space: \(lib.id.raw, privacy: .public) \(String(describing: outcome), privacy: .public)")
+        }
+        await progress(libs.count, libs.count)
+        return out
+    }
+
+    private static func evictOnce(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> EvictionSummary.Outcome {
+        do { try await m.evictItem(identifier: id); return .freed }
+        catch {
+            // the whole chain (domain and code at each level), never the description
+            log.notice("free up space: \(id.rawValue, privacy: .public) evictItem refused: \(Redact.code(error), privacy: .public)")
+            return evictionOutcome(error)
+        }
+    }
+
+    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> EvictionSummary.Outcome {
+        var outcome = await evictOnce(id, m)
+        var attempt = 0
+        while true {
+            switch EvictionPlan.next(after: outcome, attempt: attempt) {
+            case .done: return outcome
+            case .retry(let wait):
+                log.notice("free up space: \(id.rawValue, privacy: .public) again in \(wait, privacy: .public) s")
+                try? await Task.sleep(for: .seconds(wait))
+                attempt += 1
+                outcome = await evictOnce(id, m)
+            case .itemByItem:
+                let budget = Budget(EvictionPlan.maxItems)
+                guard let items = await childOutcomes(of: id, m, depth: 1, budget: budget) else {
+                    log.notice("free up space: \(id.rawValue, privacy: .public) item by item: couldn't list it")
+                    return outcome
+                }
+                let combined = EvictionSummary.Outcome.combine(items)
+                log.notice("free up space: \(id.rawValue, privacy: .public) item by item: \(items.count, privacy: .public) items, \(String(describing: combined), privacy: .public)")
+                return combined
+            }
+        }
+    }
+
+    private final class Budget: @unchecked Sendable {
+        var left: Int
+        init(_ n: Int) { left = n }
+        func take() -> Bool { guard left > 0 else { return false }; left -= 1; return true }
+    }
+
+    /// Each child of a folder evicted on its own; a folder the system refuses is opened in turn, a few
+    /// levels down. The listing is through the folder's user-visible URL (security-scoped, like the
+    /// root's); each child's identifier from NSFileProviderManager.identifierForUserVisibleFile(at:).
+    /// VERIFY-ON-MAC: the sandboxed app may list a library's folder this way.
+    private static func childOutcomes(of id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager, depth: Int,
+                                      budget: Budget) async -> [EvictionSummary.Outcome]? {
+        guard let url = try? await m.getUserVisibleURL(for: id) else { return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey]) else { return nil }
+        var out: [EvictionSummary.Outcome] = []
+        for child in children {
+            guard budget.take() else { log.notice("free up space: item budget used up"); break }
+            guard let (cid, _) = try? await NSFileProviderManager.identifierForUserVisibleFile(at: child) else {
+                out.append(.failed("no identifier")); continue
+            }
+            var o = await evictOnce(cid, m)
+            let isFolder = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            if isFolder, depth < EvictionPlan.maxDepth, o != .freed, o != .keptChanges,
+               let inner = await childOutcomes(of: cid, m, depth: depth + 1, budget: budget) {
+                o = EvictionSummary.Outcome.combine(inner)
+            }
+            out.append(o)
         }
         return out
     }
 
     /// An evictItem error as what it means for the person (Apple: NSFileProviderError nonEvictable,
     /// nonEvictableChildren, unsyncedEdits; NSFileWriteNoPermissionError for local changes; EBUSY).
+    /// Pinned is counted as kept, never as an error.
     static func evictionOutcome(_ error: any Error) -> EvictionSummary.Outcome {
         let ns = error as NSError
         if ns.domain == NSFileProviderErrorDomain, let c = NSFileProviderError.Code(rawValue: ns.code) {
             switch c {
-            case .nonEvictable, .nonEvictableChildren: return .keptPinned
+            case .nonEvictable: return .freedKeepingPinned(1)
+            case .nonEvictableChildren: return .freedKeepingPinned(0) // counted item by item
             case .unsyncedEdits: return .keptChanges
             case .noSuchItem: return .freed // nothing of it on this Mac
             default: break

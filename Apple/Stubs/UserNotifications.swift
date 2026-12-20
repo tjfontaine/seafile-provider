@@ -89,4 +89,12 @@ open class UNUserNotificationCenter: NSObject {
     open func requestAuthorization(options: UNAuthorizationOptions = [], completionHandler: @escaping @Sendable (Bool, (any Error)?) -> Void) { stub() }
     open func setNotificationCategories(_ categories: Set<UNNotificationCategory>) { stub() }
     open func removeDeliveredNotifications(withIdentifiers identifiers: [String]) { stub() }
+    open func getNotificationSettings(completionHandler: @escaping @Sendable (UNNotificationSettings) -> Void) { stub() }
 }
+
+// not Sendable in the SDK headers; read inside the completion handler only
+open class UNNotificationSettings: NSObject, @unchecked Sendable {
+    open var authorizationStatus: UNAuthorizationStatus { stub() }
+}
+
+public enum UNAuthorizationStatus: Int, Sendable { case notDetermined = 0, denied = 1, authorized = 2, provisional = 3, ephemeral = 4 }

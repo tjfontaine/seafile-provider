@@ -106,21 +106,110 @@ public struct DownloadProgress: Codable, Sendable, Equatable {
 }
 
 /// What "Free Up Space" did, library by library (NSFileProviderManager.evictItem on each).
+/// Mac results for 081c225: 23 of 24 libraries were freed and the 24th said only
+/// "NSCocoaErrorDomain 256" (NSFileReadUnknownError, no underlying error). The library held a pinned
+/// file, a folder the server had replaced minutes before and files the system was still reconciling.
+/// A pinned item is never an error here: it is counted as kept. A library the system refuses whole is
+/// tried again once after a short wait, then item by item (EvictionPlan), so one busy or pinned item no
+/// longer keeps the rest of the library on the Mac. What is left is said per library, in plain words.
 public struct EvictionSummary: Sendable, Equatable {
-    public enum Outcome: Sendable, Equatable { case freed, keptPinned, keptChanges, busy, failed(String) }
-    public var outcomes: [Outcome] = []
-    public init() {}
+    public enum Outcome: Sendable, Equatable {
+        case freed
+        /// Freed, except these many items set to Keep Downloaded (not a failure).
+        case freedKeepingPinned(Int)
+        case keptChanges
+        case busy
+        /// The error's codes ("NSCocoaErrorDomain 256"): the system gave no reason we can name.
+        case failed(String)
 
-    /// One sentence for the menu.
-    public var sentence: String {
-        let freed = outcomes.filter { $0 == .freed }.count
-        let kept = outcomes.count - freed
-        if outcomes.isEmpty { return "Nothing to free up." }
-        var s = freed == outcomes.count ? "Freed up space: downloaded files were removed from this Mac. They stay on the server."
-            : "Freed up space in \(Wording.count(freed, "library", "libraries")). They stay on the server."
-        if kept > 0 {
-            s += " \(Wording.count(kept, "library", "libraries")) kept files: items set to Keep Downloaded, changes not yet uploaded, or files open in an app."
+        public var freedSomething: Bool {
+            switch self { case .freed, .freedKeepingPinned: true; default: false }
         }
+
+        /// Why a library kept files, in plain words; nil when it was freed whole.
+        public var reason: String? {
+            switch self {
+            case .freed: nil
+            case .freedKeepingPinned(let n): n == 0 ? "kept items set to Keep Downloaded" : "kept \(Wording.count(n, "item")) set to Keep Downloaded"
+            case .keptChanges: "has changes not yet uploaded"
+            case .busy: "busy syncing, try again in a minute"
+            case .failed(let code): "macOS didn't say why (\(code))"
+            }
+        }
+
+        /// What one item-by-item pass came to: freed when every item went or is pinned; otherwise the
+        /// reason that applied, the most actionable first (changes, then busy, then unknown).
+        public static func combine(_ items: [Outcome]) -> Outcome {
+            if let c = items.first(where: { $0 == .keptChanges }) { return c }
+            if let b = items.first(where: { $0 == .busy }) { return b }
+            if let f = items.first(where: { if case .failed = $0 { true } else { false } }) { return f }
+            let pinned = items.reduce(0) { n, o in if case .freedKeepingPinned(let k) = o { n + k } else { n } }
+            return pinned > 0 ? .freedKeepingPinned(pinned) : .freed
+        }
+    }
+
+    public struct Library: Sendable, Equatable {
+        public var name: String
+        public var outcome: Outcome
+        public init(_ name: String, _ outcome: Outcome) { self.name = name; self.outcome = outcome }
+    }
+
+    /// How the result is shown: success and info go in a result row and a notification; only a run
+    /// that freed nothing is a problem.
+    public enum Level: String, Sendable { case success, info, problem }
+
+    public var libraries: [Library] = []
+    /// Free space gained on the volume (nil when not measured or not grown: eviction can finish later).
+    public var bytesFreed: Int64?
+    public init(_ libraries: [Library] = [], bytesFreed: Int64? = nil) { self.libraries = libraries; self.bytesFreed = bytesFreed }
+
+    public var freedCount: Int { libraries.filter { $0.outcome.freedSomething }.count }
+    public var kept: [Library] { libraries.filter { $0.outcome.reason != nil } }
+
+    public var level: Level {
+        if libraries.isEmpty { return .info }
+        if freedCount == 0 { return .problem }
+        return kept.isEmpty ? .success : .info
+    }
+
+    /// "Freed 3.2 GB in 23 libraries. They stay on the server. Kept: Photos: busy syncing, try again in a minute."
+    public var sentence: String {
+        if libraries.isEmpty { return "Nothing to free up." }
+        let keptText = kept.map { "\($0.name): \($0.outcome.reason!)" }.joined(separator: "; ")
+        if freedCount == 0 { return "Seafile couldn't free up space. \(keptText)." }
+        let amount = bytesFreed.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil }
+        var s = "Freed \(amount.map { "\($0) " } ?? "up space ")in \(Wording.count(freedCount, "library", "libraries")). They stay on the server."
+        if !kept.isEmpty { s += " Kept: \(keptText)." }
         return s
     }
+
+    /// The panel's line while it runs: "Freeing up space… 3 of 24 libraries".
+    public static func progressLine(done: Int, total: Int) -> String {
+        "Freeing up space… \(min(done, total)) of \(Wording.count(total, "library", "libraries"))"
+    }
+
+    /// The notification: shown at once, also when the panel has closed (Mac results for 081c225).
+    public func notice(accountID: String) -> UserNotice {
+        UserNotice(kind: level == .problem ? .spaceNotFreed : .spaceFreed, accountID: accountID, id: "free-up-space-\(accountID)",
+                   title: level == .problem ? "Couldn't free up space" : "Freed up space", body: sentence, action: .openApp, button: nil)
+    }
+}
+
+/// What to do after a library-level evict: once more after a short wait for a busy or unknown refusal
+/// (the system may still be reconciling a change), then item by item; pinned children (the system's
+/// nonEvictableChildren) go item by item at once, so the rest is freed.
+public enum EvictionPlan {
+    public enum Step: Equatable, Sendable { case done, retry(afterSeconds: Double), itemByItem }
+    public static let retryWait = 2.0
+    /// How deep and how many items the item-by-item pass goes before it stops and reports what it has.
+    public static let maxDepth = 3, maxItems = 2000
+
+    public static func next(after outcome: Outcome, attempt: Int) -> Step {
+        switch outcome {
+        case .freed, .keptChanges: return .done
+        case .freedKeepingPinned: return .itemByItem
+        case .busy, .failed: return attempt == 0 ? .retry(afterSeconds: retryWait) : .itemByItem
+        }
+    }
+    public typealias Outcome = EvictionSummary.Outcome
 }
