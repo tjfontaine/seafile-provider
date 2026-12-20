@@ -346,6 +346,38 @@ import Testing
         #expect(L("P", .freed).reason == nil)
     }
 
+    // Mac results for f3a5357: a folder refused with a bare NSCocoaErrorDomain 256 (keys []) whose items all
+    // went was counted as freed: "55 items, Tally(freed: 50, pinned: 5, refused: 0)"
+    @Test func aRefusedFolderWhoseItemsWentStillCounts() {
+        typealias O = EvictionSummary.Outcome
+        // exactly what evictItem's completion handler gave: no userInfo at all
+        let bare = NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [:])
+        let own = EvictionSummary.outcome(of: bare) { _ in nil }
+        #expect(own == .failed("NSCocoaErrorDomain 256"))
+        let inner: [O] = Array(repeating: .freed, count: 3)
+        #expect(EvictionSummary.folderNeedsAgain(own: own, inner: inner))
+        // tried again and still refused: one item macOS wouldn't free
+        var items = EvictionSummary.folderItems(own: own, inner: inner, again: EvictionSummary.outcome(of: bare) { _ in nil })
+        items += Array(repeating: .freed, count: 46) + Array(repeating: .freedKeepingPinned(1), count: 5)
+        let t = EvictionSummary.Tally.of(items)
+        #expect(t == EvictionSummary.Tally(freed: 49, pinned: 5, refused: 1))
+        #expect(t.reason == "kept 5 items set to Keep Downloaded, 1 item macOS wouldn't free")
+        // tried again and gone now: freed
+        #expect(EvictionSummary.folderItems(own: own, inner: inner, again: .freed) == inner + [.freed])
+        // its items explain the refusal: not counted twice
+        #expect(!EvictionSummary.folderNeedsAgain(own: own, inner: [.freed, .busy]))
+        #expect(EvictionSummary.folderItems(own: own, inner: [.freed, .busy], again: nil) == [.freed, .busy])
+        // a pinned folder counts itself
+        #expect(EvictionSummary.folderItems(own: .freedKeepingPinned(1), inner: [.freedKeepingPinned(1)], again: nil).count == 2)
+        // the other mappings
+        #expect(EvictionSummary.outcome(of: NSError(domain: NSCocoaErrorDomain, code: 513)) { _ in nil } == .keptChanges)
+        #expect(EvictionSummary.outcome(of: NSError(domain: NSPOSIXErrorDomain, code: 16)) { _ in nil } == .busy)
+        #expect(EvictionSummary.outcome(of: NSError(domain: "NSFileProviderErrorDomain", code: -2008)) { $0 == -2008 ? .freedKeepingPinned(1) : nil } == .freedKeepingPinned(1))
+        // the summary log counts as the row does
+        let s = EvictionSummary([.init("A", .freed), .init("L144", .failed("x"), items: t)])
+        #expect(s.fullyFreed == 1 && s.kept.count == 1)
+    }
+
     @Test func errorCodesCarryTheWholeChain() {
         let inner = NSError(domain: "NSFileProviderErrorDomain", code: -1005)
         let many = NSError(domain: "NSPOSIXErrorDomain", code: 16)

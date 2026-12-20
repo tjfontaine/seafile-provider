@@ -782,6 +782,12 @@ early. The extension keeps everything else:
       41b9352: five -2008 refusals, one of them the folder, showed as "4 pinned", and a bare
       NSCocoaErrorDomain 256 on one item wasn't mentioned). The row lists every kind that applied:
       "L144: kept 5 items set to Keep Downloaded, 1 item macOS wouldn't free".
+    - A refused folder whose items all went has nothing to explain its refusal: it is evicted once
+      more after them and counted by what that gives, so a bare NSCocoaErrorDomain 256 on the folder
+      stays "1 item macOS wouldn't free" (Mac results for f3a5357: it was counted as freed, 50 + 5 of
+      55). The error mapping is in Core (`EvictionSummary.outcome(of:provider:)`), tested with the bare
+      error the completion handler gave (no userInfo). The summary log line counts libraries as the row
+      does: "N of M libraries freed whole, K kept items".
     - The count of libraries is of those freed whole; a library that kept items is named after it
       ("Freed up space in 23 libraries; L144: …"), not counted in it.
     - Without an item-by-item pass, what is left is one reason per library, the most actionable first: "has changes not yet uploaded"

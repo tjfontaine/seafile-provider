@@ -608,7 +608,8 @@ final class AppModel {
             // eviction can finish just after the call returns
             try? await Task.sleep(for: .seconds(1))
             if let before, let after = Self.availableBytes() { summary.bytesFreed = after - before }
-            Self.log.notice("free up space: \(summary.freedCount, privacy: .public) of \(summary.libraries.count, privacy: .public) libraries freed, \(summary.kept.count, privacy: .public) kept, level \(summary.level.rawValue, privacy: .public)")
+            // counted as the row counts them: freed whole, and the ones that kept items (f3a5357 logged 24 of 24)
+            Self.log.notice("free up space: \(summary.fullyFreed, privacy: .public) of \(summary.libraries.count, privacy: .public) libraries freed whole, \(summary.kept.count, privacy: .public) kept items, level \(summary.level.rawValue, privacy: .public)")
             if summary.level == .problem { problem = AppProblem(summary.sentence) }
             else { spaceResult = SpaceResult(accountID: id, level: summary.level, text: summary.sentence) }
             notifier.spaceFreed(summary.notice(accountID: id))

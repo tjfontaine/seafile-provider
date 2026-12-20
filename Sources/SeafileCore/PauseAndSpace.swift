@@ -139,6 +139,35 @@ public struct EvictionSummary: Sendable, Equatable {
 
     }
 
+    /// An evictItem error as what it means for the person. `provider` maps an NSFileProviderErrorDomain
+    /// code (the Apple side knows the enum); Cocoa's NSFileWriteNoPermissionError is local changes
+    /// (Apple: "If the item has local changes, it fails with an NSFileWriteNoPermissionError error"),
+    /// EBUSY is busy, and anything else, a bare NSCocoaErrorDomain 256 included, is a refusal with its codes.
+    public static func outcome(of error: any Error, provider: (Int) -> Outcome?) -> Outcome {
+        let ns = error as NSError
+        if ns.domain == "NSFileProviderErrorDomain", let o = provider(ns.code) { return o }
+        if ns.domain == NSCocoaErrorDomain, ns.code == 513 /* NSFileWriteNoPermissionError */ { return .keptChanges }
+        if ns.domain == NSPOSIXErrorDomain, ns.code == 16 /* EBUSY */ { return .busy }
+        return .failed(Redact.code(error))
+    }
+
+    /// What a refused folder adds to the pass: its own refusal when pinned; its items one by one; and,
+    /// when none of its items stayed (so nothing explains the refusal), its own outcome once more after
+    /// them (`again`: evicted again, now that its items went). Mac results for f3a5357: a folder refused
+    /// with a bare 256 whose items all went was counted as freed, 50 + 5 of 55.
+    public static func folderItems(own: Outcome, inner: [Outcome], again: Outcome?) -> [Outcome] {
+        var out: [Outcome] = []
+        if case .freedKeepingPinned = own { out.append(own) }
+        out += inner
+        if folderNeedsAgain(own: own, inner: inner) { out.append(again ?? own) }
+        return out
+    }
+
+    /// Whether a refused folder's own outcome must be tried again after its items (see folderItems).
+    public static func folderNeedsAgain(own: Outcome, inner: [Outcome]) -> Bool {
+        Tally.of(inner).kept == 0 && !own.freedSomething
+    }
+
     /// What an item-by-item pass came to, counted by kind (Mac results for 41b9352: five items refused
     /// with -2008 showed as "4 pinned", and one bare NSCocoaErrorDomain 256 wasn't mentioned at all).
     /// Every item evicted on its own counts once: a pinned folder is one item, and so is each pinned

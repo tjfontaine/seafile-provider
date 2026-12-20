@@ -306,11 +306,12 @@ enum DomainController {
             }
             let o = await evictOnce(cid, m)
             // a refused folder is opened: its items count one by one; a pinned folder counts itself too
-            // (41b9352: five -2008 refusals, one of them the folder, showed as "4 pinned")
+            // (41b9352: five -2008 refusals, one of them the folder, showed as "4 pinned"); a folder whose
+            // items all went is tried once more and its refusal counted if it stays (f3a5357)
             if isFolder, depth < EvictionPlan.maxDepth, o != .freed, o != .keptChanges,
                let inner = await childOutcomes(of: cid, m, depth: depth + 1, budget: budget) {
-                if case .freedKeepingPinned = o { out.append(o) }
-                out += inner
+                let again = EvictionSummary.folderNeedsAgain(own: o, inner: inner) ? await evictOnce(cid, m) : nil
+                out += EvictionSummary.folderItems(own: o, inner: inner, again: again)
             } else {
                 out.append(o)
             }
@@ -322,19 +323,15 @@ enum DomainController {
     /// nonEvictableChildren, unsyncedEdits; NSFileWriteNoPermissionError for local changes; EBUSY).
     /// Pinned is counted as kept, never as an error.
     static func evictionOutcome(_ error: any Error) -> EvictionSummary.Outcome {
-        let ns = error as NSError
-        if ns.domain == NSFileProviderErrorDomain, let c = NSFileProviderError.Code(rawValue: ns.code) {
-            switch c {
-            case .nonEvictable: return .freedKeepingPinned(1)
-            case .nonEvictableChildren: return .freedKeepingPinned(0) // counted item by item
-            case .unsyncedEdits: return .keptChanges
-            case .noSuchItem: return .freed // nothing of it on this Mac
-            default: break
+        EvictionSummary.outcome(of: error) { code in
+            switch NSFileProviderError.Code(rawValue: code) {
+            case .nonEvictable: .freedKeepingPinned(1)
+            case .nonEvictableChildren: .freedKeepingPinned(0) // counted item by item
+            case .unsyncedEdits: .keptChanges
+            case .noSuchItem: .freed // nothing of it on this Mac
+            default: nil
             }
         }
-        if ns.domain == NSCocoaErrorDomain, ns.code == NSFileWriteNoPermissionError { return .keptChanges }
-        if ns.domain == NSPOSIXErrorDomain, ns.code == Int(EBUSY) { return .busy }
-        return .failed(Redact.code(error))
     }
 
     /// After signing in again (finding 91): tells the system the notAuthenticated it was given is resolved
