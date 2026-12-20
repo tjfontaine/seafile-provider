@@ -44,6 +44,13 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
     private let detaching = Mutexed(false)
     /// Tells the system a detached task is an item's transfer; set by the runtime.
     private let register = Mutexed<Register?>(nil)
+    /// Wakes the extension (a working-set signal): set by the runtime and kept after `detach`, since a
+    /// chain's last chunk usually ends after the extension went (ChunkChain).
+    private let wake = Mutexed<(@Sendable () async -> Void)?>(nil)
+    /// Sessions an upload run of this process is sending (it continues itself): never chained here.
+    private let claimed = Mutexed<Set<String>>([])
+    /// Answers of detached chunks that no call waits for (their offset, for the chain).
+    private let orphanBodies = Mutexed<[Int: Data]>([:])
     /// The startup scan (earlier tasks cancelled or kept, chunk files swept): waited for by settleEarlier.
     private var ready: Task<Void, Never>!
     private let log = Logger(subsystem: AppGroup.bundlePrefix, category: "transfer")
@@ -101,20 +108,23 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
 
     /// A runtime starts using this transport: calls are cancelled with their transfers again, and detached
     /// tasks are registered for their items through `register`.
-    func attach(register r: Register?) {
+    func attach(register r: Register?, wake w: (@Sendable () async -> Void)? = nil) {
         detaching.with { $0 = false }
         register.with { $0 = r }
+        if let w { wake.with { $0 = w } }
     }
 
     /// The extension is going away: detached calls cancelled from here on leave their transfers running.
     func detach() {
         detaching.with { $0 = true }
         register.with { $0 = nil }
+        claimed.with { $0.removeAll() } // the runs end with the extension: their chunks are chained from here
         let n = detachedTasks.count, u = ChunkFiles.usage(chunks)
         log.notice("detach: \(n, privacy: .public) chunk(s) left in flight for the next launch; chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")
     }
 
     func settleEarlier(key: String) async {
+        claimed.with { _ = $0.insert(key) } // this run continues the session: no chained chunk after the one in flight
         await ready.value
         guard detachedTasks.isActive(key: key) else { return }
         log.notice("upload continues after a chunk still in flight from an earlier launch")
@@ -127,6 +137,7 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
         // after the startup scan: a chunk an earlier launch left is known only then (an rm that starts the
         // extension came before it, and its chunk went on holding the session's lock on the server)
         await ready.value
+        ChunkChain.remove(key: key, in: chunks) // nothing chained after a cancelled one
         let n = detachedTasks.cancel(key: key), u = ChunkFiles.usage(chunks)
         // a cancelled chunk's file goes when its task reports the end, just after this line
         log.notice("upload cancelled: \(n, privacy: .public) detached chunk(s) cancelled; chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")
@@ -153,6 +164,7 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
     }
 
     private func sendDetached(_ r: URLRequest, file: URL, _ d: DetachedTransfer) async throws -> HTTPResponse {
+        claimed.with { _ = $0.insert(d.key) }
         let session = self.session!
         let task: URLSessionTask = startedHere.start({
             let t = session.uploadTask(with: r, fromFile: file)
@@ -173,6 +185,46 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
             // before the continuation is recorded there is nothing to end: the check above does it
             if pending.with({ $0[task.taskIdentifier] != nil }) { cancelled(task) }
         }
+    }
+
+    /// The next chunk of a session whose upload run is gone (ChunkChain): from the ended task's own request
+    /// with the new offset, so each chunk's end moves the upload on; the extension is woken after the last.
+    private func chain(after task: URLSessionTask, key: String, chunkFile: String, bytes: Int64, status: Int, failed: Bool, body: Data) {
+        let size = ChunkChain.load(key: key, in: chunks)?.size
+        let next = ChunkChain.afterChunk(key: key, chunkFile: chunkFile, chunkBytes: bytes, status: status, failed: failed,
+                                         body: body, in: chunks, claimed: claimed.with { $0.contains(key) })
+        log.notice("\(ChunkChain.logLine(next, size: size), privacy: .public)")
+        switch next {
+        case .send(let offset, let file, let item):
+            guard var r = task.originalRequest else {
+                try? FileManager.default.removeItem(at: file)
+                log.notice("chunks not chained: the ended task has no request")
+                wakeExtension()
+                return
+            }
+            r.setValue(String(offset), forHTTPHeaderField: "Upload-Offset")
+            let d = DetachedTransfer(key: key, itemID: item), session = self.session!
+            let t: URLSessionTask = startedHere.start({
+                let t = session.uploadTask(with: r, fromFile: file)
+                t.taskDescription = d.taskDescription(file: file)
+                return t
+            }, id: { $0.taskIdentifier })
+            detachedTasks.track(t.taskIdentifier, key: key, file: file.lastPathComponent, cancel: { t.cancel() })
+            if let item, let reg = register.with({ $0 }) {
+                // registered while suspended (NSFileProviderManager.h), then resumed
+                let task = Unchecked(t)
+                Task { await reg(task.value, item); task.value.resume() }
+            } else {
+                t.resume()
+            }
+        case .finished: wakeExtension()
+        case .stopped(_, let w): if w { wakeExtension() }
+        }
+    }
+
+    private func wakeExtension() {
+        guard let w = wake.with({ $0 }) else { log.notice("chain: nothing to wake the extension with in this process"); return }
+        Task { await w() }
     }
 
     // MARK: sending
@@ -205,7 +257,14 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        pending.with { $0[dataTask.taskIdentifier]?.body.append(data) }
+        let waiting = pending.with { p -> Bool in
+            guard p[dataTask.taskIdentifier] != nil else { return false }
+            p[dataTask.taskIdentifier]?.body.append(data)
+            return true
+        }
+        if !waiting, DetachedTransfer.parse(dataTask.taskDescription) != nil {
+            orphanBodies.with { $0[dataTask.taskIdentifier, default: Data()].append(data.prefix(4096)) }
+        }
     }
 
     /// Never follow a redirect with the request's credentials (review finding 18).
@@ -224,11 +283,16 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
         startedHere.finished(task.taskIdentifier)
         // a detached chunk's file goes when its transfer ends, whoever started it (also one that ended
         // while no extension ran, reported when the session is made again)
+        let orphan = orphanBodies.with { $0.removeValue(forKey: task.taskIdentifier) } ?? Data()
         if let name = detachedTasks.finished(task.taskIdentifier) ?? DetachedTransfer.parse(task.taskDescription)?.file {
+            let bytes = Int64((try? FileManager.default.attributesOfItem(atPath: chunks.appendingPathComponent(name).path)[.size] as? NSNumber)?.int64Value ?? task.countOfBytesSent)
             removeChunk(name)
             if p == nil {
                 let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
                 log.notice("detached chunk ended with no call waiting: status \(status, privacy: .public)\(error == nil ? "" : ", failed", privacy: .public)")
+                if let key = DetachedTransfer.parse(task.taskDescription)?.key {
+                    chain(after: task, key: key, chunkFile: name, bytes: bytes, status: status, failed: error != nil, body: orphan)
+                }
             }
         }
         guard let p else { return }

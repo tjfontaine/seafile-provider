@@ -83,8 +83,10 @@ final class AppModel {
             // a pause on serverUnreachable from before this launch is cleared (a trial Mac, 2026-12-20)
             for a in self.accounts where !self.unreachable.contains(a.id) && !self.paused { await DomainController.serverReachable(a, why: "launch") }
             self.imports.resumeUnfinished { self.client(for: $0) }
-            // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110)
-            if !self.accounts.isEmpty { self.applyLoginItem() }
+            // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110);
+            // then at every launch, so an upgraded install moves to the launch agent (fc99e08, item 1). An
+            // instance the person opened hands over to launchd's when it registers the agent just now.
+            if !self.accounts.isEmpty { self.applyLoginItem(atLaunch: true) }
             await self.checkSetup()
         }
         // the person may have just turned the domain on in System Settings: look again (finding 73)
@@ -168,9 +170,18 @@ final class AppModel {
         Task { await checkSetup() }
     }
 
-    func applyLoginItem() {
-        do { try LoginItem.apply(); if problem == .loginItem { problem = nil } }
-        catch { Self.log.error("login item: \(Redact.code(error), privacy: .public)"); problem = .loginItem }
+    func applyLoginItem(atLaunch: Bool = false) {
+        let handingOver = atLaunch && Handover.mayHandOver
+        do {
+            let registered = try LoginItem.apply(handingOver: handingOver ? { Handover.begin() } : nil)
+            if problem == .loginItem { problem = nil }
+            if handingOver {
+                if registered { Task { await Handover.quitWhenLaunchdsIsUp() } } else { Handover.end() }
+            }
+        } catch {
+            if handingOver { Handover.end() }
+            Self.log.error("login item: \(Redact.code(error), privacy: .public)"); problem = .loginItem
+        }
     }
 
     /// The next success clears the last problem (finding 107: it stayed until the app quit).

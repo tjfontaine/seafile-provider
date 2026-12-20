@@ -47,4 +47,26 @@ public enum KeepAlive {
     public static func logLine(_ l: Launch, underLaunchd: Bool) -> String {
         "launch: \(l.rawValue) (\(underLaunchd ? "started by launchd" : "opened"))"
     }
+
+    /// What start at login needs, from the two services' states. Run at every launch with an account, not
+    /// only from the setting and setup (Mac results for fc99e08, item 1: an upgraded install kept its old
+    /// login item, and the agent was never registered). Idempotent: nothing when they already match. An
+    /// agent the system hasn't registered can read `.notFound` as well as `.notRegistered`, so both mean
+    /// "register it"; only a failed registration falls back to the older login item (the app does that).
+    public enum LoginStep: String, Sendable, Equatable {
+        case registerAgent, unregisterAgent, unregisterMainApp
+    }
+
+    public static func loginSteps(wanted: Bool, agent: LoginItemState, mainApp: LoginItemState) -> [LoginStep] {
+        let on: Set<LoginItemState> = [.enabled, .requiresApproval]
+        var steps: [LoginStep] = []
+        if wanted {
+            if !on.contains(agent) { steps.append(.registerAgent) }
+        } else if on.contains(agent) {
+            steps.append(.unregisterAgent)
+        }
+        if on.contains(mainApp) { steps.append(.unregisterMainApp) } // after the agent: never left with neither
+        return steps
+    }
 }
+

@@ -212,14 +212,16 @@ extension SyncEngine {
             // lease the app lets lapse is taken over here.
             // the app landed it: finished here, never sent again
             if (try? await store.uploadLease(opID))?.handoff == "landed" { await adoptLanded(); return }
-            switch await appDeferral(opID) {
+            let deferral = await appDeferral(opID)
+            // logged at the first deferral, before the app's "sent by the app" (fc99e08: it came after)
+            if deferral != .none, !leftLogged {
+                leftLogged = true
+                await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) left to the app",
+                                      public: "write \(Self.opTag(opID)) \(e.kind.rawValue) left to the app")
+            }
+            switch deferral {
             case .holds:
                 leftAt = .now
-                if !leftLogged {
-                    leftLogged = true
-                    await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) left to the app",
-                                          public: "write \(Self.opTag(opID)) \(e.kind.rawValue) left to the app")
-                }
                 try await Task.sleep(for: Self.appRecheck)
                 continue
             case .alive where ContinuousClock.now - (leftAt ?? .now) < appTakeWait:

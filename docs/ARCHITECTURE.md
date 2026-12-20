@@ -421,6 +421,31 @@ Keep-alive tricks (c), such as holding a call open or polling, are not used.
 - **What stops it.** A delete, Move to Trash or a cancel without `detach` cancels the task with the call.
   `cancelUploadSession` also cancels this session's chunks in flight from an earlier launch, before it
   DELETEs the session.
+- **Chaining (Mac results for fc99e08, item 2).** With the app quit, the extension's own upload detached
+  after one chunk, the chunk ended with status 200 ("detached chunk ended with no call waiting"), and
+  nothing moved for minutes: no app, so nothing woke the extension. That line was logged, so a process
+  holding the background session was running when the chunk ended. That process now sends the next chunk
+  itself (`ChunkChain`, SeafileCore; `BackgroundTransport.chain`):
+  - Before each detached PUT, `uploadInSession` writes `<key>.chain` beside the chunks: the staged file's
+    path, its size, the chunk size and the item. It holds no session id, link or token. The next request
+    is the ended task's own `originalRequest` (URL and headers, kept by the system) with a new
+    `Upload-Offset`.
+  - The new offset is the server's, from the PUT's answer, or else the chunk's offset plus its size. The
+    next chunk is cut from the staged file (whose size must still match), registered for the item when a
+    runtime is attached, and resumed. Its own end chains the one after it. So every background-session
+    event moves the upload on, at the link's speed between events.
+  - After the last chunk, or when the chain can't go on (a refused or failed PUT, a changed staged file),
+    the record goes and the extension is woken by a working-set signal (the wake is kept after `detach`).
+    Its recovery asks the server's offset and commits; the chain never commits, so a session is
+    committed only through the journal.
+  - Never two senders: a session an upload run of this process has (`settleEarlier` or its own detached
+    PUT) isn't chained until `detach`, and a later launch's run waits for the chained chunk in flight like
+    any other. An app that takes the write meanwhile is refused at the offset the chain had moved to
+    (`offset_mismatch`) and continues from the server's offset; the chain then stops at a 409 and wakes the
+    extension. A delete or trash removes the record with the chunks in flight (`cancelDetached`); the
+    startup sweep keeps records younger than 26 h.
+  - Public lines ("transfer"): "next chunk sent here at X of Y bytes", "last chunk landed; the extension is
+    woken to commit", "chunks not chained: <reason>", "chain: working set signalled".
 - **Waking.** Each launch moves the upload at least one chunk on. While a chunk file exists for the
   account, the app wakes the extension sooner: when the status is older than 20 s, at most every 30 s
   (otherwise 60 s and 2 minutes). Worst case, if the system neither keeps the extension running for a
@@ -586,9 +611,7 @@ early. The extension keeps everything else:
   - Public lines: "upload session dropped on the server" and "upload session not dropped yet (try N);
     retried later".
 - **What is not done.**
-  - The fallback doesn't chain the next chunk from "detached chunk ended with no call waiting": that would
-    put the source file, the session and the token into the transport, which isn't a small change, and
-    the app makes it unnecessary whenever it runs.
+  - The fallback's chunks are chained since fc99e08 ("Chaining" in "Uploads that outlive the extension").
   - The 30 s chunk-in-flight wake matters only when the app runs, and then the app uploads. Its signal
     (chunk files exist) misses the gap between chunks, which is what the Mac saw. It is left as it is.
   - An instance the person opened (Finder, Spotlight) right after setup isn't kept alive until its next
@@ -615,8 +638,17 @@ early. The extension keeps everything else:
   `KeepAlive = {SuccessfulExit = false}`. launchd.plist(5): with SuccessfulExit false the job is started
   again unless it exited with status 0, and the key implies RunAtLoad. So launchd starts the app at login
   and again after a crash or a kill (ThrottleInterval 10 s), and not after Quit (exit 0). The app then
-  takes the write over from the server's offset. A build without the property list falls back to
-  `SMAppService.mainApp`; registering the agent removes the older login item.
+  takes the write over from the server's offset. Registering the agent removes the older login item; if
+  registering fails, the older login item stays (or is registered), and the failure is logged.
+- **Applied at every launch** (Mac results for fc99e08, item 1: an upgraded install kept its older login
+  item and never registered the agent; `launchctl` had no such job). The app ran the login item only from
+  the setting and setup, and read the agent's status first: an agent that was never registered reads
+  `.notFound`, which the app took as "this build has no agent". Now every launch with an account runs
+  `KeepAlive.loginSteps` (tested): register the agent unless it is enabled or awaiting approval, then
+  remove the older login item. Each step's outcome is logged: "login item: launch agent registered
+  (enabled)", "login item: older login item removed", "login item: launch agent enabled" when nothing
+  had to change, or the failure. When an instance the person opened registers the agent at launch, it
+  hands over to launchd's instance (as below), so the session is kept alive from then on.
 - **One instance** (`KeepAlive.atLaunch`, SeafileCore, tested). launchd's instance has
   `SEAFILE_KEEPALIVE=1` in its environment.
   - Another instance is running: bring it forward and exit 0 (launchd doesn't restart it). This is what
@@ -646,6 +678,10 @@ early. The extension keeps everything else:
   the app; finished here".
 - `rm` mid-upload, in the app and in the fallback: "upload session dropped on the server" in the log, a
   DELETE of the session in the server's log, and no session data left on the server.
+- fc99e08 fixes: after upgrading, the first launch logs "login item: launch agent registered", `launchctl
+  print gui/<uid>/<bundle id>.keepalive` finds the job, `sfltool dumpbtm` shows the agent and no app-type
+  item, and `kill -9` is followed by a relaunch. With the app quit, a 1 GiB copy moves chunk after chunk
+  ("next chunk sent here", then "last chunk landed", "chain: working set signalled") and is committed.
 - 3a1786e fixes: `rm` of one of two in flight stops only that one, "taken back from the app in N ms" under
   about 2 s, and no resend; app quit, then a 1 GiB copy is uploaded by the extension within about 6 s;
   `kill -9` of the app, then launchd starts it again within about 10 s and it continues from the offset;

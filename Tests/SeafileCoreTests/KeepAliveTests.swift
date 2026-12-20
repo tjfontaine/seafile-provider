@@ -43,3 +43,22 @@ import Testing
         #expect((plist["Label"] as? String)?.hasPrefix("__BUNDLE_ID__") == true)
     }
 }
+
+@Suite struct LoginStepsTests {
+    // fc99e08, item 1: an upgraded install has the older login item and an agent the system reads as not
+    // found (never registered): register the agent, then remove the older item
+    @Test func anUpgradedInstallMovesToTheAgent() {
+        #expect(KeepAlive.loginSteps(wanted: true, agent: .notFound, mainApp: .enabled) == [.registerAgent, .unregisterMainApp])
+        #expect(KeepAlive.loginSteps(wanted: true, agent: .notRegistered, mainApp: .notRegistered) == [.registerAgent])
+    }
+
+    @Test func everyLaunchIsIdempotent() {
+        #expect(KeepAlive.loginSteps(wanted: true, agent: .enabled, mainApp: .notRegistered).isEmpty)
+        #expect(KeepAlive.loginSteps(wanted: true, agent: .requiresApproval, mainApp: .notFound).isEmpty)
+        #expect(KeepAlive.loginSteps(wanted: false, agent: .notFound, mainApp: .notRegistered).isEmpty)
+    }
+
+    @Test func offRemovesBoth() {
+        #expect(KeepAlive.loginSteps(wanted: false, agent: .enabled, mainApp: .enabled) == [.unregisterAgent, .unregisterMainApp])
+    }
+}

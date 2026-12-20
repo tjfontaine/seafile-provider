@@ -40,7 +40,10 @@ public struct DetachedTransfer: Sendable, Equatable {
 public struct DetachHint: Sendable, Equatable {
     public var directory: URL
     public var itemID: ItemID?
-    public init(directory: URL, itemID: ItemID?) { self.directory = directory; self.itemID = itemID }
+    /// The staged file the upload reads: kept in the session's ChunkChain record, so the process holding
+    /// the background session can send the next chunk with no upload run (nil: not chained).
+    public var source: String?
+    public init(directory: URL, itemID: ItemID?, source: String? = nil) { self.directory = directory; self.itemID = itemID; self.source = source }
 }
 
 /// A transport that can send a chunk from a file so that it continues after this process ends.
@@ -109,6 +112,8 @@ public enum ChunkFiles {
         for f in files where !keeping.contains(f.lastPathComponent) {
             let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             guard m < before else { continue }
+            // a chain record outlives launches (ChunkChain); only a left-over one goes
+            if ChunkChain.isChainName(f.lastPathComponent), m > Date().addingTimeInterval(-ChunkChain.staleAfter) { continue }
             if (try? FileManager.default.removeItem(at: f)) != nil { n += 1 }
         }
         return n

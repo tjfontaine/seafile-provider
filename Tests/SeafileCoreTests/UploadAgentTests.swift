@@ -89,8 +89,8 @@ import Testing
             #expect(try await env.engine.store.uploadLeases().isEmpty)
             #expect(await env.agent.progress().files.isEmpty)
             let log = await env.engine.diagnostics.recent().compactMap(\.publicText)
-            // "left to the app" only once the extension's 500 ms recheck sees the app's lease, which a slow
-            // runner can skip (the write landed first, macOS CI on 4bdf21b); never uploaded here
+            // logged at the first deferral (fresh heartbeat), so before the app's send; never uploaded here
+            #expect(log.contains { $0.contains("createFile left to the app") }, "\(log)")
             #expect(!log.contains { $0.contains("uploading here") }, "\(log)")
             #expect(log.contains { $0.contains("uploaded by the app; finished here") }, "\(log)")
             await env.agent.tick()

@@ -135,6 +135,10 @@ extension SeafileClient {
             do {
                 if detacher != nil, let hint = resume.detach {
                     let key = DetachedTransfer.key(sessionID: v.sessionID)
+                    // what the next chunk needs if this call is reaped (ChunkChain): refreshed per chunk (its size)
+                    if let path = hint.source {
+                        try? ChunkChain(source: path, size: source.size, chunk: chunk, itemID: hint.itemID).save(key: key, in: hint.directory)
+                    }
                     let file = try ChunkFiles.write(source, offset: v.offset, count: count, key: key, in: hint.directory)
                     // the transport owns the file from here (DetachableTransport)
                     r = try await session("PUT", url, id: v.sessionID, headers: headers, bodyFile: file,
@@ -170,6 +174,7 @@ extension SeafileClient {
             throw SeafileError.conflict(serverFileID: cur)
         }
         await resume.record(nil)
+        if let hint = resume.detach { ChunkChain.remove(key: DetachedTransfer.key(sessionID: v.sessionID), in: hint.directory) }
         detacher?.uploadLanded(key: DetachedTransfer.key(sessionID: v.sessionID))
         guard let fid = (done?["id"] as? String).flatMap(ObjectID.init) else { throw SeafileError.corrupt("commit answered no file id") }
         let stored = done?["name"] as? String ?? name
@@ -195,6 +200,7 @@ extension SeafileClient {
     }
 
     private func drop(_ id: String, _ url: URL, _ resume: SessionResume) async {
+        if let hint = resume.detach { ChunkChain.remove(key: DetachedTransfer.key(sessionID: id), in: hint.directory) }
         if let abandon = resume.abandon { await abandon(id) } else { _ = await deleteSession(url, id: id) }
     }
 }

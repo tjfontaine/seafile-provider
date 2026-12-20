@@ -1027,7 +1027,7 @@ public actor SyncEngine {
             let op = e.opID
             // an early answer's upload runs with no call open: its chunks are sent detached, for the item
             // the system has (the system is told the transfer is that item's)
-            let detach = e.answeredEarly ? chunkDirectory.map { DetachHint(directory: $0, itemID: e.itemID) } : nil
+            let detach = e.answeredEarly ? chunkDirectory.map { DetachHint(directory: $0, itemID: e.itemID, source: e.stagedFile) } : nil
             c.uploadSession = SessionResume(sessionID: e.uploadSession, detach: detach) { [weak self] id in await self?.recordUploadSession(op, id) }
             let entry = e
             c.uploadSession?.abandon = { [weak self] sid in await self?.abandonSession(sid, entry) }

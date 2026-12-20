@@ -128,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let launch = Self.launchDecision()
         if launch == .leaveToOther {
             // the other instance keeps running; exit status 0, so launchd doesn't start this one again
-            Self.otherInstances().first?.activate()
+            Handover.otherInstances().first?.activate()
             exit(0)
         }
         // a new build's first launch: say so, and have each domain look again (the domain upgrade itself
@@ -150,8 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.notifier.install(model: model)
         model.checkMenuBarAtLaunch() // also from the label's task; whichever runs first (finding 157)
         switch launch {
-        case .waitForOther: Task { await Self.waitForOthersToQuit() }
-        case .handOver: Task { await Self.handOver() }
+        case .waitForOther: Task { await Handover.waitForOthersToQuit() }
+        case .handOver: Task { await Handover.handOver() }
         case .run, .leaveToOther: break
         }
         // ⌘W on the last window: hand focus back to the previous app (finding 159d: VoiceOver landed on
@@ -181,53 +181,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     static var underLaunchd: Bool { ProcessInfo.processInfo.environment[KeepAlive.environmentKey] == "1" }
 
-    static func otherInstances() -> [NSRunningApplication] {
-        guard let id = Bundle.main.bundleIdentifier else { return [] }
-        let me = NSRunningApplication.current.processIdentifier
-        return NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0.processIdentifier != me }
-    }
-
     static func launchDecision() -> KeepAlive.Launch {
-        let d = UserDefaults.standard
-        let at = (d.object(forKey: KeepAlive.handoverKey) as? Double).map { Date(timeIntervalSinceReferenceDate: $0) }
-        let launch = KeepAlive.atLaunch(underLaunchd: underLaunchd, othersRunning: !otherInstances().isEmpty,
-                                        relaunch: d.bool(forKey: MenuBarVisibility.settingsAtNextLaunchKey),
-                                        agentEnabled: LoginItem.agentEnabled, handoverAt: at)
+        let relaunch = UserDefaults.standard.bool(forKey: MenuBarVisibility.settingsAtNextLaunchKey)
+        let launch = KeepAlive.atLaunch(underLaunchd: underLaunchd, othersRunning: !Handover.otherInstances().isEmpty,
+                                        relaunch: relaunch, agentEnabled: LoginItem.agentEnabled, handoverAt: Handover.startedAt)
+        Handover.mayHandOver = launch == .run && !underLaunchd && !relaunch
         AppModel.log.notice("\(KeepAlive.logLine(launch, underLaunchd: underLaunchd), privacy: .public)")
         return launch
-    }
-
-    /// launchd's instance during a handover: the instance the person opened quits once it sees this one.
-    static func waitForOthersToQuit() async {
-        let start = ContinuousClock.now
-        while !otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-        UserDefaults.standard.removeObject(forKey: KeepAlive.handoverKey)
-        AppModel.log.notice("launch: handover \(otherInstances().isEmpty ? "done" : "still two instances", privacy: .public)")
-    }
-
-    /// An instance the person opened, with the agent on: launchd starts its own (kept alive) and this one
-    /// quits when it is up. If launchd's doesn't appear, this one keeps running, as before the agent.
-    static func handOver() async {
-        let d = UserDefaults.standard
-        d.set(Date().timeIntervalSinceReferenceDate, forKey: KeepAlive.handoverKey)
-        do { try LoginItem.startAgentNow() } catch {
-            d.removeObject(forKey: KeepAlive.handoverKey)
-            AppModel.log.error("launch: handover not started: \(Redact.code(error), privacy: .public)")
-            return
-        }
-        let start = ContinuousClock.now
-        while otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-        if otherInstances().isEmpty {
-            d.removeObject(forKey: KeepAlive.handoverKey)
-            AppModel.log.error("launch: launchd's instance didn't start; this one keeps running")
-            return
-        }
-        AppModel.log.notice("launch: handing over to launchd's instance")
-        NSApplication.shared.terminate(nil)
     }
 
     /// Quit (or log out): stop the app's uploads and drop their leases first, and wake each extension that

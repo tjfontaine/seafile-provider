@@ -133,11 +133,17 @@ actor ExtensionRuntime {
         let bulk = BackgroundTransport.shared(accountID: accountID)
         // a detached chunk's task is registered for its item, so the system knows a transfer is under way
         // ("Uploads that outlive the extension", ARCHITECTURE.md); a failure is logged and the chunk goes anyway
-        bulk.attach { [domainID, displayName, log] task, id in
+        bulk.attach(register: { [domainID, displayName, log] task, id in
             guard let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName)) else { return }
             do { try await m.register(task, forItemWithIdentifier: id.fileProviderIdentifier) }
             catch { log.notice("register transfer: \(Redact.code(error), privacy: .public)") }
-        }
+        }, wake: { [domainID, displayName, log] in
+            // a chained upload's last chunk landed (or the chain stopped): the system calls the extension
+            // again, and its recovery commits from the server's offset (ChunkChain)
+            let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+            do { try await m?.signalEnumerator(for: .workingSet); log.notice("chain: working set signalled") }
+            catch { log.notice("chain: signal failed: \(Redact.code(error), privacy: .public)") }
+        })
         let transport = RoutingTransport(primary: foreground, bulk: bulk)
         // the token is re-read from the keychain on a 401 (a new sign-in in the app takes effect without a
         // restart), and sync tokens are kept there across launches (review finding 28)

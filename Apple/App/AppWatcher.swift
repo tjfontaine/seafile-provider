@@ -82,9 +82,10 @@ final class AppWatcher {
 
 /// Start at login, a setting that is on by default (finding 72). Since the Mac results for 3a1786e (item 4)
 /// this is the app's own launch agent (KeepAlive in SeafileCore, Contents/Library/LaunchAgents), which
-/// starts it at login and again after a crash or kill; SMAppService.mainApp only for a build without the
-/// agent's property list (status .notFound). Turning the agent on removes the older mainApp login item, so
-/// login doesn't start two (the second would quit at once, KeepAlive.Launch.leaveToOther).
+/// starts it at login and again after a crash or kill. The older SMAppService.mainApp login item is removed
+/// once the agent is registered, and is used again only if registering the agent fails. Applied at every
+/// launch with an account (fc99e08, item 1), from the setting, and at the end of setup; every change and
+/// failure is logged ("login item: ...").
 @MainActor
 enum LoginItem {
     static let key = "startAtLogin"
@@ -94,12 +95,10 @@ enum LoginItem {
     }
 
     static var agent: SMAppService { SMAppService.agent(plistName: KeepAlive.plistName) }
-    /// The agent, unless this build has no property list for it.
-    static var service: SMAppService { agent.status == .notFound ? SMAppService.mainApp : agent }
     static var agentEnabled: Bool { agent.status == .enabled }
 
-    static var state: LoginItemState {
-        switch service.status {
+    static func state(_ s: SMAppService.Status) -> LoginItemState {
+        switch s {
         case .enabled: return .enabled
         case .requiresApproval: return .requiresApproval
         case .notFound: return .notFound
@@ -107,21 +106,48 @@ enum LoginItem {
         }
     }
 
-    /// Makes the login item match the setting. Throws an OnboardingFailure(.loginItem) on failure.
-    static func apply() throws {
-        let usesAgent = agent.status != .notFound, s = usesAgent ? agent : SMAppService.mainApp
-        do {
-            if wanted, state == .notRegistered || state == .notFound { try s.register() }
-            if !wanted, state == .enabled || state == .requiresApproval { try s.unregister() }
-        } catch {
-            throw OnboardingFailure(.loginItem, error)
+    /// What the person sees: the agent once it is registered, else the older login item.
+    static var state: LoginItemState {
+        let a = state(agent.status)
+        return a == .enabled || a == .requiresApproval ? a : state(SMAppService.mainApp.status)
+    }
+
+    /// Makes the login item match the setting; returns whether the agent was registered just now (launchd
+    /// then starts its own instance). `handingOver`: called before registering, so launchd's instance waits
+    /// for this one to go instead of quitting (KeepAlive.Launch.waitForOther). Throws an
+    /// OnboardingFailure(.loginItem) when neither service could be set as wanted.
+    @discardableResult
+    static func apply(handingOver: (() -> Void)? = nil) throws -> Bool {
+        let a = agent, main = SMAppService.mainApp
+        let steps = KeepAlive.loginSteps(wanted: wanted, agent: state(a.status), mainApp: state(main.status))
+        var registered = false, agentFailed = false
+        for step in steps {
+            switch step {
+            case .registerAgent:
+                handingOver?()
+                do {
+                    try a.register()
+                    registered = true
+                    AppModel.log.notice("login item: launch agent registered (\(state(a.status).rawValue, privacy: .public))")
+                } catch {
+                    agentFailed = true
+                    AppModel.log.error("login item: launch agent not registered: \(Redact.code(error), privacy: .public); the login item instead")
+                }
+            case .unregisterAgent:
+                do { try a.unregister(); AppModel.log.notice("login item: launch agent removed") }
+                catch { throw OnboardingFailure(.loginItem, error) }
+            case .unregisterMainApp:
+                guard !agentFailed else { continue } // kept: the only way the app starts at login now
+                do { try main.unregister(); AppModel.log.notice("login item: older login item removed") }
+                catch { AppModel.log.error("login item: older login item not removed: \(Redact.code(error), privacy: .public)") }
+            }
         }
-        // the older login item goes once the agent is registered (or the setting is off). Registering
-        // loads the agent, so launchd starts a second instance now; it finds this one and quits
-        // (leaveToOther), and launchd keeps the app running from its next start.
-        if usesAgent, !wanted || s.status != .notRegistered, [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) {
-            try? SMAppService.mainApp.unregister()
+        if agentFailed, ![.enabled, .requiresApproval].contains(state(main.status)) {
+            do { try main.register(); AppModel.log.notice("login item: registered (\(state(main.status).rawValue, privacy: .public))") }
+            catch { throw OnboardingFailure(.loginItem, error) }
         }
+        if steps.isEmpty { AppModel.log.notice("login item: \(wanted ? "launch agent \(state(a.status).rawValue)" : "off", privacy: .public)") }
+        return registered
     }
 
     /// Asks launchd to start the agent's instance now: unregistering stops the job and registering it
@@ -132,5 +158,62 @@ enum LoginItem {
         guard a.status == .enabled else { return }
         try a.unregister()
         try a.register()
+    }
+}
+
+/// Handing the session over to launchd's instance (KeepAlive.Launch), and the instance checks it needs.
+@MainActor
+enum Handover {
+    /// Set at launch: this instance was opened by the person (not launchd, not the app's own relaunch), so
+    /// registering the agent now may hand over to launchd's instance.
+    static var mayHandOver = false
+
+    static func otherInstances() -> [NSRunningApplication] {
+        guard let id = Bundle.main.bundleIdentifier else { return [] }
+        let me = NSRunningApplication.current.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0.processIdentifier != me }
+    }
+
+    static func begin() { UserDefaults.standard.set(Date().timeIntervalSinceReferenceDate, forKey: KeepAlive.handoverKey) }
+    static func end() { UserDefaults.standard.removeObject(forKey: KeepAlive.handoverKey) }
+    static var startedAt: Date? {
+        (UserDefaults.standard.object(forKey: KeepAlive.handoverKey) as? Double).map { Date(timeIntervalSinceReferenceDate: $0) }
+    }
+
+    /// launchd's instance during a handover: the instance the person opened quits once it sees this one.
+    static func waitForOthersToQuit() async {
+        let start = ContinuousClock.now
+        while !otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        end()
+        AppModel.log.notice("launch: handover \(otherInstances().isEmpty ? "done" : "still two instances", privacy: .public)")
+    }
+
+    /// This instance once launchd has been asked to start its own (begin() already called): quits when
+    /// that one is up; keeps running, as before the agent, if it doesn't appear.
+    static func quitWhenLaunchdsIsUp() async {
+        let start = ContinuousClock.now
+        while otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        if otherInstances().isEmpty {
+            end()
+            AppModel.log.error("launch: launchd's instance didn't start; this one keeps running")
+            return
+        }
+        AppModel.log.notice("launch: handing over to launchd's instance")
+        NSApplication.shared.terminate(nil)
+    }
+
+    /// An instance the person opened, with the agent on: launchd starts its own (kept alive).
+    static func handOver() async {
+        begin()
+        do { try LoginItem.startAgentNow() } catch {
+            end()
+            AppModel.log.error("launch: handover not started: \(Redact.code(error), privacy: .public)")
+            return
+        }
+        await quitWhenLaunchdsIsUp()
     }
 }
