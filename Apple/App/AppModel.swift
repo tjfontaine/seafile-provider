@@ -12,6 +12,9 @@ final class AppModel {
     /// The last Free Up Space result, shown as its own row (success or info, not a problem) until closed.
     /// Not a "needs a look" item and never counted as one.
     var spaceResult: SpaceResult?
+    /// Accounts whose Finder extension is missing or turned off (ExtensionHealth): from the domain list,
+    /// a probe at launch and every 30 s, and Free Up Space when it fails that way. Shown as not syncing.
+    var extensionOff: Set<String> = []
     struct SpaceResult: Equatable { let accountID: String; let level: EvictionSummary.Level; let text: String }
     /// Where removing an account saved its changes not yet uploaded (finding 119).
     /// What Remove Account kept (finding 142); nil while no alert is due.
@@ -104,10 +107,14 @@ final class AppModel {
                 self.watcher.pollNow()
             }
         }
-        Task { [weak self] in // and every 10 s while something is still missing
+        Task { [weak self] in // and every 10 s while something is still missing, else every 30 s (the
+            // extension can be turned off in System Settings at any time: shown within a minute)
+            var ticks = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
                 guard let self else { return }
+                ticks += 1
+                if ticks % 3 == 0 { await self.checkSetup(); continue }
                 if self.notices.values.contains(where: { !$0.isEmpty }) || self.enabledSince.count < self.accounts.count { await self.checkSetup() }
             }
         }
@@ -136,20 +143,33 @@ final class AppModel {
     }
     #endif
 
+    /// The accounts whose extension is off now; logged publicly when it changes, and the menu redrawn.
+    func noteExtension(off: Set<String>) {
+        guard off != extensionOff else { return }
+        Self.log.notice("finder extension: off for \(off.sorted().joined(separator: ","), privacy: .public) (was \(self.extensionOff.sorted().joined(separator: ","), privacy: .public))")
+        extensionOff = off
+        readStatus()
+    }
+
     /// Reads each domain's state, the login item and the extension's status, and updates `notices`.
     func checkSetup() async {
         var out: [String: [SetupNotice]] = [:]
+        var off: Set<String> = []
         for a in accounts {
             let (registered, enabled) = await DomainController.state(a)
+            let missing = registered == true ? await DomainController.extensionMissing(a) : false
+            if missing || enabled == false { off.insert(a.id) }
             if enabled == true, enabledSince[a.id] == nil { enabledSince[a.id] = Date() }
             if enabled == false { enabledSince[a.id] = nil }
             let signedIn = (try? credentials.read(a.credentialKey)) != nil && status[a.id]?.state != .signedOut
             let facts = Setup.Facts(signedIn: signedIn, domainRegistered: registered, userEnabled: enabled,
                                     extensionReported: status[a.id] != nil,
-                                    enabledFor: enabledSince[a.id].map { Date().timeIntervalSince($0) })
+                                    enabledFor: enabledSince[a.id].map { Date().timeIntervalSince($0) },
+                                    extensionOff: missing)
             out[a.id] = Setup.notices(facts, startAtLogin: startAtLogin, loginItem: LoginItem.state)
         }
         if out != notices { notices = out }
+        noteExtension(off: off)
         watcher.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
         uploads.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
     }
@@ -276,7 +296,8 @@ final class AppModel {
     }
 
     var menuBarState: MenuBarState {
-        MenuBarState.derive(accounts: accounts.count, signedOut: accounts.filter(isSignedOut).count,
+        if accounts.contains(where: { extensionOff.contains($0.id) }) { return .cantSync } // nothing syncs for it
+        return MenuBarState.derive(accounts: accounts.count, signedOut: accounts.filter(isSignedOut).count,
                             needsALook: needsALookCount, states: accounts.map { status[$0.id]?.state })
     }
 
@@ -341,9 +362,11 @@ final class AppModel {
                 Task { await DomainController.signal(a) }
             }
             let snap = raw ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
-            s[a.id] = (snap ?? (paused ? StatusSnapshot(accountID: a.id, state: .paused) : nil))?
+            let base = snap ?? (paused ? StatusSnapshot(accountID: a.id, state: .paused) : nil)
+                ?? (extensionOff.contains(a.id) ? StatusSnapshot(accountID: a.id, state: .error) : nil)
+            s[a.id] = base?
                 .shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
-                       systemPending: systemPending[a.id], paused: paused)
+                       systemPending: systemPending[a.id], paused: paused, extensionOff: extensionOff.contains(a.id))
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -364,7 +387,10 @@ final class AppModel {
 
     /// The menu bar item's label and help, with the overall state (findings 103, 148).
     /// The status item's VoiceOver label: the state the glyph shows (finding 159b).
-    var menuLabel: String { menuBarState.title(needsALook: needsALookCount) }
+    var menuLabel: String {
+        ExtensionHealth.header(off: accounts.filter { extensionOff.contains($0.id) }.count, accounts: accounts.count)
+            ?? menuBarState.title(needsALook: needsALookCount)
+    }
 
     /// Signed out: no token in the keychain, or the extension's gate is closed (finding 91).
     func isSignedOut(_ account: AccountConfig) -> Bool {
@@ -610,7 +636,9 @@ final class AppModel {
             if let before, let after = Self.availableBytes() { summary.bytesFreed = after - before }
             // counted as the row counts them: freed whole, and the ones that kept items (f3a5357 logged 24 of 24)
             Self.log.notice("free up space: \(summary.fullyFreed, privacy: .public) of \(summary.libraries.count, privacy: .public) libraries freed whole, \(summary.kept.count, privacy: .public) kept items, level \(summary.level.rawValue, privacy: .public)")
-            if summary.level == .problem { problem = AppProblem(summary.sentence) }
+            if summary.extensionOff { noteExtension(off: extensionOff.union([id])); await checkSetup() }
+            if summary.level == .problem { problem = AppProblem(summary.sentence, action: summary.extensionOff ? .openFileProviderSettings : nil,
+                                                                button: summary.extensionOff ? "Open System Settings" : nil) }
             else { spaceResult = SpaceResult(accountID: id, level: summary.level, text: summary.sentence) }
             notifier.spaceFreed(summary.notice(accountID: id))
         }

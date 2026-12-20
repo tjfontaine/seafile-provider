@@ -226,6 +226,8 @@ public struct EvictionSummary: Sendable, Equatable {
     public enum Level: String, Sendable { case success, info, problem }
 
     public var libraries: [Library] = []
+    /// Stopped: the account's Finder extension isn't there (ExtensionHealth); said once, not per library.
+    public var extensionOff = false
     /// Free space gained on the volume (nil when not measured or not grown: eviction can finish later).
     public var bytesFreed: Int64?
     public init(_ libraries: [Library] = [], bytesFreed: Int64? = nil) { self.libraries = libraries; self.bytesFreed = bytesFreed }
@@ -237,6 +239,7 @@ public struct EvictionSummary: Sendable, Equatable {
     public var kept: [Library] { libraries.filter { $0.reason != nil } }
 
     public var level: Level {
+        if extensionOff { return .problem }
         if libraries.isEmpty { return .info }
         if freedCount == 0 { return .problem }
         return kept.isEmpty ? .success : .info
@@ -245,6 +248,7 @@ public struct EvictionSummary: Sendable, Equatable {
     /// "Freed 3.2 GB in 23 libraries; L144: kept 4 items set to Keep Downloaded, 1 item macOS wouldn't
     /// free. Freed files stay on the server."
     public var sentence: String {
+        if extensionOff { return ExtensionHealth.message }
         if libraries.isEmpty { return "Nothing to free up." }
         let keptText = kept.map { "\($0.name): \($0.reason!)" }.joined(separator: "; ")
         if freedCount == 0 { return "Seafile couldn't free up space. \(keptText)." }

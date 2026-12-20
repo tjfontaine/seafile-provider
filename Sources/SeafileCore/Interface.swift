@@ -850,7 +850,12 @@ extension StatusSnapshot {
     /// request, so a "Syncing" with nothing waiting stayed on screen (73 minutes on the Mac); and "Up to
     /// date" ignored what the system had not handed us yet.
     public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil,
-                      systemPending: Int? = nil, paused: Bool = false, now: Date = Date()) -> StatusSnapshot {
+                      systemPending: Int? = nil, paused: Bool = false, extensionOff: Bool = false, now: Date = Date()) -> StatusSnapshot {
+        // the extension is missing or off: nothing syncs, whatever its last status file said
+        if extensionOff {
+            var s = self; s.state = .error; s.message = ExtensionHealth.statusLine; s.downloads = nil; s.activeTransfers = 0
+            return s
+        }
         // signed in again since the extension last wrote "signed out": that state is over (finding 166:
         // the finish screen said "Signed out… Sign In…" for 15 s after a good sign-in)
         if let t = signedInAt, state == .signedOut, updated < t { var s = self; s.state = .syncing; return s }

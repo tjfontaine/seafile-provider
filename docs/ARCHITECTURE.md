@@ -1036,6 +1036,31 @@ Round 2, daily use (findings 198-207):
   The open panel for Import goes the same way. `activate(ignoringOtherApps:)` is deprecated in macOS 27
   and isn't used. Every check logs `activation <window>: path=click|request|regular active= key=`.
 
+### When the Finder extension is missing or off
+
+A Mac check found the extension unregistered after an install. The same state comes from turning it off
+in System Settings. Every Free Up Space library then failed with "NSFileProviderErrorDomain -2001 <
+-2014" (providerNotFound, with -2014 under it), the orange row listed all 24, and the header still said
+"Up to date" from the extension's last status file. The sandboxed app can't run `pluginkit`, so it asks
+the system (`ExtensionHealth`, tested):
+
+- **Detection.** At launch, every 30 s, and when the app becomes active, `checkSetup` reads the domain
+  list (`NSFileProviderManager.domains()`: a domain with `userEnabled` false is off) and calls
+  `getUserVisibleURL(for: .rootContainer)` on the domain's manager. This call goes to the system for the
+  domain and doesn't start the extension. An error that is, or has under it, NSFileProviderErrorDomain
+  -2001 or -2014 means the extension isn't there. Free Up Space reports the same when evictItem fails that
+  way. Changes are logged publicly: "finder extension: off for <account ids>".
+- **What the person sees.** One notice for the account, with Open System Settings: "Seafile's Finder
+  extension isn't running. Turn it on in System Settings › General › Login Items & Extensions › File
+  Providers, or reinstall Seafile." The account's line reads "Not syncing: Finder extension is off",
+  whatever its last status file said. The header shows the same line ("1 account not syncing: …" when only
+  some accounts are off), ahead of "N items need a look", and the icon shows can't-sync. It clears at the
+  next check after the extension is back, within 30 s.
+- **Free Up Space** stops at the first library refused that way. It shows the one sentence above as its
+  problem, with Open System Settings, instead of a reason per library.
+- A library or folder freed when it is evicted again logs "freed on the second try". A folder that is still
+  refused logs "still refused on the second try".
+
 ## Updates
 
 The app updates itself with [Sparkle 2](https://sparkle-project.org) (pinned exactly, 2.11.0, in

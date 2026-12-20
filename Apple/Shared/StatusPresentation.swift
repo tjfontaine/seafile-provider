@@ -44,7 +44,7 @@ public enum StatusPresentation {
             syncingLine(max(s.activeTransfers, s.pendingUploads))
         case .offline: "Can't reach the server"
         case .paused: "Paused"
-        case .error: "Can't sync right now"
+        case .error: s.message == ExtensionHealth.statusLine ? ExtensionHealth.statusLine : "Can't sync right now"
         case .signedOut: "Signed out"
         }
     }
@@ -70,6 +70,7 @@ public enum StatusPresentation {
         case .loginItem: ("person.badge.clock", "Allow in Login Items")
         case .addDomain: ("folder.badge.questionmark", "Not in Finder")
         case .firstListing: ("hourglass", "Waiting for the first sync")
+        case .extensionOff: ("puzzlepiece.extension", "Finder extension is off")
         case .signIn: ("person.crop.circle.badge.exclamationmark", "Signed out")
         case .keychain: ("key", "Keychain problem")
         case .saveAccount: ("exclamationmark.triangle", "Couldn't save the account")

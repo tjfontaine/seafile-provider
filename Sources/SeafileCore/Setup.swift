@@ -11,7 +11,7 @@ public enum LoginItemState: String, Sendable, Equatable {
 
 /// The steps of setting up an account, in order. Each one that can fail has its own message.
 public enum OnboardingStep: String, Sendable, Equatable, CaseIterable {
-    case signIn, keychain, saveAccount, addDomain, enableInSettings, loginItem, firstListing
+    case signIn, keychain, saveAccount, addDomain, enableInSettings, loginItem, firstListing, extensionOff
 }
 
 /// A failed step: what to tell the person, and what they can do about it.
@@ -65,6 +65,7 @@ public enum Setup {
         case .enableInSettings: return "Turn on Seafile in System Settings › General › Login Items & Extensions › File Providers. Your files appear in Finder once it's on."
         case .loginItem: return "Seafile couldn't add itself to Login Items\(why). Open Login Items Settings to allow it; until then it notices changes only while it's open."
         case .firstListing: return "Seafile is on but has not listed your files yet\(why). Open it in Finder to start it; if nothing appears, check Diagnostics."
+        case .extensionOff: return ExtensionHealth.message
         }
     }
 
@@ -79,10 +80,16 @@ public enum Setup {
         public var extensionReported: Bool
         /// Seconds since the domain was seen enabled (nil: not yet).
         public var enabledFor: TimeInterval?
-        public init(signedIn: Bool, domainRegistered: Bool?, userEnabled: Bool?, extensionReported: Bool, enabledFor: TimeInterval?) {
+        /// The system answered for the domain that its extension isn't there (ExtensionHealth.isOff).
+        public var extensionOff: Bool
+        public init(signedIn: Bool, domainRegistered: Bool?, userEnabled: Bool?, extensionReported: Bool, enabledFor: TimeInterval?,
+                    extensionOff: Bool = false) {
             self.signedIn = signedIn; self.domainRegistered = domainRegistered; self.userEnabled = userEnabled
-            self.extensionReported = extensionReported; self.enabledFor = enabledFor
+            self.extensionReported = extensionReported; self.enabledFor = enabledFor; self.extensionOff = extensionOff
         }
+
+        /// Nothing syncs for this account: its extension is missing or turned off.
+        public var notSyncing: Bool { extensionOff || userEnabled == false }
     }
 
     /// What to show for one account, most important first (empty: all well).
@@ -91,7 +98,11 @@ public enum Setup {
         if !f.signedIn {
             out.append(SetupNotice(step: .signIn, message: "Signed out. Sign in again to keep your files in sync.", action: .signIn, button: "Sign In…"))
         }
-        if f.domainRegistered == false {
+        if f.extensionOff, f.domainRegistered != false {
+            // one line for the account, whatever else fails because of it (Mac check: 24 libraries each
+            // said "macOS didn't say why (NSFileProviderErrorDomain -2001 < -2014)")
+            out.append(SetupNotice(step: .extensionOff, message: message(.extensionOff, detail: ""), action: .openFileProviderSettings, button: "Open System Settings"))
+        } else if f.domainRegistered == false {
             out.append(SetupNotice(step: .addDomain, message: message(.addDomain, detail: "not registered"), action: .addDomainAgain, button: "Try Again"))
         } else if f.userEnabled == false {
             out.append(SetupNotice(step: .enableInSettings, message: message(.enableInSettings, detail: ""), action: .openFileProviderSettings, button: "Open System Settings"))
@@ -167,4 +178,36 @@ extension Redact {
 extension ProviderErrorKind {
     /// The kind's name without its payload (safe to log as public).
     public var name: String { Redact.caseName(self) }
+}
+
+/// Whether the account's File Provider extension can run (a Mac check: after an install it wasn't
+/// registered, and turned off in System Settings it isn't either; every call then failed with
+/// NSFileProviderErrorDomain -2001 < -2014 while the menu said "Up to date"). The app looks at launch,
+/// every 30 s and when Free Up Space fails that way; the sandboxed app can't run pluginkit.
+public enum ExtensionHealth {
+    /// NSFileProviderError providerNotFound (-2001); -2014, which came under it on a trial Mac
+    /// (applicationExtensionNotFound in the macOS headers as we read them; not documented by number).
+    public static let offCodes: Set<Int> = [-2001, -2014]
+    public static let message = "Seafile's Finder extension isn't running. Turn it on in System Settings › General › Login Items & Extensions › File Providers, or reinstall Seafile."
+    /// The account's line in the menu, instead of "Up to date".
+    public static let statusLine = "Not syncing: Finder extension is off"
+
+    /// The menu's header while any account's extension is off (it wins over "N items need a look": the
+    /// rows can't be acted on while nothing runs). nil when none is.
+    public static func header(off: Int, accounts: Int) -> String? {
+        guard off > 0 else { return nil }
+        return off == accounts ? statusLine : "\(Wording.count(off, "account")) not syncing: Finder extension is off"
+    }
+
+    /// The error, or one under it, says the extension isn't there.
+    public static func isOff(_ error: any Error) -> Bool {
+        var e: NSError? = error as NSError
+        var depth = 0
+        while let n = e, depth < 8 {
+            if n.domain == "NSFileProviderErrorDomain", offCodes.contains(n.code) { return true }
+            e = n.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
+    }
 }

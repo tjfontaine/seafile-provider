@@ -231,7 +231,19 @@ enum DomainController {
         guard let m = await manager(account) else { log.error("free up space: no manager for the domain"); return out }
         for (i, lib) in libs.enumerated() {
             await progress(i, libs.count)
-            let (outcome, items) = await evictPlanned(lib.id.fileProviderIdentifier, m)
+            // the extension isn't there: every library would fail the same way; one line for the account
+            let first: EvictionSummary.Outcome
+            do { try await m.evictItem(identifier: lib.id.fileProviderIdentifier); first = .freed }
+            catch where ExtensionHealth.isOff(error) {
+                log.notice("free up space: finder extension is off: \(Redact.code(error), privacy: .public); stopped")
+                out.extensionOff = true
+                return out
+            } catch {
+                let keys = (error as NSError).userInfo.keys.sorted().joined(separator: ",")
+                log.notice("free up space: \(lib.id.raw, privacy: .public) evictItem refused: \(Redact.code(error), privacy: .public) keys [\(keys, privacy: .public)]")
+                first = evictionOutcome(error)
+            }
+            let (outcome, items) = await evictPlanned(lib.id.fileProviderIdentifier, m, first: first)
             out.libraries.append(.init(lib.name, outcome, items: items))
             log.notice("free up space: \(lib.id.raw, privacy: .public) \(String(describing: outcome), privacy: .public)\(items.map { " items \($0)" } ?? "", privacy: .public)")
         }
@@ -250,8 +262,9 @@ enum DomainController {
         }
     }
 
-    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> (EvictionSummary.Outcome, EvictionSummary.Tally?) {
-        var outcome = await evictOnce(id, m)
+    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager,
+                                     first: EvictionSummary.Outcome) async -> (EvictionSummary.Outcome, EvictionSummary.Tally?) {
+        var outcome = first
         var attempt = 0
         while true {
             switch EvictionPlan.next(after: outcome, attempt: attempt) {
@@ -261,6 +274,7 @@ enum DomainController {
                 try? await Task.sleep(for: .seconds(wait))
                 attempt += 1
                 outcome = await evictOnce(id, m)
+                if outcome == .freed { log.notice("free up space: \(id.rawValue, privacy: .public) freed on the second try") }
             case .itemByItem:
                 let budget = Budget(EvictionPlan.maxItems)
                 guard let items = await childOutcomes(of: id, m, depth: 1, budget: budget) else {
@@ -311,6 +325,9 @@ enum DomainController {
             if isFolder, depth < EvictionPlan.maxDepth, o != .freed, o != .keptChanges,
                let inner = await childOutcomes(of: cid, m, depth: depth + 1, budget: budget) {
                 let again = EvictionSummary.folderNeedsAgain(own: o, inner: inner) ? await evictOnce(cid, m) : nil
+                if let again {
+                    log.notice("free up space: folder \(cid.rawValue, privacy: .public) \(again == .freed ? "freed on the second try" : "still refused on the second try", privacy: .public)")
+                }
                 out += EvictionSummary.folderItems(own: o, inner: inner, again: again)
             } else {
                 out.append(o)
@@ -373,6 +390,20 @@ enum DomainController {
     }
 
     /// The folder Finder shows for the account's root.
+    /// Whether the system says the account's extension isn't there (ExtensionHealth: providerNotFound,
+    /// as every call answered on a trial Mac after an install that didn't register it). A cheap call
+    /// that goes to the system for the domain and doesn't start the extension. Logged when it is.
+    /// VERIFY-ON-MAC: that this call fails this way with the extension turned off.
+    static func extensionMissing(_ account: AccountConfig) async -> Bool {
+        guard let m = NSFileProviderManager(for: account.domain) else { return false }
+        do { _ = try await m.getUserVisibleURL(for: .rootContainer); return false }
+        catch {
+            let off = ExtensionHealth.isOff(error)
+            if off { log.notice("finder extension: \(account.id, privacy: .public) missing: \(Redact.code(error), privacy: .public)") }
+            return off
+        }
+    }
+
     static func rootURL(_ account: AccountConfig) async -> URL? {
         try? await NSFileProviderManager(for: account.domain)?.getUserVisibleURL(for: .rootContainer)
     }
