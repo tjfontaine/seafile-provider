@@ -134,6 +134,7 @@ extension ForEach where Data.Element: Identifiable, ID == Data.Element.ID {
 
 public struct Toggle: View {
     public init<S: StringProtocol>(_ title: S, isOn: Binding<Bool>) {}
+    public init<L: View>(isOn: Binding<Bool>, @ViewBuilder label: () -> L) {}
     public var body: Never { return stub() }
 }
 public struct TextField: View {

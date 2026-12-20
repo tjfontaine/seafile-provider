@@ -62,6 +62,12 @@ struct AccountsSettings: View {
     @State private var selected: String?
     @State private var confirmRemove = false
 
+    /// `selected` seeds the selection (previews open on an account); the `.task` still defaults to the first.
+    init(model: AppModel, selected: String? = nil) {
+        self.model = model
+        _selected = State(initialValue: selected)
+    }
+
     var account: AccountConfig? { model.accounts.first { $0.id == selected } }
 
     var body: some View {
@@ -72,11 +78,17 @@ struct AccountsSettings: View {
                         // the name cut at its end so its start stays (finding 152: "Emil…ndon" lost the user
                         // part), then user and server, then the status; the tooltip adds the full address
                         // instead of repeating the name (finding 144: names wrapped mid-token)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // the state's symbol, tinted; the combined label below already says the state, and a check means synced
+                        Image(systemName: StatusPresentation.rowSymbol(model.status[a.id], signedOut: model.isSignedOut(a)))
+                            .foregroundStyle(StatusPresentation.rowTint(model.status[a.id], signedOut: model.isSignedOut(a)).color)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading) {
                             // the tooltip on one view only: on the stack each child repeated it (finding 166)
                             Text(a.displayName).lineLimit(1).truncationMode(.tail).help(AccountRowText.help(a))
                             Text(AccountRowText.caption(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
                             Text(model.line(a)).font(.caption).secondaryText().lineLimit(1).truncationMode(.tail)
+                        }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(AccountSpeech.summary(a.displayName, status: model.line(a)))
@@ -141,12 +153,20 @@ struct AccountDetail: View {
     @State private var alternateProblem: AlternateAddress.Problem?
     @FocusState private var alternateFocused: Bool
     @State private var libraries: [Library] = []
-    @State private var load: LoadState = .loading
+    @State private var load: LoadState
     @State private var naming = false
     @State private var newName = ""
     @State private var newProblem: String?
 
     enum LoadState: Equatable { case loading, loaded, signedOut, failed }
+
+    /// `load` seeds the state (previews show each); the `.task` still reloads the libraries.
+    init(model: AppModel, account: AccountConfig, remove: @escaping () -> Void, load: LoadState = .loading) {
+        self.model = model
+        self.account = account
+        self.remove = remove
+        _load = State(initialValue: load)
+    }
 
     var body: some View {
         Form {
@@ -207,32 +227,32 @@ struct AccountDetail: View {
                         Text(SettingsText.librariesEmpty).accessibilityIdentifier(A11yID.Settings.librariesState(account.id))
                     }
                     ForEach(libraries, id: \.id.value) { l in
-                        Toggle(l.name, isOn: Binding(
+                        Toggle(isOn: Binding(
                             get: { !account.hiddenLibraries.contains(l.id.value) },
                             set: { show in
                                 var a = account
                                 if show { a.hiddenLibraries.remove(l.id.value) } else { a.hiddenLibraries.insert(l.id.value) }
                                 model.update(a)
-                            }))
+                            })) {
+                            Label(l.name, systemImage: StatusPresentation.librarySymbol(l))
+                        }
                         .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
+                        .accessibilityValue(StatusPresentation.libraryKind(l)) // the icon's meaning in words
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
                         // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
-                        if !l.isOwned {
+                        // read-only shared libraries get no row: the lock icon and the value say so
+                        if !l.isOwned && !l.isReadOnly {
                             VStack(alignment: .leading, spacing: 2) {
-                                if l.isReadOnly {
-                                    Text(SettingsText.sharedReadOnly).font(.callout).secondaryText()
-                                } else {
-                                    Toggle(SettingsText.allowChanges, isOn: Binding(
-                                        get: { account.writableSharedLibraries.contains(l.id.value) },
-                                        set: { on in
-                                            var a = account
-                                            if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
-                                            model.update(a)
-                                        }))
-                                    .toggleStyle(.checkbox)
-                                    .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
-                                    Text(SettingsText.sharedFooter).font(.callout).secondaryText()
-                                }
+                                Toggle(SettingsText.allowChanges, isOn: Binding(
+                                    get: { account.writableSharedLibraries.contains(l.id.value) },
+                                    set: { on in
+                                        var a = account
+                                        if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
+                                        model.update(a)
+                                    }))
+                                .toggleStyle(.checkbox)
+                                .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
+                                Text(SettingsText.sharedFooter).font(.callout).secondaryText()
                             }
                         }
                     }
@@ -321,6 +341,19 @@ struct AccountDetail: View {
 #Preview("Accounts – long name, many libraries") { AccountsSettings(model: PreviewData.crowded()).frame(width: 680, height: 640) }
 #Preview("Account detail") {
     AccountDetail(model: PreviewData.typical(), account: PreviewData.home, remove: {}).frame(width: 460, height: 600)
+}
+#Preview("Accounts – second selected") {
+    AccountsSettings(model: PreviewData.typical(), selected: PreviewData.work.id).frame(width: 680, height: 640)
+}
+#Preview("Account detail – libraries failed") {
+    let m = PreviewData.typical()
+    m.previewLibraryFailure = [PreviewData.home.id]
+    return AccountDetail(model: m, account: PreviewData.home, remove: {}, load: .failed).frame(width: 460, height: 600)
+}
+#Preview("Account detail – loading") {
+    let m = PreviewData.typical()
+    m.previewLibrarySlow = [PreviewData.home.id]
+    return AccountDetail(model: m, account: PreviewData.home, remove: {}, load: .loading).frame(width: 460, height: 600)
 }
 #Preview("Account detail – signed out") {
     AccountDetail(model: PreviewData.trouble(), account: PreviewData.lapsed, remove: {}).frame(width: 460, height: 600)

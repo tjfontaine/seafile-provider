@@ -86,6 +86,10 @@ final class AppModel {
     #if DEBUG
     /// Libraries each preview account lists (by account id), in place of the server's answer.
     @ObservationIgnored var previewLibraries: [String: [Library]] = [:]
+    /// Preview accounts whose library list fails with a plain error (Settings' "couldn't load" state).
+    @ObservationIgnored var previewLibraryFailure: Set<String> = []
+    /// Preview accounts whose library list never arrives (Settings' loading state).
+    @ObservationIgnored var previewLibrarySlow: Set<String> = []
 
     /// Previews: the state given, and nothing else. No App Group, keychain, server, domains, login item or
     /// timers; tokens live in memory, so `signedIn` decides which accounts read as signed in.
@@ -562,6 +566,8 @@ final class AppModel {
         #if DEBUG
         if isPreview {
             if isSignedOut(account) { throw NotSignedIn() }
+            if previewLibraryFailure.contains(account.id) { throw URLError(.cannotConnectToHost) }
+            if previewLibrarySlow.contains(account.id) { try await Task.sleep(for: .seconds(3600)) }
             return Library.choices(previewLibraries[account.id] ?? [], writableOnly: writableOnly)
         }
         #endif
