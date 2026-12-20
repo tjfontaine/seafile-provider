@@ -19,13 +19,17 @@ import Testing
                 return got
             }
             #expect(try await read(0) == 0..<mib, "a first read: its block")
+            #expect(await e.downloadProgress() == nil, "one read is not yet a read in order")
             #expect(try await read(mib) == mib..<(17 * mib), "in order: 16 MiB")
             let p = try #require(await e.downloadProgress())
             #expect(p.files == 1 && p.bytesLeft == 3 * mib, "one file in the menu, what is left of it")
             #expect(try await read(17 * mib) == (17 * mib)..<(20 * mib), "then up to 32 MiB, cut at the end")
             #expect(await e.downloadProgress() == nil, "read to its end")
             #expect(try await read(5 * mib) == (5 * mib)..<(6 * mib), "a jump back: what it asked")
-            #expect(env.server.with { $0.blocksServed } == 21)
+            // scrubbing: jumps are not a download in progress (cd8f1ea: "left" followed the offset)
+            #expect(try await read(15 * mib) == (15 * mib)..<(16 * mib))
+            #expect(await e.downloadProgress() == nil)
+            #expect(env.server.with { $0.blocksServed } == 22)
         }
     }
 

@@ -650,14 +650,27 @@ early. The extension keeps everything else:
   had to change, or the failure. When an instance the person opened registers the agent at launch, it
   hands over to launchd's instance (as below), so the session is kept alive from then on.
 - **One instance** (`KeepAlive.atLaunch`, SeafileCore, tested). launchd's instance has
-  `SEAFILE_KEEPALIVE=1` in its environment.
-  - Another instance is running: bring it forward and exit 0 (launchd doesn't restart it). This is what
-    happens when registering the agent starts launchd's instance beside the one doing setup.
+  `SEAFILE_KEEPALIVE=1` in its environment, and it is the one that stays: only it is kept alive.
+  - Opened by the person while another instance runs: bring that one forward and exit 0.
+  - Started by launchd while another instance runs: ask it to quit, with a distributed notification
+    named `<bundle id>.keepalive.quit-request` (no user info; a sandboxed app may post only the name), and
+    wait up to 30 s. If it is still there, exit with status 75 (EX_TEMPFAIL), never 0, so launchd starts
+    this one again after ThrottleInterval and it asks again. Mac results for cd8f1ea: launchd's instance
+    used to quit with 0 beside an opened one; launchd then left the job stopped, and killing the opened
+    one left nothing running.
+  - An instance the person opened quits when asked: it stops its uploads (at most 3 s) and exits 0. With
+    a window open (setup, Settings) it waits for the last window to close. It doesn't use
+    `terminate(nil)`: from the handover's task that never reached `applicationShouldTerminate` (cd8f1ea:
+    "handing over to launchd's instance", then two instances).
   - Opened by the person while the agent is on and no other instance runs (after a Quit): hand over.
     It records the time, asks launchd to start its instance (unregister, then register), and quits once
-    that instance is up. launchd's instance waits up to 8 s for it to go. If launchd's instance doesn't
-    appear in 8 s, the opened one keeps running, as before.
+    that instance is up (launchd's asks it to as well). If launchd's instance doesn't appear in 8 s, the
+    opened one keeps running, as before. The same happens when an opened instance registers the agent
+    at launch.
   - The app's own relaunch for a hidden menu bar item (finding 164) just runs.
+  - Registering the agent during setup starts launchd's instance while setup's window is open. The setup
+    instance quits when its window closes; until then launchd's instance asks every 40 s or so (30 s of
+    waiting, then launchd's 10 s throttle), and both may show in the menu bar for that time.
 - **Not done.** No MDM or App Store path is needed (Developer ID). An instance the app relaunched for the
   menu bar item isn't kept alive until its next start.
 
@@ -678,6 +691,12 @@ early. The extension keeps everything else:
   the app; finished here".
 - `rm` mid-upload, in the app and in the fallback: "upload session dropped on the server" in the log, a
   DELETE of the session in the server's log, and no session data left on the server.
+- cd8f1ea fixes: `open` of the app while launchd's instance runs: the opened one quits at once and one
+  menu bar item stays. After a Quit, `open`: "handing over", then "launch: quitting (handing over to
+  launchd's instance)" and "quit: uploads stopped" in the opened one, and one instance. `kill -9` of
+  launchd's instance while an opened one runs: launchd's new instance logs "askOthersToQuit", the opened
+  one quits, and launchd's stays (never "leaveToOther" with exit 0). Scrubbing a video shows no
+  download line after each seek; a read in order still counts down.
 - fc99e08 reads: a 1 GiB file read in order (for example `cat` or `dd` with 1 MiB reads) shows partial
   lines growing 16, 32, 64, 128 MiB ("read ahead to"), runs close to the link's speed, and shows "menu
   line: Downloading 1 file, … left" counting down to "nothing to download"; a video scrubbed back and
@@ -787,9 +806,11 @@ early. The extension keeps everything else:
   half a second of each 64 MiB. The account's line adds, for example, "· Downloading 3 files, 2.1 GB
   left". Older status files decode with both new fields nil.
 - **Files read in parts** (Mac results for fc99e08: none of a 1 GiB sequential read showed in the menu,
-  and the app logged nothing for downloads). A partial fetch counts with its item: one file per item
-  while a part of it is in flight or it is being read in order (`ReadAhead`, below), with what is left
-  of it to its end. The status file is written after each partial fetch, and the app logs the line when
+  and the app logged nothing for downloads). A partial fetch counts with its item, one file per item.
+  While the item is read in order (`ReadAhead`: the last fetch followed the one before), it counts with
+  what is left of it to its end. A read that jumps (scrubbing a video) counts only while its fetch is in
+  flight, with that fetch's size (cd8f1ea: "left" jumped with the offset, and a scrubbed file stayed
+  counted for 15 s). The status file is written after each partial fetch, and the app logs the line when
   it changes: "menu line: Downloading 1 file, 900 MB left" or "menu line: nothing to download".
 - **Read-ahead (`ReadAhead`, tested).** The same read came as 128 partial fetches of one 8 MiB block, one
   after the other ("asked 8388608..<8912896 align 16384, served 8388608..<16777216"), each with its own

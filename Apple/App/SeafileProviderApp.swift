@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launch = Self.launchDecision()
         if launch == .leaveToOther {
-            // the other instance keeps running; exit status 0, so launchd doesn't start this one again
+            // an instance the person opened beside a running one: that one keeps running
             Handover.otherInstances().first?.activate()
             exit(0)
         }
@@ -149,8 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSUpdateDynamicServices()
         model.notifier.install(model: model)
         model.checkMenuBarAtLaunch() // also from the label's task; whichever runs first (finding 157)
+        let uploads = model.uploads
+        Handover.stopWork = { await Self.stopUploads(uploads) }
+        if !Self.underLaunchd { Handover.listenForQuitRequests() }
         switch launch {
-        case .waitForOther: Task { await Handover.waitForOthersToQuit() }
+        case .askOthersToQuit: Task { await Handover.askOthersToQuit() }
         case .handOver: Task { await Handover.handOver() }
         case .run, .leaveToOther: break
         }
@@ -171,6 +174,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if ActivationPlan.demotesAfterClosing(name, remainingVisible: rest, regular: NSApplication.shared.activationPolicy() == .regular) {
                     _ = NSApplication.shared.setActivationPolicy(.accessory)
                     AppModel.log.notice("activation: back to accessory (no window open)")
+                }
+                // launchd's instance asked this one to quit while this window was open (Handover)
+                if Handover.quitWhenWindowsClose, !Handover.hasOpenWindow(except: closing) {
+                    Task { await Handover.quitNow("launchd's instance asked; the window closed") }
                 }
             }
         }
@@ -196,14 +203,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let uploads = model.uploads
         Task { @MainActor in
-            let (stream, done) = AsyncStream<Void>.makeStream()
-            Task { @MainActor in await uploads.stopAll(); done.yield() }
-            Task { try? await Task.sleep(for: .seconds(3)); done.yield() }
-            for await _ in stream { break }
+            await Self.stopUploads(uploads)
             AppModel.log.notice("quit: uploads stopped")
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// Stops every upload and wakes the extensions that had one; returns within 3 s either way.
+    static func stopUploads(_ uploads: AppUploads) async {
+        let (stream, done) = AsyncStream<Void>.makeStream()
+        Task { @MainActor in await uploads.stopAll(); done.yield() }
+        Task { try? await Task.sleep(for: .seconds(3)); done.yield() }
+        for await _ in stream { break }
     }
 
     /// Opening the app again (Finder, Spotlight, the Dock while a window is open) shows Settings, or setup

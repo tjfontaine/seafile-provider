@@ -17,18 +17,27 @@ public enum KeepAlive {
     public static let handoverKey = "keepalive.handoverAt"
     /// A handover older than this is over (it worked or it didn't).
     public static let handoverFresh: TimeInterval = 15
-    /// How long the instance handing over waits for launchd's instance to appear, and launchd's instance
-    /// waits for the other to quit.
+    /// How long the instance handing over waits for launchd's instance to appear.
     public static let handoverWait: Duration = .seconds(8)
+    /// How long launchd's instance waits for another instance to quit after asking it to. An instance
+    /// with a window open (setup, Settings) quits when it closes, so this is longer than a handover.
+    public static let othersQuitWait: Duration = .seconds(30)
+    /// launchd's instance gives up waiting with this status, never 0: SuccessfulExit = false then starts
+    /// it again (after ThrottleInterval), and it asks again (Mac results for cd8f1ea: it quit with 0
+    /// beside an opened instance, launchd left it stopped, and killing the other left nothing running).
+    public static let stillTwoExitStatus: Int32 = 75 // EX_TEMPFAIL
+    /// The distributed notification launchd's instance posts to ask other instances of the app to quit
+    /// (no user info: a sandboxed app may post only the name). Suffixed to the bundle identifier.
+    public static let quitRequestSuffix = ".keepalive.quit-request"
 
     public enum Launch: String, Sendable, Equatable {
         /// The only instance (or a relaunch the app asked for itself): start as usual.
         case run
-        /// Another instance is already running: bring it forward and quit (exit status 0, so launchd
-        /// doesn't start this one again).
+        /// Opened by the person while another instance runs: bring that one forward and quit.
         case leaveToOther
-        /// Started by launchd for a handover: the other instance is about to quit; wait for it, then run.
-        case waitForOther
+        /// Started by launchd while another instance runs: this one stays (only it is kept alive). Ask the
+        /// others to quit, wait for them, and exit with stillTwoExitStatus if they don't.
+        case askOthersToQuit
         /// Opened by the person (not by launchd) while the agent is enabled: this instance isn't kept
         /// alive, so start launchd's and quit once it is up.
         case handOver
@@ -37,9 +46,10 @@ public enum KeepAlive {
     public static func atLaunch(underLaunchd: Bool, othersRunning: Bool, relaunch: Bool, agentEnabled: Bool,
                                 handoverAt: Date?, now: Date = Date()) -> Launch {
         if relaunch { return .run } // the old instance quits as soon as this one is open (finding 164)
+        if underLaunchd { return othersRunning ? .askOthersToQuit : .run } // launchd's never yields
+        if othersRunning { return .leaveToOther }
         let handingOver = handoverAt.map { abs(now.timeIntervalSince($0)) < handoverFresh } ?? false
-        if othersRunning { return underLaunchd && handingOver ? .waitForOther : .leaveToOther }
-        if !underLaunchd, agentEnabled, !handingOver { return .handOver }
+        if agentEnabled, !handingOver { return .handOver }
         return .run
     }
 

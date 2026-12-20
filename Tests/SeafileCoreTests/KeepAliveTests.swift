@@ -10,20 +10,22 @@ import Testing
         #expect(KeepAlive.atLaunch(underLaunchd: false, othersRunning: false, relaunch: false, agentEnabled: false, handoverAt: nil, now: now) == .run)
     }
 
-    @Test func aSecondInstanceLeavesItToTheFirst() {
-        // at registration launchd starts one while the opened instance runs: it quits, exit status 0
-        #expect(KeepAlive.atLaunch(underLaunchd: true, othersRunning: true, relaunch: false, agentEnabled: true, handoverAt: nil, now: now) == .leaveToOther)
+    @Test func anOpenedInstanceLeavesItToTheRunningOne() {
         #expect(KeepAlive.atLaunch(underLaunchd: false, othersRunning: true, relaunch: false, agentEnabled: true, handoverAt: nil, now: now) == .leaveToOther)
-        // a stale handover doesn't count
+        #expect(KeepAlive.atLaunch(underLaunchd: false, othersRunning: true, relaunch: false, agentEnabled: false, handoverAt: nil, now: now) == .leaveToOther)
+    }
+
+    // cd8f1ea: launchd's instance quit with status 0 beside an opened one, so launchd never started it
+    // again. It never yields: it asks the others to quit, whether or not a handover is under way
+    @Test func launchdsInstanceNeverYields() {
+        #expect(KeepAlive.atLaunch(underLaunchd: true, othersRunning: true, relaunch: false, agentEnabled: true, handoverAt: nil, now: now) == .askOthersToQuit)
         #expect(KeepAlive.atLaunch(underLaunchd: true, othersRunning: true, relaunch: false, agentEnabled: true,
-                                   handoverAt: now.addingTimeInterval(-60), now: now) == .leaveToOther)
+                                   handoverAt: now.addingTimeInterval(-1), now: now) == .askOthersToQuit)
+        #expect(KeepAlive.stillTwoExitStatus != 0)
     }
 
     @Test func anOpenedInstanceHandsOverToLaunchd() {
         #expect(KeepAlive.atLaunch(underLaunchd: false, othersRunning: false, relaunch: false, agentEnabled: true, handoverAt: nil, now: now) == .handOver)
-        // launchd's instance waits for the opened one to quit
-        #expect(KeepAlive.atLaunch(underLaunchd: true, othersRunning: true, relaunch: false, agentEnabled: true,
-                                   handoverAt: now.addingTimeInterval(-1), now: now) == .waitForOther)
         // one handover at a time: an opened instance during a fresh handover just runs
         #expect(KeepAlive.atLaunch(underLaunchd: false, othersRunning: false, relaunch: false, agentEnabled: true,
                                    handoverAt: now.addingTimeInterval(-1), now: now) == .run)

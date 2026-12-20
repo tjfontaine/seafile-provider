@@ -113,8 +113,8 @@ enum LoginItem {
     }
 
     /// Makes the login item match the setting; returns whether the agent was registered just now (launchd
-    /// then starts its own instance). `handingOver`: called before registering, so launchd's instance waits
-    /// for this one to go instead of quitting (KeepAlive.Launch.waitForOther). Throws an
+    /// then starts its own instance). `handingOver`: called before registering, so this instance quits once
+    /// launchd's is up (launchd's asks it to anyway, KeepAlive.Launch.askOthersToQuit). Throws an
     /// OnboardingFailure(.loginItem) when neither service could be set as wanted.
     @discardableResult
     static func apply(handingOver: (() -> Void)? = nil) throws -> Bool {
@@ -180,14 +180,63 @@ enum Handover {
         (UserDefaults.standard.object(forKey: KeepAlive.handoverKey) as? Double).map { Date(timeIntervalSinceReferenceDate: $0) }
     }
 
-    /// launchd's instance during a handover: the instance the person opened quits once it sees this one.
-    static func waitForOthersToQuit() async {
+    /// Stops this instance's work before it quits (uploads and leases, at most 3 s); set by the delegate.
+    static var stopWork: (() async -> Void)?
+
+    /// Quits this instance (one the person opened) after stopping its work. Not `terminate(nil)`: from
+    /// the handover's task it never reached applicationShouldTerminate (cd8f1ea), and two instances
+    /// stayed up. Exit status 0: this instance isn't launchd's.
+    static func quitNow(_ why: String) async {
+        AppModel.log.notice("launch: quitting (\(why, privacy: .public))")
+        await stopWork?()
+        AppModel.log.notice("quit: uploads stopped")
+        exit(0)
+    }
+
+    static var quitRequest: NSNotification.Name { NSNotification.Name((Bundle.main.bundleIdentifier ?? "seafile") + KeepAlive.quitRequestSuffix) }
+
+    /// A window of the app's own is open (setup, Settings, Needs a Look...), status bar windows aside.
+    static func hasOpenWindow(except closing: NSWindow? = nil) -> Bool {
+        NSApplication.shared.windows.contains { w in
+            w !== closing && w.isVisible && !MenuBarVisibility.isStatusWindow(typeName: String(describing: type(of: w)))
+        }
+    }
+
+    /// launchd asked this instance (one the person opened) to quit, while a window was open: it quits when
+    /// the last one closes (the delegate's close observer).
+    static var quitWhenWindowsClose = false
+    private static var quitObserver: NSObjectProtocol?
+
+    /// An instance the person opened listens for launchd's instance asking it to quit.
+    static func listenForQuitRequests() {
+        quitObserver = DistributedNotificationCenter.default().addObserver(forName: quitRequest, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                if hasOpenWindow() {
+                    quitWhenWindowsClose = true
+                    AppModel.log.notice("launch: launchd's instance asked this one to quit; after its window closes")
+                } else {
+                    Task { await quitNow("launchd's instance asked") }
+                }
+            }
+        }
+    }
+
+    /// launchd's instance beside another: it stays, and asks the others to quit. If they don't within
+    /// othersQuitWait, it exits with a status that isn't 0, so launchd starts it again and it asks again.
+    static func askOthersToQuit() async {
+        DistributedNotificationCenter.default().postNotificationName(quitRequest, object: nil, userInfo: nil, deliverImmediately: true)
         let start = ContinuousClock.now
-        while !otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
+        while !otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.othersQuitWait {
             try? await Task.sleep(for: .milliseconds(200))
         }
         end()
-        AppModel.log.notice("launch: handover \(otherInstances().isEmpty ? "done" : "still two instances", privacy: .public)")
+        if otherInstances().isEmpty {
+            AppModel.log.notice("launch: the other instance quit; this one (launchd's) runs")
+            return
+        }
+        AppModel.log.notice("launch: another instance is still running; exiting \(KeepAlive.stillTwoExitStatus, privacy: .public) so launchd tries again")
+        await stopWork?()
+        exit(KeepAlive.stillTwoExitStatus)
     }
 
     /// This instance once launchd has been asked to start its own (begin() already called): quits when
@@ -202,8 +251,7 @@ enum Handover {
             AppModel.log.error("launch: launchd's instance didn't start; this one keeps running")
             return
         }
-        AppModel.log.notice("launch: handing over to launchd's instance")
-        NSApplication.shared.terminate(nil)
+        await quitNow("handing over to launchd's instance")
     }
 
     /// An instance the person opened, with the agent on: launchd starts its own (kept alive).

@@ -233,3 +233,9 @@ extension RunLoop.Mode {
     public static let modalPanel = RunLoop.Mode("NSModalPanelRunLoopMode")
 }
 
+
+// Foundation on macOS (not in swift-corelibs-foundation)
+open class DistributedNotificationCenter: NotificationCenter, @unchecked Sendable {
+    open class func `default`() -> DistributedNotificationCenter { stub() }
+    open func postNotificationName(_ name: NSNotification.Name, object: String?, userInfo: [AnyHashable: Any]? = nil, deliverImmediately: Bool) { stub() }
+}

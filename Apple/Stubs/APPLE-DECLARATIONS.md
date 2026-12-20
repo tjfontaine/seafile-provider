@@ -5875,3 +5875,113 @@ enum TerminateReply
 ```swift
 func reply(toApplicationShouldTerminate shouldTerminate: Bool)
 ```
+
+## DistributedNotificationCenter
+
+`foundation/distributednotificationcenter` · Mac Catalyst 13.0+, macOS 10.0+
+
+Conforms to / inherits from: NotificationCenter, CVarArg, CustomDebugStringConvertible, CustomStringConvertible, Equatable, Hashable, NSObjectProtocol, Sendable, SendableMetatype
+
+```swift
+class DistributedNotificationCenter
+```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/default()`
+
+  ```swift
+  class func `default`() -> DistributedNotificationCenter
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/fortype(_:)`
+
+  ```swift
+  class func forType(_ notificationCenterType: DistributedNotificationCenter.CenterType) -> DistributedNotificationCenter
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/addobserver(_:selector:name:object:)`
+
+  ```swift
+  func addObserver(_ observer: Any, selector aSelector: Selector, name aName: NSNotification.Name?, object anObject: String?)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/addobserver(_:selector:name:object:suspensionbehavior:)`
+
+  ```swift
+  func addObserver(_ observer: Any, selector: Selector, name: NSNotification.Name?, object: String?, suspensionBehavior: DistributedNotificationCenter.SuspensionBehavior)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/removeobserver(_:name:object:)`
+
+  ```swift
+  func removeObserver(_ observer: Any, name aName: NSNotification.Name?, object anObject: String?)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/post(name:object:)`
+
+  ```swift
+  func post(name aName: NSNotification.Name, object anObject: String?)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/post(name:object:userinfo:)`
+
+  ```swift
+  func post(name aName: NSNotification.Name, object anObject: String?, userInfo aUserInfo: [AnyHashable : Any]? = nil)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/postnotificationname(_:object:userinfo:deliverimmediately:)`
+
+  ```swift
+  func postNotificationName(_ name: NSNotification.Name, object: String?, userInfo: [AnyHashable : Any]? = nil, deliverImmediately: Bool)
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/postnotificationname(_:object:userinfo:options:)`
+
+  ```swift
+  func postNotificationName(_ name: NSNotification.Name, object: String?, userInfo: [AnyHashable : Any]? = nil, options: DistributedNotificationCenter.Options = [])
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/suspended`
+
+  ```swift
+  var suspended: Bool { get set }
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/options`
+
+  ```swift
+  struct Options
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/centertype`
+
+  ```swift
+  struct CenterType
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/suspensionbehavior`
+
+  ```swift
+  enum SuspensionBehavior
+  ```
+
+- Mac Catalyst 13.0+, macOS 10.0+ · `foundation/distributednotificationcenter/init(fortype:)`
+
+  ```swift
+  init(forType notificationCenterType: DistributedNotificationCenter.CenterType)
+  ```
+
+## default()
+
+`foundation/distributednotificationcenter/default()` · Mac Catalyst 13.0+, macOS 10.0+
+
+```swift
+class func `default`() -> DistributedNotificationCenter
+```
+
+## postNotificationName(_:object:userInfo:deliverImmediately:)
+
+`foundation/distributednotificationcenter/postnotificationname(_:object:userinfo:deliverimmediately:)` · Mac Catalyst 13.0+, macOS 10.0+
+
+```swift
+func postNotificationName(_ name: NSNotification.Name, object: String?, userInfo: [AnyHashable : Any]? = nil, deliverImmediately: Bool)
+```
