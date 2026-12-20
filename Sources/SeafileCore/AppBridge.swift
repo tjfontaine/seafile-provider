@@ -231,7 +231,7 @@ public struct RoutingTransport: DetachableTransport {
     }
     public var detaches: Bool { (bulk as? any DetachableTransport)?.detaches ?? false }
     public func settleEarlier(key: String) async { await (bulk as? any DetachableTransport)?.settleEarlier(key: key) }
-    public func cancelDetached(key: String) { (bulk as? any DetachableTransport)?.cancelDetached(key: key) }
+    public func cancelDetached(key: String) async { await (bulk as? any DetachableTransport)?.cancelDetached(key: key) }
     public func uploadLanded(key: String) { (bulk as? any DetachableTransport)?.uploadLanded(key: key) }
 
     public func send(_ r: HTTPRequest) async throws -> HTTPResponse {

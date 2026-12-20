@@ -545,6 +545,25 @@ early. The extension keeps everything else:
   - "taken back from the app"
 
   The fallback's chunk-directory lines (counts only) stay.
+- **Abandoned upload sessions (schema 13).** On the trial Mac (28d4056), an `rm` mid-upload sent nothing
+  more, but the server logged no DELETE of the session. Its data stays in a temporary file on the server
+  until a DELETE or the 24 h expiry. From the code, there are two ways the one-shot, best-effort DELETE
+  could be lost:
+  - The server runs a DELETE under the session's lock, behind a PUT still streaming. `cancelDetached` ran
+    before the startup scan had found the chunk an earlier launch left in flight, so that chunk went on
+    holding the lock while the DELETE waited, and the launch could end before the server answered.
+  - Its outcome was never logged or retried.
+
+  Superseded writes also dropped their session without any DELETE. Now:
+  - Every session a closed write leaves is recorded in `abandoned_sessions` first, then DELETEd. This
+    covers delete, trash, a rename that restarts a create, a superseded write, other content, a taken name,
+    a changed file, and any entry closed with a session.
+  - The record goes only when the server answers that the session is gone (2xx or 404).
+  - Sessions still recorded are retried at each extension start (recovery) and every minute in the app.
+    After 26 h the record is dropped, since the server has expired the session by then.
+  - `cancelDetached` waits for the startup scan.
+  - Public lines: "upload session dropped on the server" and "upload session not dropped yet (try N);
+    retried later".
 - **What is not done.**
   - The fallback doesn't chain the next chunk from "detached chunk ended with no call waiting": that would
     put the source file, the session and the token into the transport, which isn't a small change, and
@@ -571,6 +590,8 @@ early. The extension keeps everything else:
   open, with no "database is locked" in either log.
 - That a landing shows in Finder promptly: the app's working-set signal, then the extension's "uploaded by
   the app; finished here".
+- `rm` mid-upload, in the app and in the fallback: "upload session dropped on the server" in the log, a
+  DELETE of the session in the server's log, and no session data left on the server.
 
 ## App and extension
 

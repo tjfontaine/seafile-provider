@@ -26,6 +26,10 @@ import Testing
             var failPuts = 0, failUnreachable = false
             /// Larger PUT bodies are refused with 413 chunk_too_large (the server's upload_session_max_chunk)
             var maxChunk: Int?
+            /// The next this many DELETEs get no answer (a launch ended, a connection cut)
+            var failDeletes = 0
+            /// Sessions with a PUT under way: the server runs a DELETE under the same lock, after it
+            var putting: Set<String> = []
             var deleted: [(id: String, token: String)] = []
             var unhandled: [String] = []
         }
@@ -95,7 +99,8 @@ import Testing
                 if let m = with({ $0.maxChunk }), body.count > m { // refused before any byte is read
                     return HTTPResponse(status: 413, body: Data(#"{"error_code":"chunk_too_large"}"#.utf8))
                 }
-                with { $0.putsStarted += 1 }
+                with { $0.putsStarted += 1; $0.putting.insert(sid) }
+                defer { with { _ = $0.putting.remove(sid) } }
                 do {
                     while with({ $0.holdFrom.map { off >= $0 } ?? false }) { try await Task.sleep(for: .milliseconds(10)) } // cancellable, as a real PUT is
                 } catch { with { $0.putsCancelled += 1 }; throw error }
@@ -110,7 +115,12 @@ import Testing
                     return Self.ok(Self.view(sid, s))
                 }
             case "DELETE":
-                with { $0.deleted.append((sid ?? "", token)); if let sid { $0.sessions[sid] = nil } }
+                while with({ st in sid.map { st.putting.contains($0) } ?? false }) { try await Task.sleep(for: .milliseconds(5)) }
+                if with({ st -> Bool in guard st.failDeletes > 0 else { return false }; st.failDeletes -= 1; return true }) {
+                    throw SeafileError.unreachable(["seafile.example.org"])
+                }
+                guard let sid, with({ $0.sessions[sid] }) != nil else { return HTTPResponse(status: 404) }
+                with { $0.deleted.append((sid, token)); $0.sessions[sid] = nil }
                 return HTTPResponse(status: 200)
             default: return HTTPResponse(status: 405)
             }
@@ -245,6 +255,37 @@ import Testing
             #expect(env.server.with { $0.putsStarted } == 1, "no PUT after the delete")
             let log = await e.diagnostics.recent().compactMap(\.publicText)
             #expect(log.contains { $0.contains("stopped: its item was deleted (not sent)") }, "\(log)")
+        }
+    }
+
+    // the DELETE of the session is lost (no answer): it is recorded and sent again at the next start
+    // until the server has the session no more; nothing is left on the server
+    @Test func aLostSessionDeleteIsRetried() async throws {
+        try await Self.withEnv { env in
+            let e = env.engine
+            env.server.with { $0.holdFrom = 0; $0.failDeletes = 1 }
+            let item = try await e.create(in: .library(repo), name: "film.mov", isDirectory: false, stagedFile: try env.stage(Self.big), mtime: nil,
+                                          template: "tmpl-lost", background: true)
+            try await env.waitFor("the first PUT") { env.server.with { $0.putsStarted } >= 1 }
+            #expect(try await e.delete(item.id, baseContentVersion: item.contentVersion))
+            #expect(env.server.with { $0.sessions.count } == 1, "the DELETE got no answer")
+            #expect(try await e.store.abandonedSessions().count == 1)
+            await e.recoverJournal() // the next start
+            #expect(env.server.with { $0.sessions.isEmpty && $0.deleted.count == 1 })
+            #expect(try await e.store.abandonedSessions().isEmpty)
+            let log = await e.diagnostics.recent().compactMap(\.publicText)
+            #expect(log.contains("upload session not dropped yet (try 1); retried later") && log.contains("upload session dropped on the server"), "\(log)")
+            await e.recoverJournal()
+            #expect(env.server.with { $0.deleted.count } == 1, "once gone, not asked again")
+        }
+    }
+
+    // a session already gone on the server (expired) counts as dropped
+    @Test func aSessionAlreadyGoneIsDropped() async throws {
+        try await Self.withEnv { env in
+            try await env.engine.store.addAbandonedSession("no-such-session", repo: repo, dir: "/", update: false)
+            await env.engine.recoverJournal()
+            #expect(try await env.engine.store.abandonedSessions().isEmpty)
         }
     }
 

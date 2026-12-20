@@ -29,6 +29,10 @@ public struct SessionResume: Sendable {
     public var detach: DetachHint?
     /// Told (offset, size) when a session is continued from a non-zero offset: how far a reaped upload got.
     public var resumed: (@Sendable (Int64, Int64) async -> Void)?
+    /// Called instead of a one-shot DELETE when the upload drops its session (other content, the name
+    /// taken, the file changed): the engine records it and DELETEs it until the server has it no more
+    /// (AbandonedSessions). nil: the DELETE is tried once.
+    public var abandon: (@Sendable (String) async -> Void)?
     /// Chunks as large as the server takes (64 MiB, halved on 413), in memory: the app's uploads, which
     /// have no extension memory limit. The extension keeps 8 MiB.
     public var largeChunks = false
@@ -100,7 +104,7 @@ extension SeafileClient {
             do { view = UploadSessionView(try json(try await session("GET", url, id: id)) as? [String: Any]) }
             catch UploadSessionError.noSession { view = nil }
             if let v = view, v.size != source.size { // not this content: drop it
-                _ = try? await session("DELETE", url, id: v.sessionID)
+                await drop(v.sessionID, url, resume)
                 view = nil
             }
         }
@@ -157,11 +161,11 @@ extension SeafileClient {
         let done: [String: Any]?
         do { done = try json(try await session("POST", url.appendingPathComponent("commit"), id: v.sessionID)) as? [String: Any] }
         catch UploadSessionError.nameTaken {
-            _ = try? await session("DELETE", url, id: v.sessionID) // its data goes; the caller sends another way
+            await drop(v.sessionID, url, resume) // its data goes; the caller sends another way
             await resume.record(nil)
             throw UploadSessionError.nameTaken
         } catch SeafileError.conflict(let cur) {
-            _ = try? await session("DELETE", url, id: v.sessionID) // changed on the server: this session is spent
+            await drop(v.sessionID, url, resume) // changed on the server: this session is spent
             await resume.record(nil)
             throw SeafileError.conflict(serverFileID: cur)
         }
@@ -174,9 +178,59 @@ extension SeafileClient {
 
     /// Cancels a session (its data is removed on the server); best effort. `update`: a session made through
     /// the update link (an edit), cancelled through the same kind of link.
-    func cancelUploadSession(_ repo: RepoID, dir: String, id: String, update: Bool = false) async {
-        (transport as? any DetachableTransport)?.cancelDetached(key: DetachedTransfer.key(sessionID: id)) // its chunk in flight too
-        guard let link = try? await link(update ? "update" : "upload", repo, dir), let url = Self.sessionURL(link) else { return }
-        _ = try? await session("DELETE", url, id: id)
+    /// True when the server has the session no more (cancelled now, or already gone); false when it could
+    /// not be asked or refused for now (a commit under way): the caller tries again later.
+    @discardableResult
+    func cancelUploadSession(_ repo: RepoID, dir: String, id: String, update: Bool = false) async -> Bool {
+        // its chunk in flight first: the server runs a DELETE under the session's lock, behind a PUT
+        await (transport as? any DetachableTransport)?.cancelDetached(key: DetachedTransfer.key(sessionID: id))
+        guard let link = try? await link(update ? "update" : "upload", repo, dir), let url = Self.sessionURL(link) else { return false }
+        return await deleteSession(url, id: id)
+    }
+
+    func deleteSession(_ url: URL, id: String) async -> Bool {
+        do { _ = try await session("DELETE", url, id: id); return true }
+        catch UploadSessionError.noSession { return true }
+        catch { return false }
+    }
+
+    private func drop(_ id: String, _ url: URL, _ resume: SessionResume) async {
+        if let abandon = resume.abandon { await abandon(id) } else { _ = await deleteSession(url, id: id) }
+    }
+}
+
+/// Upload sessions a closed write leaves on the server (a delete or trash mid-upload, a rename that
+/// restarts a create, a superseded write, other content or a taken name). The server keeps a session's
+/// data as a temporary file until it is DELETEd or expires (24 h), so each is recorded first
+/// (`abandoned_sessions`) and DELETEd until the server has it no more: now, then at each start of the
+/// extension and every minute in the app. A one-shot DELETE could be lost: a launch ended before it went,
+/// or it waited on the server's session lock behind a chunk still in flight and was cut off.
+public enum AbandonedSessions {
+    public static func abandon(_ id: String, repo: RepoID, dir: String, update: Bool, client: SeafileClient, store: StateStore,
+                               diagnostics: Diagnostics) async {
+        try? await store.addAbandonedSession(id, repo: repo, dir: dir, update: update)
+        await attempt(StateStore.AbandonedSession(sessionID: id, repo: repo, dir: dir, update: update, since: Date(), tries: 0),
+                      client: client, store: store, diagnostics: diagnostics)
+    }
+
+    /// Every recorded session, oldest first (at most `limit` a round).
+    public static func sweep(client: SeafileClient, store: StateStore, diagnostics: Diagnostics, limit: Int = 20) async {
+        for s in ((try? await store.abandonedSessions()) ?? []).prefix(limit) {
+            if Task.isCancelled { return }
+            await attempt(s, client: client, store: store, diagnostics: diagnostics)
+        }
+    }
+
+    static func attempt(_ s: StateStore.AbandonedSession, client: SeafileClient, store: StateStore, diagnostics: Diagnostics) async {
+        if await client.cancelUploadSession(s.repo, dir: s.dir, id: s.sessionID, update: s.update) {
+            try? await store.removeAbandonedSession(s.sessionID)
+            await diagnostics.log(.info, "write", "upload session dropped on the server", public: "upload session dropped on the server")
+        } else {
+            try? await store.abandonedSessionTried(s.sessionID)
+            // after a day the server has expired it anyway
+            if Date().timeIntervalSince(s.since) > 26 * 3600 { try? await store.removeAbandonedSession(s.sessionID) }
+            await diagnostics.log(.info, "write", "upload session not dropped yet (try \(s.tries + 1)); retried later",
+                                  public: "upload session not dropped yet (try \(s.tries + 1)); retried later")
+        }
     }
 }

@@ -166,6 +166,12 @@ extension SyncEngine {
         await diagnostics.log(.info, "write", "the app let go of an upload", public: "write \(Self.opTag(opID)) taken back from the app")
     }
 
+    /// Drops an upload session this write leaves on the server, durably (AbandonedSessions).
+    func abandonSession(_ sid: String, _ e: JournalEntry) async {
+        await AbandonedSessions.abandon(sid, repo: e.repo, dir: OperationExecutor.split(e.path).dir, update: e.kind == .modify,
+                                        client: client, store: store, diagnostics: diagnostics)
+    }
+
     /// Where early answers stage detached chunks (the runtime: the App Group container).
     public func setChunkDirectory(_ url: URL?) { chunkDirectory = url }
 
@@ -256,7 +262,7 @@ extension SyncEngine {
         while executing.contains(w.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
         guard var e = try await store.journalEntry(w.opID), [.pending, .sent, .failed].contains(e.state) else { return nil }
         if let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec { try await finish(&e, out); return nil }
-        if let sid = e.uploadSession { await client.cancelUploadSession(e.repo, dir: dir, id: sid) }
+        if let sid = e.uploadSession { await abandonSession(sid, e) }
         map.release(repo: e.repo, path: e.path)
         let from = e.path
         e.repo = repo; e.path = path; e.uploadSession = nil

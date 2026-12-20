@@ -45,6 +45,7 @@ public actor UploadAgent {
     var notBefore: [String: (at: ContinuousClock.Instant, wait: Duration)] = [:]
     let sentBytes = SentCounters()
     var stopped = false
+    var sweptAt: ContinuousClock.Instant?
 
     public init(client: SeafileClient, store: StateStore, deviceName: String, owner: String = "app:" + UUID().uuidString.lowercased(),
                 limit: Int = 2, diagnostics: Diagnostics = Diagnostics()) {
@@ -55,6 +56,7 @@ public actor UploadAgent {
     /// Called after each landing (the app signals the working set, so the extension finishes it).
     public func setOnLanded(_ f: (@Sendable () async -> Void)?) { onLanded = f }
     func setTimings(renew: Duration, retry: Duration) { renewEvery = renew; retryBase = retry }
+    func setSweptAt(_ t: ContinuousClock.Instant?) { sweptAt = t }
 
     /// Whether an app agent is running uploads for this store (the extension leaves writes answered early to it).
     public static func appIsRunning(_ store: StateStore, now: Date = Date()) async -> Bool {
@@ -69,6 +71,11 @@ public actor UploadAgent {
         if heartbeatAt.map({ now.timeIntervalSince($0) >= Self.heartbeatEvery }) ?? true {
             try? await store.setMeta(Self.heartbeatKey, String(now.timeIntervalSinceReferenceDate))
             heartbeatAt = now
+        }
+        // sessions closed writes left on the server, every minute (the extension sweeps at its starts)
+        if sweptAt.map({ ContinuousClock.now - $0 >= .seconds(60) }) ?? true {
+            sweptAt = .now
+            await AbandonedSessions.sweep(client: client, store: store, diagnostics: diagnostics)
         }
         guard runs.count < limit, let open = try? await store.journal(states: [.pending, .sent]) else { return }
         let leases = (try? await store.uploadLeases()) ?? [:]
@@ -153,6 +160,10 @@ public actor UploadAgent {
         if executor.features.uploadSessions {
             var resume = SessionResume(sessionID: e.uploadSession) { sid in try? await store.setUploadSession(id, sid) }
             resume.largeChunks = true // the app has no extension memory limit: as large as the server takes
+            let (dir, _) = OperationExecutor.split(e.path), repo = e.repo, update = e.kind == .modify, client = self.client
+            resume.abandon = { sid in
+                await AbandonedSessions.abandon(sid, repo: repo, dir: dir, update: update, client: client, store: store, diagnostics: diagnostics)
+            }
             resume.resumed = { offset, size in
                 await diagnostics.log(.info, "upload", "\(kind) continues at \(offset) of \(size) bytes",
                                       public: "write \(tag) \(kind) continues at \(offset) of \(size) bytes")

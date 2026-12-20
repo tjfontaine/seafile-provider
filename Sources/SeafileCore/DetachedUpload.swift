@@ -54,7 +54,7 @@ public protocol DetachableTransport: HTTPTransport {
     /// start), or after a bound: the next chunk is sent from the server's offset after it, never beside it.
     func settleEarlier(key: String) async
     /// Cancels this session's transfers in flight (its item was deleted; the session is being cancelled).
-    func cancelDetached(key: String)
+    func cancelDetached(key: String) async
     /// The session's upload was committed (the transport may log what is left in its chunk directory).
     func uploadLanded(key: String)
 }

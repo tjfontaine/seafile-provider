@@ -123,7 +123,10 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
         await detachedTasks.waitUntilIdle(key: key, timeout: .seconds(600))
     }
 
-    func cancelDetached(key: String) {
+    func cancelDetached(key: String) async {
+        // after the startup scan: a chunk an earlier launch left is known only then (an rm that starts the
+        // extension came before it, and its chunk went on holding the session's lock on the server)
+        await ready.value
         let n = detachedTasks.cancel(key: key), u = ChunkFiles.usage(chunks)
         // a cancelled chunk's file goes when its task reports the end, just after this line
         log.notice("upload cancelled: \(n, privacy: .public) detached chunk(s) cancelled; chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")

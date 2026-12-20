@@ -57,7 +57,7 @@ import Testing
 
         func uploadLanded(key: String) { state.withLock { $0.landed.append(key) } }
 
-        func cancelDetached(key: String) {
+        func cancelDetached(key: String) async {
             for d in state.withLock({ $0.daemons.values.filter { $0.key == key } }) { d.task?.cancel() }
         }
     }

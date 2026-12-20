@@ -191,6 +191,23 @@ import Testing
         }
     }
 
+    // rm while the app uploads, its DELETE lost: the app's sweep drops the session on the server
+    @Test func theAppSweepsSessionsLeftOnTheServer() async throws {
+        try await Self.withEnv { env in
+            await env.agent.tick()
+            env.server.with { $0.holdFrom = 0; $0.failDeletes = 1 }
+            let item = try await env.create(template: "tmpl-sweep")
+            try await env.waitFor("the app's PUT") { env.server.with { $0.putsStarted } == 1 }
+            #expect(try await env.engine.delete(item.id, baseContentVersion: item.contentVersion))
+            #expect(env.server.with { $0.sessions.count } == 1)
+            await env.agent.setSweptAt(nil)
+            await env.agent.tick()
+            #expect(env.server.with { $0.sessions.isEmpty })
+            #expect(try await env.engine.store.abandonedSessions().isEmpty)
+            #expect(env.server.with { $0.commits } == 0)
+        }
+    }
+
     @Test func leasesAreExclusive() async throws {
         let s = try StateStore(path: nil)
         let now = Date()

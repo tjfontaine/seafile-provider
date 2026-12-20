@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 12
+    public static let schemaVersion: Int64 = 13
     /// The oldest schema that can safely open a store this build writes. Every change so far is additive
     /// (new tables and nullable columns an older build ignores), so any build can open it: this stays 1
     /// until a change an older build would misread, which then raises it to that change's version.
@@ -131,6 +131,9 @@ public actor StateStore {
         // "Uploads run by the app", ARCHITECTURE.md). A table of its own: journal rows are written whole
         // (INSERT OR REPLACE), which would reset lease columns. An older build doesn't read it.
         try db.exec("CREATE TABLE IF NOT EXISTS upload_leases(op_id TEXT PRIMARY KEY, owner TEXT NOT NULL, until REAL NOT NULL, handoff TEXT)")
+        // v13: abandoned_sessions, upload sessions a closed write left on the server, DELETEd until the
+        // server has them no more (their data is a temporary file there until then)
+        try db.exec("CREATE TABLE IF NOT EXISTS abandoned_sessions(session_id TEXT PRIMARY KEY, repo TEXT NOT NULL, dir TEXT NOT NULL, update_link INTEGER NOT NULL, since REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0)")
         // an older build never lowers the markers a newer one wrote (rollback: the newer build reopens it
         // with its own additions intact, and an older build after that still sees what it needs)
         try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?)", [.text(String(max(schemaVersion, before.schema ?? 0)))])
@@ -405,6 +408,33 @@ public actor StateStore {
     public func journalEntry(_ id: String) throws -> JournalEntry? {
         try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))
     }
+    // MARK: abandoned upload sessions
+
+    public struct AbandonedSession: Sendable, Equatable {
+        public var sessionID: String, repo: RepoID, dir: String, update: Bool, since: Date, tries: Int
+    }
+
+    public func addAbandonedSession(_ id: String, repo: RepoID, dir: String, update: Bool, now: Date = Date()) throws {
+        try db.query("INSERT OR IGNORE INTO abandoned_sessions(session_id, repo, dir, update_link, since, tries) VALUES(?, ?, ?, ?, ?, 0)",
+                     [.text(id), .text(repo.value), .text(dir), .int(update ? 1 : 0), .double(now.timeIntervalSinceReferenceDate)])
+    }
+
+    public func abandonedSessions() throws -> [AbandonedSession] {
+        try db.query("SELECT session_id, repo, dir, update_link, since, tries FROM abandoned_sessions ORDER BY since").compactMap { r in
+            guard let id = r[0].text, let repo = r[1].text.flatMap(RepoID.init), let dir = r[2].text else { return nil }
+            return AbandonedSession(sessionID: id, repo: repo, dir: dir, update: (r[3].int ?? 0) != 0,
+                                    since: Date(timeIntervalSinceReferenceDate: r[4].doubleValue), tries: Int(r[5].int ?? 0))
+        }
+    }
+
+    public func removeAbandonedSession(_ id: String) throws {
+        try db.query("DELETE FROM abandoned_sessions WHERE session_id=?", [.text(id)])
+    }
+
+    public func abandonedSessionTried(_ id: String) throws {
+        try db.query("UPDATE abandoned_sessions SET tries=tries+1 WHERE session_id=?", [.text(id)])
+    }
+
     // MARK: upload leases (two processes: the app and the extension)
 
     /// One write's lease: who uploads it, until when, and what the other side asked or was told.

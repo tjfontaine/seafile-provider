@@ -1006,6 +1006,8 @@ public actor SyncEngine {
             // the system has (the system is told the transfer is that item's)
             let detach = e.answeredEarly ? chunkDirectory.map { DetachHint(directory: $0, itemID: e.itemID) } : nil
             c.uploadSession = SessionResume(sessionID: e.uploadSession, detach: detach) { [weak self] id in await self?.recordUploadSession(op, id) }
+            let entry = e
+            c.uploadSession?.abandon = { [weak self] sid in await self?.abandonSession(sid, entry) }
             let kind = e.kind.rawValue, diagnostics = self.diagnostics
             c.uploadSession?.resumed = { offset, size in
                 await diagnostics.log(.info, "write", "\(kind) continues at \(offset) of \(size) bytes",
@@ -1203,6 +1205,8 @@ public actor SyncEngine {
     /// is written in the same transaction as the items (review finding 32).
     func closed(_ e: JournalEntry, removeStaged: Bool) async throws {
         try? await store.dropUploadLease(e.opID) // whoever held it: the write is over
+        // closed with a session still open on the server (a commit clears it): it is dropped there
+        if e.state != .done, let sid = e.uploadSession { await abandonSession(sid, e) }
         if e.kind == .createFile || e.kind == .createDirectory { map.release(repo: e.repo, path: e.path) }
         map.unexpect(e.itemID, fileID: e.expectedFileID)
         let stillOpen = try await store.journal(states: Self.openStates).contains { $0.itemID == e.itemID && $0.opID != e.opID }
@@ -1315,6 +1319,7 @@ public actor SyncEngine {
                 continue
             }
             old.state = .cancelled; old.lastError = "superseded by \(e.opID)"; old.updated = Date()
+            if let sid = old.uploadSession { await abandonSession(sid, old); old.uploadSession = nil }
             if old.kind == .createFile || old.kind == .createDirectory { map.release(repo: old.repo, path: old.path) }
             map.unexpect(old.itemID, fileID: old.expectedFileID)
             superseded.append(old)
@@ -1525,7 +1530,7 @@ public actor SyncEngine {
         }
         // an upload session the server holds for it goes too: its bytes are never committed (246)
         if let sid = e.uploadSession {
-            await client.cancelUploadSession(e.repo, dir: OperationExecutor.split(e.path).dir, id: sid, update: e.kind == .modify)
+            await abandonSession(sid, e)
             e.uploadSession = nil
         }
         e.state = .cancelled; e.lastError = why; e.updated = Date()
@@ -1940,6 +1945,7 @@ public actor SyncEngine {
     /// Finishes writes interrupted by a crash or a kill. Call at extension start. Entries running now are
     /// left alone (review finding 5).
     public func recoverJournal() async {
+        await AbandonedSessions.sweep(client: client, store: store, diagnostics: diagnostics)
         await adoptLanded()
         guard let open = try? await store.journal(states: [.pending, .sent]) else { return }
         for e in open where !executing.contains(e.opID) {
