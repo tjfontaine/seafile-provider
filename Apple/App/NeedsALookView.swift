@@ -36,24 +36,62 @@ struct NeedsALookRow: View {
     let act: (NeedsALookItem.Action) -> Void
     @State private var confirming: NeedsALookItem.Action?
 
+    init(item: NeedsALookItem, accountName: String, act: @escaping (NeedsALookItem.Action) -> Void,
+         confirming: NeedsALookItem.Action? = nil) {
+        self.item = item
+        self.accountName = accountName
+        self.act = act
+        _confirming = State(initialValue: confirming)
+    }
+
+    /// What a button or menu item does: ask first when the action needs it, else act (finding 123).
+    private func choose(_ a: NeedsALookItem.Action) {
+        if item.confirmation(for: a) != nil { confirming = a } else { act(a) }
+    }
+
+    private func actionButton(_ a: NeedsALookItem.Action) -> some View {
+        Button(a.title, role: a.isDestructive ? .destructive : nil) { choose(a) }
+            .accessibilityLabel(AccountSpeech.itemAction(a.title, file: item.speechSubject(accountName: accountName))) // finding 158
+            .accessibilityIdentifier(A11yID.NeedsALook.itemAction(item.id, action: a.rawValue))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(item.headline).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier(A11yID.NeedsALook.itemHeadline(item.id))
-            Text(item.locationLine(accountName: accountName)).font(.caption).secondaryText()
-                .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
-            // the kept copy's name, or what happens next (finding 122), at a readable size (finding 124)
-            if let d = item.detailLine { // never the raw server text (it stays in Diagnostics)
-                Text(d).font(.callout).secondaryText().fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(A11yID.NeedsALook.itemDetail(item.id))
-            }
-            HStack {
-                ForEach(item.actions, id: \.self) { a in
-                    Button(a.title, role: a.isDestructive ? .destructive : nil) {
-                        if item.confirmation(for: a) != nil { confirming = a } else { act(a) }
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: StatusPresentation.kindSymbol(item.kind))
+                .foregroundStyle(item.kind == .uploadFailed || item.kind == .deleteRefused ? Color.orange : Color.secondary)
+                .frame(width: 20) // symbols differ in width; keep the text column aligned
+                .accessibilityHidden(true) // the reason sentence says it in words
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.fileName).font(.headline).fixedSize(horizontal: false, vertical: true)
+                Text(item.locationLine(accountName: accountName)).font(.caption).secondaryText()
+                    .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
+                Text(item.headline).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(A11yID.NeedsALook.itemHeadline(item.id))
+                // the kept copy's name, or what happens next (finding 122), at a readable size (finding 124)
+                if let d = item.detailLine { // never the raw server text (it stays in Diagnostics)
+                    Text(d).font(.callout).secondaryText().fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(A11yID.NeedsALook.itemDetail(item.id))
+                }
+                HStack {
+                    if let first = item.actions.first {
+                        actionButton(first).buttonStyle(.bordered)
                     }
-                    .accessibilityLabel(AccountSpeech.itemAction(a.title, file: item.speechSubject(accountName: accountName))) // finding 158
-                    .accessibilityIdentifier(A11yID.NeedsALook.itemAction(item.id, action: a.rawValue))
+                    // one action: no empty "⋯" menu (Review Focus 4)
+                    if item.actions.count > 1 {
+                        Menu {
+                            ForEach(Array(item.actions.dropFirst()), id: \.self) { a in
+                                Button(a.title, role: a.isDestructive ? .destructive : nil) { choose(a) }
+                                    .accessibilityLabel(AccountSpeech.itemAction(a.title, file: item.speechSubject(accountName: accountName)))
+                                    .accessibilityIdentifier(A11yID.NeedsALook.itemAction(item.id, action: a.rawValue))
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.button)
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel("More Actions: \(item.fileName)")
+                        .help("More Actions: \(item.fileName)")
+                    }
                 }
             }
         }
@@ -61,9 +99,7 @@ struct NeedsALookRow: View {
         // a container, so each button stays its own element (finding 159a: in the List the row read as
         // one element and its Sign In… button couldn't be reached); the actions are also on the row
         .accessibilityElement(children: .contain)
-        .modifier(RowActions(item: item, accountName: accountName, run: { a in
-            if item.confirmation(for: a) != nil { confirming = a } else { act(a) }
-        }))
+        .modifier(RowActions(item: item, accountName: accountName, run: choose))
         .accessibilityIdentifier(A11yID.NeedsALook.item(item.id))
         // The action is the dialog's `presenting` data (finding 267, Mac VERIFY 136: the first real click on
         // Don't Upload closed the dialog without acting). Apple: the data "should not change after the
@@ -103,5 +139,12 @@ struct RowActions: ViewModifier {
 #Preview("Needs a Look – 30 rows") { NeedsALookView(model: PreviewData.crowded()) }
 #Preview("Row", traits: .sizeThatFitsLayout) {
     NeedsALookRow(item: PreviewData.everyLook[0], accountName: "Home") { _ in }.padding()
+}
+// encryptedLibrary has two actions, so the one-action item is the sign-in row
+#Preview("Row – one action", traits: .sizeThatFitsLayout) {
+    NeedsALookRow(item: .signIn(), accountName: "Home") { _ in }.padding()
+}
+#Preview("Row – confirming Don't Upload", traits: .sizeThatFitsLayout) {
+    NeedsALookRow(item: PreviewData.everyLook[2], accountName: "Photos", act: { _ in }, confirming: .dontUpload).padding()
 }
 #endif
