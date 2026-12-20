@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 9
+    public static let schemaVersion: Int64 = 10
     /// The oldest schema that can safely open a store this build writes. Every change so far is additive
     /// (new tables and nullable columns an older build ignores), so any build can open it: this stays 1
     /// until a change an older build would misread, which then raises it to that change's version.
@@ -116,6 +116,11 @@ public actor StateStore {
         // v9: journal.upload_session, the fork's upload session a write continues (finding 245)
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("upload_session")) {
             try db.exec("ALTER TABLE journal ADD COLUMN upload_session TEXT")
+        }
+        // v10: journal.answered_early, a large write the system was told was done before its upload
+        // finished ("Large uploads and cancellation", ARCHITECTURE.md); an older build reads it as 0
+        if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("answered_early")) {
+            try db.exec("ALTER TABLE journal ADD COLUMN answered_early INTEGER")
         }
         // an older build never lowers the markers a newer one wrote (rollback: the newer build reopens it
         // with its own additions intact, and an older build after that still sees what it needs)

@@ -1,9 +1,11 @@
 import Foundation
 
-/// When the app wakes an account's extension. Writes are journalled and the system is told they're done
-/// before the upload finishes, so the system doesn't know a write is still waiting: if the extension
-/// exits mid-upload (seen on the Mac: the app's launch restarted it, its recovery was cancelled 3 s later
-/// and it exited), nothing starts it again. The upload waited on the Mac until something else signalled
+/// When the app wakes an account's extension. Some journalled writes are ones the system no longer waits
+/// for: a large file's create or edit is answered before its upload finishes (UploadPolicy; before it,
+/// every createItem stayed open until the upload ended), and a write whose call died with the extension
+/// is still in the journal when the next start's recovery runs it. The system doesn't know
+/// such a write is still waiting: if the extension exits mid-upload (seen on the Mac: the app's launch
+/// restarted it, its recovery was cancelled 3 s later and it exited), nothing starts it again. The upload waited on the Mac until something else signalled
 /// the domain, and the update gate stayed shut. A running extension writes its status at least every
 /// 15 s, so waiting writes with an older status mean no extension is working on them. Signalling the
 /// working set starts it, and its start recovers the journal.

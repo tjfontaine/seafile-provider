@@ -120,7 +120,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
                     options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void) -> Progress {
-        let done = Unchecked(completionHandler), rt = runtime
+        let done = ItemReply(completionHandler), rt = runtime
         let name = itemTemplate.filename, parent = ItemID(itemTemplate.parentItemIdentifier)
         let type: UTType? = itemTemplate.contentType
         // public.directory, not public.folder: a package (.rtfd, Pages, .band, a Photos or iMovie library)
@@ -210,29 +210,36 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let file = body
                 let item = try await rt.track {
                     // as the system hands it over (259): a package only when its type says so or contents came
+                    // a large file is answered as soon as it is journalled, as not yet uploaded, and sent in the
+                    // background ("Large uploads and cancellation", ARCHITECTURE.md): an open createItem held
+                    // every fetch in the domain and the person's delete of the file; progress keeps counting
                     try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: file, mtime: mtime,
                                             template: template, systemPackage: isFolder ? ((type?.conforms(to: .package) ?? false) || url != nil) : nil,
-                                            progress: { n in progress.completedUnitCount += n })
+                                            background: true, progress: { n in progress.completedUnitCount += n })
                 }
                 if !local.isEmpty { try? await engine.setLocalMetadata(item.id, local) }
                 // Fields the server can't keep are reported as handled so the system stops retrying them.
                 done.value(FileProviderItem(await engine.item(item.id) ?? item), [], false, nil)
-                rt.log.notice("create answered: template \(template, privacy: .public) is \(item.id.raw, privacy: .public)")
+                rt.log.notice("create answered: template \(template, privacy: .public) is \(item.id.raw, privacy: .public)\(item.hasLocalChanges ? " (upload continues in the background)" : "", privacy: .public)")
                 rt.signalWorkingSetSoon()
             } catch {
                 rt.log.notice("create answered with an error: template \(template, privacy: .public) \(Redact.code(error), privacy: .public)")
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
             }
         }
-        // upload progress by bytes accepted (review finding 40)
-        progress.cancellationHandler = { t.cancel() }
+        // upload progress by bytes accepted (review finding 40). Cancelled before it was answered: the
+        // answer goes at once (Apple, createItem: "call the completion handler with (nil, [], NO,
+        // NSUserCancelledError) in the NSProgress cancellation handler"), and the task stops the upload,
+        // drops its session and closes the create. Answered early, the upload is the engine's: a cancel
+        // then changes nothing (the system has its answer; a delete of the file stops it).
+        progress.cancellationHandler = { done.cancelled(); t.cancel() }
         return progress
     }
 
     func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields,
                     contents newContents: URL?, options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void) -> Progress {
-        let done = Unchecked(completionHandler), rt = runtime
+        let done = ItemReply(completionHandler), rt = runtime
         let id = ItemID(item.itemIdentifier), name = item.filename, parent = ItemID(item.parentItemIdentifier)
         let changed = ItemFields(changedFields), base = version.contentVersion
         let mtime = flatten(item.contentModificationDate)
@@ -272,8 +279,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     // failOnConflict is checked against the server too, not only our map (finding 47)
                     upload = {
                         try await rt.track {
+                            // large: answered once journalled, sent in the background (as createItem)
                             try await engine.modifyContents(id, baseContentVersion: base, stagedFile: staged, mtime: mtime, failOnConflict: failOnConflict,
-                                                            progress: { n in progress.completedUnitCount += n })
+                                                            background: true, progress: { n in progress.completedUnitCount += n })
                         }
                     }
                 }
@@ -304,7 +312,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
             }
         }
-        progress.cancellationHandler = { t.cancel() }
+        // as createItem: answered at once when cancelled, and the edit is stopped and closed (the system
+        // sends it again); after an early answer a cancel changes nothing
+        progress.cancellationHandler = { done.cancelled(); t.cancel() }
         return progress
     }
 
@@ -409,3 +419,20 @@ final class TrashContainerItem: NSObject, NSFileProviderItem, @unchecked Sendabl
 
 /// `T??` from an optional protocol property (Objective-C optional requirement) flattened to `T?`.
 func flatten<T>(_ v: T??) -> T? { v ?? nil }
+
+/// createItem's and modifyItem's completion handler, called once: the Progress's cancellation handler
+/// answers NSUserCancelledError at once (Apple: "the extension is then expected to quickly call the
+/// completion handler"), and the task's own answer after that is dropped, as is a cancel after the
+/// answer went (a write answered early).
+final class ItemReply: @unchecked Sendable {
+    typealias Handler = (NSFileProviderItem?, NSFileProviderItemFields, Bool, (any Error)?) -> Void
+    private let handler: Handler
+    private let sent = Mutexed(false)
+    init(_ handler: @escaping Handler) { self.handler = handler }
+    var value: Handler { { [self] item, fields, fetch, error in send(item, fields, fetch, error) } }
+    func send(_ item: NSFileProviderItem?, _ fields: NSFileProviderItemFields, _ fetch: Bool, _ error: (any Error)?) {
+        guard !sent.with({ let was = $0; $0 = true; return was }) else { return }
+        handler(item, fields, fetch, error)
+    }
+    func cancelled() { send(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)) }
+}

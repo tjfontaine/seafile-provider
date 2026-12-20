@@ -122,6 +122,18 @@ public actor SyncEngine {
     var running: [String: Task<WriteOutcome, any Error>] = [:]
     /// Cancelled creates being settled now (one settlement each).
     var settling: Set<String> = []
+    /// Large writes the system was told were done before their upload finished, by item: shown as not
+    /// yet uploaded until they land ("Large uploads and cancellation", ARCHITECTURE.md). Rebuilt from
+    /// the journal at start.
+    var early: [ItemID: EarlyWrite] = [:]
+    /// Their background runs, by op id: cancelled by a delete of the item or by shutdown.
+    var backgroundRuns: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    /// At most this many background uploads at once; the rest wait their turn, journalled.
+    let backgroundLimiter = AsyncLimiter(2)
+    /// Files at least this large are answered early (UploadPolicy.backgroundThreshold; tests lower it).
+    var backgroundThreshold = UploadPolicy.backgroundThreshold
+    /// The first wait before a background upload that failed is tried again (tests shorten it).
+    var backgroundRetry: Duration = .seconds(15)
     /// Writes refused for quota whose recovery was already reported (finding 247): reported once.
     var quotaReported: Set<String> = []
     /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
@@ -142,6 +154,11 @@ public actor SyncEngine {
         for t in try await store.trashRecords() { trashed[t.id] = t }
         for k in try await store.trashKids() { trashKids[k.id] = k } // finding 177
         plainFolders = Set(((try? await store.meta(Self.plainFoldersKey)) ?? "").split(separator: ",").map { ItemID(raw: String($0)) })
+        // writes answered early and not yet landed: shown as the system was told, their paths held for them
+        for e in try await store.journal(states: Self.openStates) where e.answeredEarly {
+            early[e.itemID] = EarlyWrite(e)
+            if e.kind == .createFile { map.reserve(e.itemID, repo: e.repo, path: e.path) }
+        }
         await hideJunkOnce()
     }
 
@@ -211,6 +228,8 @@ public actor SyncEngine {
         shutDown = true
         recovery?.cancel()
         for t in syncing.values { t.cancel() }
+        // left pending: the next start's recovery continues them from the server's offset
+        for r in backgroundRuns.values { r.task.cancel() }
     }
 
     func source(_ repo: RepoID) -> RemoteDirectorySource {
@@ -281,6 +300,8 @@ public actor SyncEngine {
         // a package's version is its contents' (257): an edit inside changes it, so the system fetches it
         // again; the folder's own record is not updated when only something inside changes
         if isPackage(r) { item.contentVersion = packageVersion(r); item.isPackage = true }
+        // an edit the system was told was done (answered early): the version it was given, until it lands
+        if let w = early[r.id], w.kind == .modify { w.apply(to: &item) }
         return item
     }
 
@@ -302,6 +323,7 @@ public actor SyncEngine {
         if let repo = id.libraryRepo { return libraries[repo].flatMap { isVisible(repo) ? libraryItem($0) : nil } }
         // inside a package: not an item the system has (257)
         if let r = map.record(id) { return isVisible(r.repo) && packageAncestor(r) == nil && !isJunk(r) ? providerItem(r) : nil }
+        if let w = early[id], let i = earlyItem(w) { return i } // answered early, not on the server yet
         if let k = trashKid(id) { return isVisible(k.repo) ? trashChildItem(k) : nil } // finding 171
         return trashedRecord(id).flatMap { isVisible($0.repo) ? trashedItem($0) : nil } // finding 151
     }
@@ -324,7 +346,7 @@ public actor SyncEngine {
         guard id.libraryRepo != nil || map.record(id) != nil else { throw EngineError.noSuchItem(id) }
         // a package is a document: no children (257); nor has anything inside one
         if let r = map.record(id), isPackage(r) || packageAncestor(r) != nil { return [] }
-        return map.children(of: id).filter { !isJunk($0) }.map(providerItem)
+        return map.children(of: id).filter { !isJunk($0) }.map(providerItem) + earlyItems(in: id)
     }
 
     /// A library not synced yet: list the one folder being opened (one request) so Finder shows it at
@@ -362,7 +384,8 @@ public actor SyncEngine {
             let merged = (libs + ids).sorted { $0.raw < $1.raw }.prefix(limit - out.count)
             // the last page also carries what is in Finder's Trash: a re-enumeration (rescan, re-import)
             // that left them out made the system forget them (finding 160)
-            if merged.isEmpty { return (out + trashedItems() + trashedFolderContents(), nil) }
+            // and creates answered early: a re-enumeration without them would make the system delete them
+            if merged.isEmpty { return (out + trashedItems() + trashedFolderContents() + earlyItems(), nil) }
             for id in merged {
                 if let i = item(id) { out.append(i) }
                 cur = id.raw
@@ -374,6 +397,7 @@ public actor SyncEngine {
     /// Every known item (the working set's first enumeration).
     public func allItems() -> [ProviderItem] {
         visibleLibraries.map(libraryItem) + map.allRecords.filter { isVisible($0.repo) && packageAncestor($0) == nil && !isJunk($0) }.map(providerItem)
+            + earlyItems()
     }
 
     /// Libraries the person chose to hide, and encrypted ones (listed in Needs a look instead), are not shown.
@@ -998,6 +1022,8 @@ public actor SyncEngine {
         executing.insert(e0.opID)
         defer { executing.remove(e0.opID) }
         var e = await following(e0)
+        // answered early, the system has the file's own date: the server gets it too, on a relaunch as well
+        let mtime = mtime ?? (e.answeredEarly ? Self.modificationDate(e.stagedFile) : nil)
         e.state = .sent; e.attempts += 1; e.updated = Date()
         try await store.journalUpdate(e)
         onJournalChange?()
@@ -1168,6 +1194,12 @@ public actor SyncEngine {
         map.markDirty(e.itemID, stillOpen)
         try await persist(journal: [e])
         if removeStaged, let f = e.stagedFile { try? FileManager.default.removeItem(atPath: f) }
+        if early[e.itemID]?.opID == e.opID {
+            // answered early: the system hears how it ended through the working set, uploaded (the item as
+            // the server has it) or gone (dropped, or merged into another item)
+            early[e.itemID] = nil
+            try? await store.logChange(e.itemID)
+        }
     }
 
     func finish(_ e: inout JournalEntry, _ out: WriteOutcome) async throws {
@@ -1277,6 +1309,10 @@ public actor SyncEngine {
         map.markDirty(e.itemID)
         // the new entry, the ones it supersedes and the dirty mark: one transaction (review finding 32)
         try await persist(journal: superseded + [e])
+        for old in superseded where early[old.itemID]?.opID == old.opID {
+            early[old.itemID] = nil // answered early and superseded: the item is what the new write says
+            try? await store.logChange(old.itemID)
+        }
         for old in superseded { if let f = old.stagedFile, f != e.stagedFile { try? FileManager.default.removeItem(atPath: f) } }
     }
 
@@ -1298,11 +1334,15 @@ public actor SyncEngine {
     /// `systemPackage`: for a directory, whether the system hands it over as a package (its type conforms
     /// to com.apple.package, or contents came). False keeps it a folder whatever its name (259); nil: not
     /// said (tests, older callers), the name decides.
+    /// `background`: a file of at least `UploadPolicy.backgroundThreshold` is journalled and answered at
+    /// once, as not yet uploaded (`hasLocalChanges`), and sent in the background ("Large uploads and
+    /// cancellation", ARCHITECTURE.md); `progress` keeps counting its bytes.
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                       template: String? = nil, systemPackage: Bool? = nil, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+                       template: String? = nil, systemPackage: Bool? = nil, background: Bool = false,
+                       progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
                                         template: template, packageWithoutContents: isDirectory && stagedFile == nil && systemPackage == true,
-                                        progress: progress)
+                                        background: background, progress: progress)
         // the system hands a folder we keep as plain over as a package now: it is one again (269, the
         // filled photoslibrary after the 268 re-import), so its type and fetch follow the system
         if isDirectory, systemPackage == true, stagedFile != nil, plainFolders.remove(made.id) != nil {
@@ -1321,7 +1361,7 @@ public actor SyncEngine {
     }
 
     func createItem(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                    template: String?, packageWithoutContents: Bool = false,
+                    template: String?, packageWithoutContents: Bool = false, background: Bool = false,
                     progress: (@Sendable (Int64) -> Void)?) async throws -> ProviderItem {
         // The staged copy is ours from the call: removed on every throw before the journal holds it
         // (findings 49, 70), the top-level and junk refusals included.
@@ -1402,8 +1442,18 @@ public actor SyncEngine {
         var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
                              stagedFile: stagedFile, expectedFileID: expected)
         e.templateID = template
+        // a large file is answered now and sent in the background: only a plain file, at a name nothing
+        // known holds (else the answer could not be exact: a keep-both name, or another item's id)
+        let size = stagedFile.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value } ?? 0
+        e.answeredEarly = background && !isDirectory && stagedFile != nil && !PackageTree.isPackage(stagedFile)
+            && UploadPolicy.answersEarly(size: size, threshold: backgroundThreshold) && map.id(repo: repo, path: path) == nil
         try await begin(e)
         journaled = true
+        if e.answeredEarly {
+            await startEarly(e, mtime: mtime, progress: progress)
+            await noteOwner(id, template: template, kind: .contents)
+            return try item(id).orThrow(EngineError.noSuchItem(id))
+        }
         let out: WriteOutcome
         do { out = try await run(e, mtime: mtime, progress: progress) }
         catch where Self.isCancellation(error) {
@@ -1441,27 +1491,32 @@ public actor SyncEngine {
     /// A create the system cancelled: done if it landed on the server (it is there; nothing of the
     /// person's is deleted), otherwise cancelled and its staged copy removed, so no recovery sends it
     /// later. A replay of the create by the system starts afresh (finding 210).
+    /// Also an edit (modify) the system cancelled before it was answered (a): settled the same way, so
+    /// recovery never sends it after the system gave up on it; the system sends it again itself.
+    /// `failedToo`: a write that gave up is closed as well (the person deleted its item).
     @discardableResult
-    func settleCancelledCreate(_ opID: String, why: String = "cancelled by the system") async -> DroppedCreate {
-        guard !shutDown, !settling.contains(opID), var e = try? await store.journalEntry(opID), e.state == .pending || e.state == .sent,
-              !executing.contains(opID) else { return .none }
+    func settleCancelledCreate(_ opID: String, why: String = "cancelled by the system", failedToo: Bool = false) async -> DroppedCreate {
+        guard !shutDown, !settling.contains(opID), var e = try? await store.journalEntry(opID),
+              e.state == .pending || e.state == .sent || (failedToo && e.state == .failed),
+              [.createFile, .createDirectory, .modify].contains(e.kind), !executing.contains(opID) else { return .none }
         settling.insert(opID)
         defer { settling.remove(opID) }
         if let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec {
             try? await finish(&e, out)
             // the public line carries the op id only, no names (VERIFY checks read it, 246c)
-            await diagnostics.log(.info, "write", "\(e.path): create \(why) after it landed; kept",
-                                  public: "create \(Self.opTag(opID)) \(why) after it landed; kept")
+            await diagnostics.log(.info, "write", "\(e.path): \(e.kind.rawValue) \(why) after it landed; kept",
+                                  public: "\(e.kind == .modify ? "modify" : "create") \(Self.opTag(opID)) \(why) after it landed; kept")
             return .landed(e.itemID)
         }
         // an upload session the server holds for it goes too: its bytes are never committed (246)
         if let sid = e.uploadSession {
-            await client.cancelUploadSession(e.repo, dir: OperationExecutor.split(e.path).dir, id: sid)
+            await client.cancelUploadSession(e.repo, dir: OperationExecutor.split(e.path).dir, id: sid, update: e.kind == .modify)
             e.uploadSession = nil
         }
         e.state = .cancelled; e.lastError = why; e.updated = Date()
         try? await closed(e, removeStaged: true)
-        await diagnostics.log(.info, "write", "\(e.path): create \(why); not sent", public: "create \(Self.opTag(opID)) \(why); not sent")
+        let what = e.kind == .modify ? "modify" : "create"
+        await diagnostics.log(.info, "write", "\(e.path): \(what) \(why); not sent", public: "\(what) \(Self.opTag(opID)) \(why); not sent")
         return .notSent
     }
     static func opTag(_ opID: String) -> String { String(opID.prefix(12)) }
@@ -1491,16 +1546,14 @@ public actor SyncEngine {
         var result = DroppedCreate.none
         for e in entries where [.createFile, .createDirectory].contains(e.kind) {
             switch e.state {
-            case .pending, .sent:
-                running[e.opID]?.cancel()
-                while executing.contains(e.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
-                // settled here, or by the cancelled create's own caller at the same moment (finding 210's path)
-                await settleCancelledCreate(e.opID, why: "dropped: deleted before it finished")
-                while settling.contains(e.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
-                switch try? await store.journalEntry(e.opID)?.state {
-                case .cancelled?: if result == .none { result = .notSent }
-                case .done?: if await holds(template, e) { result = .landed(e.itemID) }
-                default: break
+            case .pending, .sent, .failed:
+                // a create that gave up stays the system's to retry, unless it was answered early (the
+                // system thinks it done): then the person's delete closes it
+                if e.state == .failed, !e.answeredEarly { break }
+                switch await stop(e.opID) {
+                case .notSent: if result == .none { result = .notSent }
+                case .landed: if await holds(template, e) { result = .landed(e.itemID) }
+                case .none: break
                 }
             case .done where Date().timeIntervalSince(e.updated) < Self.replayWindow:
                 if result == .none, map.record(e.itemID) != nil, await holds(template, e) { result = .landed(e.itemID) }
@@ -1580,11 +1633,21 @@ public actor SyncEngine {
     /// New content for a file. `baseContentVersion` is the version the system edited (from the item it
     /// gave us). With `failOnConflict` (macOS 26) a server version other than the base is reported
     /// (`ExecutorError.serverVersionConflict`) instead of keeping both; nothing is written then.
+    /// `background`: a file of at least `UploadPolicy.backgroundThreshold` is answered as soon as it is
+    /// journalled (Apple: modifyItem may complete before the upload finishes) and sent in the background;
+    /// never with `failOnConflict`, whose conflict must be the call's answer.
     public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?, failOnConflict: Bool = false,
-                               progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+                               background: Bool = false, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         var journaled = false
         defer { if !journaled { try? FileManager.default.removeItem(atPath: stagedFile) } }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
+        // new content for a create answered early that has not landed: it is sent instead; an edit
+        // answered early ends first (one write per item)
+        if early[id] != nil, map.record(id) == nil, let restarted = try await retargetEarly(id, stagedFile: stagedFile) {
+            journaled = true
+            return restarted
+        }
+        try await waitForEarly(id)
         if await junkWrite(id, "edit") { throw EngineError.excludedFromSync } // P0
         let r = try record(id)
         try checkWritable(r.repo)
@@ -1611,10 +1674,23 @@ public actor SyncEngine {
             await diagnostics.log(.info, "write", "\(r.path): not uploaded (Don't Upload was chosen for this version)")
             throw EngineError.excludedFromSync
         }
-        let e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
+        var e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
+        let size = (try? FileManager.default.attributesOfItem(atPath: stagedFile)[.size] as? NSNumber)?.int64Value ?? 0
+        e.answeredEarly = background && !failOnConflict && UploadPolicy.answersEarly(size: size, threshold: backgroundThreshold)
         try await begin(e)
         journaled = true
-        _ = try await run(e, mtime: mtime, failOnConflict: failOnConflict, progress: progress)
+        if e.answeredEarly {
+            await startEarly(e, mtime: mtime, progress: progress)
+            return try item(id).orThrow(EngineError.noSuchItem(id))
+        }
+        do { _ = try await run(e, mtime: mtime, failOnConflict: failOnConflict, progress: progress) }
+        catch where Self.isCancellation(error) {
+            // the system cancelled the edit (a): settled now, outside the cancelled task, so recovery never
+            // sends what the system gave up on; it sends the edit again itself (Apple: other errors retry)
+            let opID = e.opID
+            _ = await Task { await self.settleCancelledCreate(opID) }.value
+            throw error
+        }
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 
@@ -1638,6 +1714,18 @@ public actor SyncEngine {
         if NameRules.isJunk(newName), map.record(id) != nil {
             await diagnostics.log(.info, "write", "rename to a local-only name not sent", public: "rename of \(id.raw) to a local-only name not sent")
             throw EngineError.notAllowed(NameRules.junkRenameRefusal)
+        }
+        // an upload answered early (not on the server yet, or still sending): Move to Trash stops it; a
+        // create that never landed stays in Finder's Trash on this Mac only, as one moved there mid-create
+        // (finding 246); any other move waits for it to land (one write per item)
+        if let w = early[id] {
+            if toParent == .trash {
+                if await stopEarly(id) == .notSent, w.kind == .createFile { throw EngineError.excludedFromSync }
+            } else if let moved = try await retargetEarly(id, toParent: toParent, newName: newName) {
+                return moved // a create not landed yet: aimed at the new place, sent again from there
+            } else {
+                try await waitForEarly(id)
+            }
         }
         // Finder's Trash (finding 151): into it is Move to Trash, out of it is Put Back
         if isTrashed(id) {
@@ -1749,6 +1837,14 @@ public actor SyncEngine {
         // inside a trashed folder (finding 171): it goes with the folder; the server's trash keeps it
         if trashKid(id) != nil { trashKids[id] = nil; return true }
         if await junkWrite(id, "delete") { return true } // P0: local only; the server keeps its copy
+        // a write answered early still uploading: stopped, not waited for ("Large uploads and cancellation")
+        var base0 = baseContentVersion
+        if let w = early[id] {
+            let stopped = await stopEarly(id)
+            if w.kind == .createFile, stopped == .notSent || map.record(id) == nil { return true } // nothing on the server
+            // an edit stopped: the server keeps the version it had, which is what is deleted
+            if stopped == .notSent, base0 == w.expected.map({ Data($0.hex.utf8) }) { base0 = nil }
+        }
         try await holdDeleteIfUnproven(id) // 269c
         let r = try record(id)
         // inside a package (an id an earlier build listed, 257): the system keeps packages as documents,
@@ -1759,7 +1855,7 @@ public actor SyncEngine {
             return true
         }
         try checkWritable(r.repo)
-        let base = r.entry.isDirectory ? nil : (baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))
+        let base = r.entry.isDirectory ? nil : (base0.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))
         if r.entry.isDirectory { try await settleInside(r) }
         let e = JournalEntry(kind: .delete, itemID: id, repo: r.repo, path: r.path, baseFileID: base)
         try await begin(e)
@@ -1773,6 +1869,8 @@ public actor SyncEngine {
     func settleInside(_ folder: ItemRecord) async throws {
         let prefix = nfc(folder.path) + "/"
         func inside(_ x: JournalEntry) -> Bool { x.repo == folder.repo && nfc(x.path).hasPrefix(prefix) }
+        // uploads answered early are stopped, not waited for: the person deleted them with the folder
+        for x in try await store.journal(states: Self.openStates) where inside(x) && x.answeredEarly { _ = await stop(x.opID) }
         while try await store.journal(states: Self.openStates).contains(where: { inside($0) && executing.contains($0.opID) }) {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 100_000_000)

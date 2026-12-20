@@ -30,6 +30,10 @@ public struct JournalEntry: Sendable, Equatable {
     public var failReason: WriteFailure?
     /// The fork's upload session this write is sending through (finding 245), so a retry continues it.
     public var uploadSession: String?
+    /// The system was told this write was done before its upload finished (a large file, "Large uploads
+    /// and cancellation" in ARCHITECTURE.md): the engine shows the item as not yet uploaded and finishes it
+    /// in the background, and recovery after a relaunch does too (schema 10).
+    public var answeredEarly = false
     public var isDirectory: Bool { kind == .createDirectory || kind == .modifyPackage || (kind != .createFile && kind != .modify && stagedFile == nil && baseFileID == nil) }
 
     public init(kind: Kind, itemID: ItemID, repo: RepoID, path: String, targetPath: String? = nil, targetRepo: RepoID? = nil,
@@ -41,14 +45,14 @@ public struct JournalEntry: Sendable, Equatable {
 
     /// The columns `row` fills, in its order. Named in every insert and select (rollback: a later build may
     /// add a column, and this build must still write and read the table, ARCHITECTURE.md "Updates").
-    static let columns = "op_id,kind,item_id,repo,path,target_path,base_fs_id,staged_file,expected_fs_id,state,attempts,created,updated,last_error,result_fs_id,result_name,target_repo,template_id,fail_reason,upload_session"
-    static let placeholders = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+    static let columns = "op_id,kind,item_id,repo,path,target_path,base_fs_id,staged_file,expected_fs_id,state,attempts,created,updated,last_error,result_fs_id,result_name,target_repo,template_id,fail_reason,upload_session,answered_early"
+    static let placeholders = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
 
     var row: [SQLiteDB.Value] {
         func t(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }
         return [.text(opID), .text(kind.rawValue), .text(itemID.raw), .text(repo.value), .text(path), t(targetPath), t(baseFileID?.hex),
                 t(stagedFile), t(expectedFileID?.hex), .text(state.rawValue), .int(Int64(attempts)), .double(created.timeIntervalSinceReferenceDate),
-                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue), t(uploadSession)]
+                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue), t(uploadSession), .int(answeredEarly ? 1 : 0)]
     }
 
     init?(row r: SQLiteDB.Row) {
@@ -63,6 +67,7 @@ public struct JournalEntry: Sendable, Equatable {
         templateID = r.count > 17 ? r[17].text : nil
         failReason = r.count > 18 ? r[18].text.flatMap(WriteFailure.init) : nil
         uploadSession = r.count > 19 ? r[19].text : nil
+        answeredEarly = r.count > 20 ? (r[20].int ?? 0) != 0 : false
     }
 }
 

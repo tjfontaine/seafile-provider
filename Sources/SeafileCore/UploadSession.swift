@@ -139,9 +139,10 @@ extension SeafileClient {
         return UploadResult(name: stored, fileID: fid, size: source.size, keptBoth: UploadResult.isKeptBoth(stored: stored, requested: name))
     }
 
-    /// Cancels a session (its data is removed on the server); best effort.
-    func cancelUploadSession(_ repo: RepoID, dir: String, id: String) async {
-        guard let link = try? await link("upload", repo, dir), let url = Self.sessionURL(link) else { return }
+    /// Cancels a session (its data is removed on the server); best effort. `update`: a session made through
+    /// the update link (an edit), cancelled through the same kind of link.
+    func cancelUploadSession(_ repo: RepoID, dir: String, id: String, update: Bool = false) async {
+        guard let link = try? await link(update ? "update" : "upload", repo, dir), let url = Self.sessionURL(link) else { return }
         _ = try? await session("DELETE", url, id: id)
     }
 }

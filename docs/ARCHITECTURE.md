@@ -169,7 +169,8 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    into the Trash, or a delete) is stopped wherever it runs, its upload session deleted on the server, and
    closed as not sent; one the server already finished is deleted as asked (246). macOS 27.4 sends
    neither: it holds the delete until the create finishes, so such a file goes to the server trash after
-   its upload (258).
+   its upload (258). A large file's create is answered before its upload, so its delete can arrive at
+   once and stop it ("Large uploads and cancellation").
    A failure a retry can't fix (quota, read-only, a name refused, too large) is final at once: one row in
    Needs a look. When the server has room again, the extension tells the system its insufficientQuota is
    resolved, since the system waits for that before it retries (247).
@@ -213,6 +214,128 @@ The two Macs still mint different identifiers; identifiers stay local to a domai
    pruned. Items an earlier build listed are reported deleted once (`junk_hidden`). A library the
    person doesn't own (api2/repos type other than "repo") is read-only in Finder, and journalled writes
    to it are not sent, unless Settings allows changes to it (`writableSharedLibraries`).
+
+## Large uploads and cancellation
+
+Reproduced on a trial Mac (macOS 27.4, scratch server, build c3170ff), 2026-12-20:
+
+1. While one of our createItem calls ran a 1 GB upload (upload-session PUTs), the system fetched no new
+   server item anywhere in the domain: a library made on the server meanwhile logged `force fetch: rule
+   fetchUnkown(lib:…) is busy`, then `job locked out of execution … by destination rules BlockedRuleError 1`,
+   and appeared 5 s after the extension was killed. The root's capabilities were ruled out by a control.
+2. After `rm` of the file being uploaded, PUTs went on every ~33 s for 4 minutes. We logged no cancel and
+   fileproviderd logged only fetch-metadata throttles for the item.
+
+### The path before this change (from the code)
+
+- **createItem stayed open until the upload ended.** The extension staged a clone, the engine hashed it
+  (`ContentHasher`), journalled a `createFile` entry and ran it inside the call (`create` → `run` →
+  `stoppable` → `OperationExecutor.execute` → `uploadInSession` on the fork, 8 MiB PUTs; the block path on a
+  stock server). The completion handler was called after the commit and `finish`. modifyItem with contents
+  was the same. `ExtensionWake`'s comment said the system is told writes are done before the upload
+  finishes; that was not true of any write (corrected: it is now true of large ones).
+- **Cancellation was wired, but only half.** The returned Progress's `cancellationHandler` cancelled the
+  call's Task; the executor's run is a child registered in `running`; `URLSessionTransport` and
+  `BackgroundTransport` cancel the request in flight; `uploadInSession` checks between PUTs. A cancelled
+  create was settled by createItem's catch (finding 210): done if it had landed, else its session DELETEd,
+  the entry closed as cancelled, the staged copy removed. A cancelled **edit was not settled**: `run` left
+  it pending and recovery sent it later. The completion handler went only after the settling requests,
+  not from the cancellation handler.
+- **Why `rm` did not stop it.** Nothing reached our code: no cancel of the Progress and no deleteItem (the
+  system holds a delete until the create ends, 258; the 246 path for a delete named by the template is
+  never called on 27.4). Hypothesis: the same per-item ordering in fileproviderd as bug 1.
+
+### What Apple documents
+
+From the `NSFileProviderReplicatedExtension.h` header comments (read from an iOS 18 SDK copy; the protocol
+is shared with macOS) and the DocC JSON for createItem, modifyItem, deleteItem and
+`NSFileProviderItemProtocol` (developer.apple.com/tutorials/data/documentation/fileprovider/…):
+
+- **modifyItem may complete early.** "The progress returned by modifyItem is expected to include the upload
+  progress if any, even if the provider chose to call the completion handler before the upload finishes.
+  For example, the provider might decide to call the completion handler as soon as the metadata have been
+  stored in a local database."
+- **createItem has no such sentence.** DocC calls its handler "a block that you call after uploading the
+  item to your remote storage", and the header says its progress "will be presented in the user interface
+  until the completion handler is called". But under File ownership: "The file at `url` is owned by the
+  system and is unlinked after the completion handler is called. If the extension wishes to keep access to
+  the content of file after calling the completion handler, it should clone the file in its container",
+  and under Atomicity changes are non-atomic by default ("can be observed … while the call is in
+  progress"). So answering createItem before the upload is anticipated, not stated. We do it as modifyItem
+  does; VERIFY-ON-MAC.
+- **stillPendingFields** is for fields not applied yet: "the system will attempt to modify the item later
+  by calling modifyItem with those fields". It is not used for contents: "The filename and contents fields
+  should be synced together", and since macOS 12 a returned set identical to the fields passed means the
+  fields "are not supported by the provider" and are not sent again until the item changes.
+- **isUploaded, isUploading, uploadingError** have one-line docs only ("has been uploaded to your remote
+  server", "is currently uploading", "an error that occurred while uploading"). Nothing says how the
+  system reacts to them. We report isUploaded false and isUploading true while the write is open (already
+  so from `hasLocalChanges`), and the item again through the working set when it lands. uploadingError is
+  not set yet: a write that gives up is a Needs a look row (follow-up).
+- **Cancellation**: "If the NSProgress returned by this method is cancelled, the extension should call the
+  completion handler with (nil, [], NO, NSUserCancelledError) in the NSProgress cancellation handler." The
+  system "will grant enough time to the extension to upload the file if content is passed to the call", but
+  "will interrupt the call if it stops making progress or if upload takes an unexpectedly long time … The
+  extension is then expected to quickly call the completion handler." DocC: "The system automatically calls
+  cancel() on the progress object when an error occurs."
+- **Concurrency**: per-domain limits for uploads (createItem and modifyItem with content,
+  `NSExtensionFileProviderUploadPipelineDepth`), downloads, metadata-only calls, and one working-set
+  enumeration at a time. Nothing documents that an open createItem holds fetches of other items; that is
+  fileproviderd's scheduler as observed.
+- **Delete while a create runs**: nothing documents a cancel of the createItem. deleteItem: "If the
+  deletion targets an item that is unknown from the extension … the extension should report a success."
+  The header guarantees a child's creation "is called after the creation of the parent completed".
+  Observed (258, and bug 2): 27.4 holds the delete until the create answers. Inference: only once
+  createItem has answered can the system name our item in a delete.
+- **Not documented**: whether the extension is kept running after a completion handler while the
+  returned progress is unfinished.
+
+### Design
+
+- **Answer large writes early** (`UploadPolicy.backgroundThreshold`, 64 MiB). Below it a file is sent in
+  about a minute even at 10 Mbit/s, and the call keeps its exact answer (keep-both name, merge into an
+  item already there). Only a plain file at a name no known item holds is answered early; folders,
+  packages, links and `failOnConflict` edits stay in the call. The answer is the item under our own id with
+  the template's name and parent, the content id the server will compute (`ContentHasher`), its size and
+  whole-second date, and `hasLocalChanges` (isUploaded false). An edit is answered with its new version,
+  never the old one while it uploads, which would make the system fetch the old content over the edit.
+- **Journalled and resumable.** The entry carries `answered_early` (schema 10). At start the engine lists
+  such items (`item`, `children`, the working set's last page, `changes`) and holds their paths, as it did
+  for the system's own creates. The upload runs on an engine task, at most two at once (`AsyncLimiter`),
+  through the same `run`, upload sessions and recovery as any write; the session id in the journal lets a
+  relaunch continue from the server's offset. When it lands, `finish` adopts the record under the same id
+  and the change log reports it uploaded (a keep-both copy reports the new name; a merge reports our id
+  deleted, its content being the other item's). The system retries a call that failed but not a write it
+  was told is done, so the engine retries: after 15 s, doubling to 5 minutes; an unreachable server does
+  not use up the entry's five attempts, other failures do. A write that gives up stays listed, not
+  uploaded, with its Needs a look row (Try Again); its local copy is never reported deleted.
+- **What stops it.** After the answer the system's Progress no longer controls the upload (the system has
+  its answer; a cancel then is a no-op). A delete or Move to Trash of the item stops it (`stop`): the task
+  and the request in flight are cancelled, the session DELETEd, the entry closed as cancelled, the staged
+  copy removed, and the delete is done (nothing is on the server); a create stopped by Move to Trash stays
+  in Finder's Trash on this Mac only, as in 246. A delete of a folder stops such uploads inside it instead of
+  waiting for them. A rename, move or new content of a create not landed yet aims it at the new name or
+  content and starts it again (`retargetEarly`; a session's name is fixed, so the session is dropped). A
+  rename or edit of an item whose large edit is uploading waits for it (one write per item, 191).
+  Shutdown cancels the task and leaves the entry pending for recovery.
+- **Cancellation before the answer (a).** createItem and modifyItem answer `NSUserCancelledError` from the
+  cancellation handler, once (`ItemReply`), and cancel the task. A cancelled create is settled as before
+  (210); a cancelled edit now is too: done if it landed, else its session DELETEd through the update link,
+  closed as cancelled, never re-sent by recovery (the system sends the edit again itself).
+- **Rollback.** A build before schema 10 reads the column as absent: its recovery finishes the upload, but
+  it does not list the item until it lands, so a working-set re-enumeration in that window could make the
+  system drop its local copy (it comes back from the server once the upload finishes).
+
+### Open (VERIFY-ON-MAC)
+
+- That an early answer releases the domain: fetches of new server items go on during a large upload.
+- That the system accepts a createItem answer whose item has isUploaded false, and does not fetch or
+  rewrite the local file when the working set later reports the same version uploaded.
+- That the extension keeps running after the answer while the upload runs; if not, the app's wake
+  (`ExtensionWake`, 60 s stale status, retried every 2 minutes) restarts it and recovery continues from
+  the server's offset.
+- That `rm` and Move to Trash of a file uploading in the background reach deleteItem or modifyItem at once.
+- That the system sends a modifyItem again after we answered its cancel with NSUserCancelledError.
 
 ## App and extension
 
