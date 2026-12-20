@@ -71,7 +71,8 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
                 }, cancel: { $0.cancel() })
             }
             let swept = ChunkFiles.sweep(chunks, keeping: detachedTasks.files, before: launched), kept = detachedTasks.count
-            if kept > 0 || swept > 0 { log.notice("start: \(kept, privacy: .public) detached chunk(s) still in flight, \(swept, privacy: .public) old chunk file(s) removed") }
+            let u = ChunkFiles.usage(chunks)
+            log.notice("start: \(kept, privacy: .public) detached chunk(s) still in flight, \(swept, privacy: .public) old chunk file(s) removed; chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")
         }
     }
 
@@ -109,8 +110,8 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
     func detach() {
         detaching.with { $0 = true }
         register.with { $0 = nil }
-        let n = detachedTasks.count
-        if n > 0 { log.notice("detach: \(n, privacy: .public) chunk(s) left in flight for the next launch") }
+        let n = detachedTasks.count, u = ChunkFiles.usage(chunks)
+        log.notice("detach: \(n, privacy: .public) chunk(s) left in flight for the next launch; chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")
     }
 
     func settleEarlier(key: String) async {
@@ -123,8 +124,14 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
     }
 
     func cancelDetached(key: String) {
-        let n = detachedTasks.cancel(key: key)
-        if n > 0 { log.notice("cancelled \(n, privacy: .public) detached chunk(s): the upload was stopped") }
+        let n = detachedTasks.cancel(key: key), u = ChunkFiles.usage(chunks)
+        // a cancelled chunk's file goes when its task reports the end, just after this line
+        log.notice("upload cancelled: \(n, privacy: .public) detached chunk(s) cancelled; chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")
+    }
+
+    func uploadLanded(key: String) {
+        let u = ChunkFiles.usage(chunks)
+        log.notice("upload landed: chunk dir \(u.files, privacy: .public) file(s), \(u.bytes, privacy: .public) bytes")
     }
 
     private func removeChunk(_ name: String) {

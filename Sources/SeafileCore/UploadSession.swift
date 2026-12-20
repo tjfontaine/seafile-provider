@@ -163,6 +163,7 @@ extension SeafileClient {
             throw SeafileError.conflict(serverFileID: cur)
         }
         await resume.record(nil)
+        detacher?.uploadLanded(key: DetachedTransfer.key(sessionID: v.sessionID))
         guard let fid = (done?["id"] as? String).flatMap(ObjectID.init) else { throw SeafileError.corrupt("commit answered no file id") }
         let stored = done?["name"] as? String ?? name
         return UploadResult(name: stored, fileID: fid, size: source.size, keptBoth: UploadResult.isKeptBoth(stored: stored, requested: name))

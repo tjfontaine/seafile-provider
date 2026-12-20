@@ -55,6 +55,12 @@ public protocol DetachableTransport: HTTPTransport {
     func settleEarlier(key: String) async
     /// Cancels this session's transfers in flight (its item was deleted; the session is being cancelled).
     func cancelDetached(key: String)
+    /// The session's upload was committed (the transport may log what is left in its chunk directory).
+    func uploadLanded(key: String)
+}
+
+public extension DetachableTransport {
+    func uploadLanded(key: String) {}
 }
 
 /// The chunk files: `root`/chunks/<account>/<key>-<offset>-<uuid>.chunk.
@@ -106,6 +112,18 @@ public enum ChunkFiles {
             if (try? FileManager.default.removeItem(at: f)) != nil { n += 1 }
         }
         return n
+    }
+
+    /// How many chunk files the directory holds and their total size: for the log, counts only (the
+    /// container itself isn't read on the Mac during checks).
+    public static func usage(_ directory: URL) -> (files: Int, bytes: Int64) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        var n = 0, b: Int64 = 0
+        for f in files where isChunkName(f.lastPathComponent) {
+            n += 1
+            b += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return (n, b)
     }
 
     /// Whether any chunk is waiting or in flight for this account (the app wakes the extension sooner).

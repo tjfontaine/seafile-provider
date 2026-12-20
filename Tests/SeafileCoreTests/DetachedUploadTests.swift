@@ -18,7 +18,7 @@ import Testing
     final class DetachingFake: DetachableTransport, @unchecked Sendable {
         let inner: Fake
         struct Daemon { var key: String; var item: ItemID?; var task: Task<HTTPResponse, any Error>? }
-        struct State { var daemons: [UUID: Daemon] = [:]; var detaching = false; var sent = 0; var items: [ItemID?] = [] }
+        struct State { var daemons: [UUID: Daemon] = [:]; var detaching = false; var sent = 0; var items: [ItemID?] = []; var landed: [String] = [] }
         let state = Mutex(State())
         init(_ inner: Fake) { self.inner = inner }
 
@@ -54,6 +54,8 @@ import Testing
                 do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
             }
         }
+
+        func uploadLanded(key: String) { state.withLock { $0.landed.append(key) } }
 
         func cancelDetached(key: String) {
             for d in state.withLock({ $0.daemons.values.filter { $0.key == key } }) { d.task?.cancel() }
@@ -132,6 +134,7 @@ import Testing
             #expect(env.server.with { $0.commits } == 1)
             #expect(env.server.with { $0.files["/film.mov"]?.id } == (try ContentHasher().hash(DataSource(Self.big)).fileID))
             #expect(env.chunkFiles().isEmpty)
+            #expect(env.transport.state.withLock { $0.landed.count } == 1, "told the upload landed (the transfer log's chunk-dir line)")
             let done = try #require(try await again.store.journal(states: JournalEntry.State.allCases).first)
             #expect(done.sends == 2 && done.attempts == 1, "sends counts every launch; the reaped one gave its attempt back")
             let log = await again.diagnostics.recent().compactMap(\.publicText)
@@ -255,6 +258,8 @@ import Testing
         // a short source leaves no file
         #expect(throws: (any Error).self) { _ = try ChunkFiles.write(src, offset: 3 << 20, count: 10, key: key, in: dir) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 1)
+        #expect(ChunkFiles.usage(dir) == (1, Int64((3 << 20) / 2)))
+        #expect(ChunkFiles.usage(dir.appendingPathComponent("none")) == (0, 0))
         // the sweep spares files in use and files newer than the process
         #expect(ChunkFiles.sweep(dir, keeping: [], before: Date.distantPast) == 0)
         #expect(ChunkFiles.sweep(dir, keeping: [f.lastPathComponent], before: Date.distantFuture) == 0)
@@ -316,6 +321,8 @@ import Testing
         }
         let primary = Plain()
         let route = RoutingTransport(primary: primary, bulk: bulk)
+        GuardedTransport(route, policy: OriginPolicy()).uploadLanded(key: "k")
+        #expect(bulk.state.withLock { $0.landed } == ["k"], "wrappers pass it on")
         #expect(route.detaches && !RoutingTransport(primary: primary, bulk: Plain()).detaches)
         let guarded = GuardedTransport(route, policy: OriginPolicy())
         #expect(guarded.detaches)

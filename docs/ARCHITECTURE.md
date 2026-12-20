@@ -426,6 +426,10 @@ Keep-alive tricks (c), such as holding a call open or polling, are not used.
   or a long upload would fail after five launches. A new journal column, `sends` (schema 11), counts every
   send across launches and is never lowered. The public line reads "sent (attempt N, send M)". A
   continued session logs "continues at <offset> of <size> bytes" (byte counts only).
+- **Seen in the log, not the container.** Checks on a Mac don't read the App Group container, so the
+  "transfer" category logs the account's chunk directory as a file count and total bytes (no names) at
+  `detach`, at start, and when an upload lands or is cancelled. After a landing or a delete it should
+  read 0 files (a cancelled chunk's file goes a moment after the cancel line).
 - **Rollback.** A build before schema 11 ignores `sends`. A build before this change cancels the kept
   tasks at its start, and its upload continues from the server's offset with in-memory chunks. That is
   the old, slow behaviour, but nothing is lost or sent twice.

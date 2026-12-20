@@ -209,6 +209,7 @@ public struct GuardedTransport: DetachableTransport {
     public var detaches: Bool { (inner as? any DetachableTransport)?.detaches ?? false }
     public func settleEarlier(key: String) async { await (inner as? any DetachableTransport)?.settleEarlier(key: key) }
     public func cancelDetached(key: String) { (inner as? any DetachableTransport)?.cancelDetached(key: key) }
+    public func uploadLanded(key: String) { (inner as? any DetachableTransport)?.uploadLanded(key: key) }
 }
 
 /// Errors in words the app can show (plain-words mapping lives in the app; these carry the facts).
