@@ -42,8 +42,22 @@ extension SyncEngine {
     var downloadBytesLeft: Int64 { downloads.values.reduce(0) { $0 + max(0, $1.total - $1.done) } }
 
     /// The menu's download line: files in flight and bytes left (nil when none).
-    func downloadProgress() -> DownloadProgress? {
-        downloads.isEmpty ? nil : DownloadProgress(files: downloads.count, bytesLeft: downloadBytesLeft)
+    /// A file read in parts counts once, with what is left of it to its end, while it is being read in
+    /// order (ReadAhead) or a part of it is in flight (Mac results for fc99e08: 128 partial fetches of a
+    /// 1 GiB file never showed in the menu).
+    func downloadProgress(now: Date = Date()) -> DownloadProgress? {
+        let streams = readAhead.active(now: now)
+        var files = 0, left: Int64 = 0
+        var partial: [ItemID: Int64] = [:]
+        for (token, d) in downloads {
+            if let item = partialDownloads[token] { partial[item, default: 0] += max(0, d.total - d.done) }
+            else { files += 1; left += max(0, d.total - d.done) }
+        }
+        for item in Set(partial.keys).union(streams.keys) {
+            files += 1
+            left += streams[item] ?? partial[item] ?? 0
+        }
+        return files == 0 ? nil : DownloadProgress(files: files, bytesLeft: left)
     }
 
     /// Registers a download of `size` bytes into `url`'s volume. Refused while paused, and when it and the
@@ -85,12 +99,15 @@ extension SyncEngine {
 
     func endDownload(_ token: UUID) {
         downloads[token] = nil
+        partialDownloads[token] = nil
         onJournalChange?()
     }
 
     /// Runs one download under the guard: registered for progress, stopped by Pause or a full disk.
-    func guardedDownload<T: Sendable>(size: Int64, to url: URL, _ body: (@escaping @Sendable (Int64) async throws -> Void) async throws -> T) async throws -> T {
+    /// `item`: a partial fetch of this item (counted with its stream, downloadProgress).
+    func guardedDownload<T: Sendable>(size: Int64, to url: URL, item: ItemID? = nil, _ body: (@escaping @Sendable (Int64) async throws -> Void) async throws -> T) async throws -> T {
         let token = try await beginDownload(size: size, to: url)
+        if let item { partialDownloads[token] = item }
         defer { endDownload(token) }
         return try await body { [weak self] n in try await self?.downloaded(token, n, to: url) }
     }

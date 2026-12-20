@@ -678,6 +678,10 @@ early. The extension keeps everything else:
   the app; finished here".
 - `rm` mid-upload, in the app and in the fallback: "upload session dropped on the server" in the log, a
   DELETE of the session in the server's log, and no session data left on the server.
+- fc99e08 reads: a 1 GiB file read in order (for example `cat` or `dd` with 1 MiB reads) shows partial
+  lines growing 16, 32, 64, 128 MiB ("read ahead to"), runs close to the link's speed, and shows "menu
+  line: Downloading 1 file, … left" counting down to "nothing to download"; a video scrubbed back and
+  forth still gets single blocks; a 300 MiB whole fetch shows its menu line.
 - fc99e08 fixes: after upgrading, the first launch logs "login item: launch agent registered", `launchctl
   print gui/<uid>/<bundle id>.keepalive` finds the job, `sfltool dumpbtm` shows the agent and no app-type
   item, and `kill -9` is followed by a relaunch. With the app quit, a 1 GiB copy moves chunk after chunk
@@ -782,7 +786,25 @@ early. The extension keeps everything else:
 - **Downloads in the menu.** The status file carries `downloads` (files and bytes left), updated within
   half a second of each 64 MiB. The account's line adds, for example, "· Downloading 3 files, 2.1 GB
   left". Older status files decode with both new fields nil.
-- **Fetch log.** "fetch <id>: N bytes for <program> (viewer, system)" is public, with no names.
+- **Files read in parts** (Mac results for fc99e08: none of a 1 GiB sequential read showed in the menu,
+  and the app logged nothing for downloads). A partial fetch counts with its item: one file per item
+  while a part of it is in flight or it is being read in order (`ReadAhead`, below), with what is left
+  of it to its end. The status file is written after each partial fetch, and the app logs the line when
+  it changes: "menu line: Downloading 1 file, 900 MB left" or "menu line: nothing to download".
+- **Read-ahead (`ReadAhead`, tested).** The same read came as 128 partial fetches of one 8 MiB block, one
+  after the other ("asked 8388608..<8912896 align 16384, served 8388608..<16777216"), each with its own
+  layout lookup and round trips. Apple: the range passed to the completion handler "must contain the
+  requested range" (fetchPartialContents), so we may serve more. A partial fetch that starts within one
+  block of where this item's last one ended, of the same version, within 15 s, is served twice the last
+  one's size: 16 MiB, 32, 64, then 128 MiB at most, aligned as before and cut at the file's end. 1 GiB
+  is then about ten fetches, each with six blocks in flight. Any other read (a jump, another version, a
+  pause) gets what it asked and starts small again, so scrubbing a video or reading a header costs no
+  more than before. The disk guard covers each fetch's full size. Not done: prefetching the next range
+  between fetches (it would need a cache the system doesn't know about, in the extension's memory limit).
+  The public line is "partial: asked A..<B, served C..<D of N (range), read ahead to E".
+- **Fetch log.** "fetch <id>: N bytes for <program> (viewer, system)" is public, with no names. The
+  engine's own fetch lines are public too ("whole: N bytes", "partial: …"; fc99e08 showed
+  "fetch: <private>").
   `requestingExecutable` is nil unless an MDM profile installed the app (Apple), so the program is mostly
   "unknown". `isFileViewerRequest` and `isSystemRequest` still tell a Finder request from a system one.
 - **Not done.**

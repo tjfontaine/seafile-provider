@@ -337,6 +337,10 @@ final class AppModel {
                 if n?.state != o?.state || n?.pendingUploads != o?.pendingUploads {
                     AppModel.log.notice("menu status: \(n?.state.rawValue ?? "none", privacy: .public) pending \(n?.pendingUploads ?? 0, privacy: .public) system \(self.systemPending[a.id] ?? -1, privacy: .public)")
                 }
+                // the downloads part of the menu, like the uploads' "menu line" (fc99e08: never seen)
+                if n?.downloads?.line != o?.downloads?.line {
+                    AppModel.log.notice("menu line: \(n?.downloads?.line ?? "nothing to download", privacy: .public)")
+                }
             }
             status = s
         }

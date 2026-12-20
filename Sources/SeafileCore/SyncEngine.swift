@@ -151,6 +151,9 @@ public actor SyncEngine {
     var paused = false
     /// Downloads in flight, by token: their size and bytes written so far.
     var downloads: [UUID: (total: Int64, done: Int64)] = [:]
+    /// Partial fetches in flight, by item: with ReadAhead's streams, one download per item in the menu.
+    var partialDownloads: [UUID: ItemID] = [:]
+    var readAhead = ReadAhead()
     /// The volume downloads go to (tests give a fake disk).
     var diskReading: @Sendable (URL) -> DiskReading? = { DiskReading.of($0) }
     /// How long a write answered early waits for a running app to take it before this process uploads it
@@ -852,7 +855,7 @@ public actor SyncEngine {
             try? FileManager.default.removeItem(at: url) // a half-written file is nobody's (review finding 35)
             throw error
         }
-        await diagnostics.log(.info, "fetch", "\(path): \(layout.size) bytes")
+        await diagnostics.log(.info, "fetch", "\(path): \(layout.size) bytes", public: "whole: \(layout.size) bytes")
         return item
     }
 
@@ -870,10 +873,12 @@ public actor SyncEngine {
         var item = providerItem(r)
         let reader = BlockReader(client: client, repo: r.repo)
         let layout: FileLayout
+        var layoutVersion = r.entry.id
         if let v = version, !v.isEmpty, v != r.contentVersion {
             do {
                 guard let old = ObjectID(String(decoding: v, as: UTF8.self)) else { throw EngineError.versionNoLongerAvailable }
                 layout = try await reader.layout(file: old)
+                layoutVersion = old.hex
                 item.contentVersion = v
                 item.size = layout.size
             } catch {
@@ -888,11 +893,13 @@ public actor SyncEngine {
             let h = try FileHandle(forWritingTo: url)
             defer { try? h.close() }
             // report what was written (whole blocks), aligned; never an empty range for a non-empty file (78)
-            let (idx, served, variant) = Self.partialAnswer(layout, requested: range, alignment: alignment)
+            // a read that follows this item's last one gets more than it asked (ReadAhead)
+            let planned = readAhead.plan(id, version: layoutVersion, asked: range, size: layout.size)
+            let (idx, served, variant) = Self.partialAnswer(layout, requested: planned, alignment: alignment)
             guard !idx.isEmpty else { return (item, 0..<0) } // an empty file: nothing to fetch
             let writer = BlockFileWriter(handle: h)
             let size = idx.isEmpty ? 0 : layout.ends[idx.upperBound - 1] - layout.start(ofBlock: idx.lowerBound)
-            try await guardedDownload(size: size, to: url) { written in
+            try await guardedDownload(size: size, to: url, item: id) { written in
                 try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)); try await written(Int64(d.count)) }
             }
             // The temp file ends where the served range ends (finding 83): a file longer than the range (we
@@ -901,7 +908,11 @@ public actor SyncEngine {
             // documentation says about sparse space after the range.
             try h.truncate(atOffset: UInt64(served.upperBound))
             try h.synchronize()
-            await diagnostics.log(.info, "fetch", "partial \(r.path): asked \(range) align \(alignment), served \(served) of \(layout.size) (\(variant.rawValue))")
+            readAhead.served(id, version: layoutVersion, range: served, size: layout.size)
+            onJournalChange?() // the menu's download line
+            let ahead = planned == range ? "" : ", read ahead to \(planned.upperBound)"
+            await diagnostics.log(.info, "fetch", "partial \(r.path): asked \(range) align \(alignment), served \(served) of \(layout.size) (\(variant.rawValue))\(ahead)",
+                                  public: "partial: asked \(range.lowerBound)..<\(range.upperBound), served \(served.lowerBound)..<\(served.upperBound) of \(layout.size) (\(variant.rawValue))\(ahead)")
             return (item, served)
         } catch {
             try? FileManager.default.removeItem(at: url) // review finding 35

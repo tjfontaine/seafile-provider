@@ -14,10 +14,12 @@ import Testing
         let state = Mutex(State())
         func with<T>(_ f: (inout State) -> T) -> T { state.withLock { f(&$0) } }
         let blocks: [Data]
+        let ids: [String]
         let file: FileObject
         let fileID: ObjectID
         init(blocks n: Int) {
             blocks = (0..<n).map { i in Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ i) }) }
+            ids = blocks.map { SHA1.objectID($0).hex }
             file = FileObject(size: Int64(n << 20), blockIDs: blocks.map { SHA1.objectID($0) })
             fileID = SHA1.objectID(FSObject.file(file).canonicalJSON())
         }
@@ -36,7 +38,7 @@ import Testing
             if path.contains("/block-map/") {
                 return HTTPResponse(status: 200, body: try JSONSerialization.data(withJSONObject: blocks.map { $0.count }))
             }
-            if let i = path.range(of: "/block/").map({ String(path[$0.upperBound...]) }), let k = blocks.firstIndex(where: { SHA1.objectID($0).hex == i }) {
+            if let i = path.range(of: "/block/").map({ String(path[$0.upperBound...]) }), let k = ids.firstIndex(of: i) {
                 while let h = with({ $0.holdFrom }), k >= h { try await Task.sleep(for: .milliseconds(5)) }
                 with { $0.blocksServed += 1 }
                 return HTTPResponse(status: 200, body: blocks[k])
