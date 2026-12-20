@@ -132,6 +132,15 @@ public enum UpdateChannel: String, Sendable, Equatable, CaseIterable {
         }
         return parse(override) ?? parse(info) ?? .stable
     }
+
+    /// The channel to save in the app's own defaults, or nil to leave them alone. `defaults write` from
+    /// Terminal can't reach the sandboxed app's container, and a launch argument
+    /// (`-SeafileUpdateChannel beta`) lasts only that launch: after Sparkle's relaunch the Mac was back on
+    /// stable. So a launch argument naming a channel is saved, and a later update keeps it.
+    public static func toPersist(argument: Any?, stored: Any?) -> UpdateChannel? {
+        guard let a = (argument as? String).flatMap({ UpdateChannel(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased()) }) else { return nil }
+        return (stored as? String) == a.rawValue ? nil : a
+    }
 }
 
 /// When a downloaded update installs.

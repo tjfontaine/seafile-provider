@@ -42,8 +42,14 @@ final class Updater: NSObject, SPUUpdaterDelegate {
 
     init(gate: @escaping @MainActor () -> UpdateGate.Decision, bundle: Bundle = .main, defaults: UserDefaults = .standard) {
         self.gate = gate
-        // VERIFY-ON-MAC: `defaults write <bundle id> SeafileUpdateChannel beta` reaches the sandboxed app's
-        // defaults (else set it with a launch argument once: -SeafileUpdateChannel beta)
+        // Put a Mac on a channel with a launch argument once (`open -a Seafile --args -SeafileUpdateChannel
+        // beta`): it is saved here and outlives Sparkle's relaunch. `defaults write` from Terminal doesn't
+        // reach the sandboxed app's container (seen on the Mac, step 59).
+        if let save = UpdateChannel.toPersist(argument: defaults.volatileDomain(forName: UserDefaults.argumentDomain)[UpdateChannel.key],
+                                              stored: bundle.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0)?[UpdateChannel.key] }) {
+            defaults.set(save.rawValue, forKey: UpdateChannel.key)
+            Self.log.notice("updates: channel \(save.rawValue, privacy: .public) saved from the launch argument")
+        }
         channel = UpdateChannel.resolve(info: bundle.object(forInfoDictionaryKey: UpdateChannel.key),
                                         override: defaults.object(forKey: UpdateChannel.key))
         feed = UpdateFeed.feed(channel: channel, stable: bundle.object(forInfoDictionaryKey: "SUFeedURL"),

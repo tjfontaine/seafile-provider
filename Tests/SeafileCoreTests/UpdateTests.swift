@@ -84,6 +84,16 @@ import Testing
         #expect(UpdateChannel.resolve(info: "beta", override: 1) == .beta)
     }
 
+    // a launch argument is saved so the channel outlives Sparkle's relaunch (Mac step 59)
+    @Test func launchArgumentChannelIsSaved() {
+        #expect(UpdateChannel.toPersist(argument: "beta", stored: nil) == .beta)
+        #expect(UpdateChannel.toPersist(argument: " Beta ", stored: "stable") == .beta)
+        #expect(UpdateChannel.toPersist(argument: "beta", stored: "beta") == nil)
+        #expect(UpdateChannel.toPersist(argument: nil, stored: "beta") == nil)
+        #expect(UpdateChannel.toPersist(argument: "nightly", stored: nil) == nil)
+        #expect(UpdateChannel.toPersist(argument: "stable", stored: "beta") == .stable)
+    }
+
     static func la() -> Calendar {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone(identifier: "America/Los_Angeles")!
