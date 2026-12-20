@@ -24,6 +24,8 @@ import Testing
             var putsStarted = 0, putsCancelled = 0, putBytes = 0, commits = 0
             /// The next this many PUTs fail: a server error, or (unreachable) no answer
             var failPuts = 0, failUnreachable = false
+            /// Larger PUT bodies are refused with 413 chunk_too_large (the server's upload_session_max_chunk)
+            var maxChunk: Int?
             var deleted: [(id: String, token: String)] = []
             var unhandled: [String] = []
         }
@@ -89,8 +91,11 @@ import Testing
                 return Self.ok(Self.view(sid, s))
             case "PUT":
                 guard let sid, with({ $0.sessions[sid] }) != nil else { return HTTPResponse(status: 404) }
-                with { $0.putsStarted += 1 }
                 let off = Int(r.headers["Upload-Offset"] ?? "0") ?? 0, body = r.body ?? Data()
+                if let m = with({ $0.maxChunk }), body.count > m { // refused before any byte is read
+                    return HTTPResponse(status: 413, body: Data(#"{"error_code":"chunk_too_large"}"#.utf8))
+                }
+                with { $0.putsStarted += 1 }
                 do {
                     while with({ $0.holdFrom.map { off >= $0 } ?? false }) { try await Task.sleep(for: .milliseconds(10)) } // cancellable, as a real PUT is
                 } catch { with { $0.putsCancelled += 1 }; throw error }

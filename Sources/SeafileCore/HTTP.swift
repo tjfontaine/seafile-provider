@@ -12,6 +12,10 @@ public struct HTTPRequest: Sendable {
     /// The most bytes of response body accepted; a longer answer fails with `SeafileError.corrupt` and,
     /// with the client's own session, is cut off while it streams in (review finding 21).
     public var maxResponseBytes: Int
+    /// The body as a file instead of `body` (a detached upload-session chunk, DetachedUpload.swift).
+    public var bodyFile: URL?
+    /// Send so the transfer outlives this process (a `DetachableTransport`); the transport owns `bodyFile`.
+    public var detached: DetachedTransfer?
 
     /// Big enough for the largest block (FileLayout.maxBlockSize) plus slack; listings ask for more.
     public static let defaultMaxResponseBytes = 72 << 20
@@ -71,9 +75,15 @@ public struct URLSessionTransport: HTTPTransport {
         r.httpMethod = request.method
         for (k, v) in request.headers { r.setValue(v, forHTTPHeaderField: k) }
         r.httpBody = request.body
+        // a body file is streamed from disk, not read into memory (a detached chunk is up to 64 MiB); no
+        // detached transfers here, so the file, owned by the transport, goes when the request ends
+        defer { if request.detached != nil, let f = request.bodyFile { try? FileManager.default.removeItem(at: f) } }
         let data: Data, resp: URLResponse
         if let streaming {
-            (data, resp) = try await streaming.run(session.dataTask(with: r), limit: request.maxResponseBytes)
+            let task = request.bodyFile.map { session.uploadTask(with: r, fromFile: $0) } ?? session.dataTask(with: r)
+            (data, resp) = try await streaming.run(task, limit: request.maxResponseBytes)
+        } else if let f = request.bodyFile {
+            (data, resp) = try await session.upload(for: r, fromFile: f)
         } else {
             (data, resp) = try await session.data(for: r)
         }
@@ -184,14 +194,21 @@ public struct OriginPolicy: Sendable, Equatable {
 }
 
 /// A transport that refuses requests the origin policy does not allow, before anything is sent.
-public struct GuardedTransport: HTTPTransport {
+public struct GuardedTransport: DetachableTransport {
     public let inner: any HTTPTransport
     public let policy: OriginPolicy
     public init(_ inner: any HTTPTransport, policy: OriginPolicy) { self.inner = inner; self.policy = policy }
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        try policy.check(request.url)
+        do { try policy.check(request.url) } catch {
+            // refused before any transport took it: a detached chunk's file goes here (DetachableTransport)
+            if request.detached != nil, let f = request.bodyFile { try? FileManager.default.removeItem(at: f) }
+            throw error
+        }
         return try await inner.send(request)
     }
+    public var detaches: Bool { (inner as? any DetachableTransport)?.detaches ?? false }
+    public func settleEarlier(key: String) async { await (inner as? any DetachableTransport)?.settleEarlier(key: key) }
+    public func cancelDetached(key: String) { (inner as? any DetachableTransport)?.cancelDetached(key: key) }
 }
 
 /// Errors in words the app can show (plain-words mapping lives in the app; these carry the facts).

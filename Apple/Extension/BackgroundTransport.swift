@@ -2,10 +2,18 @@
 /// Bodies are spooled to a file first (background sessions upload from files). A cancelled request
 /// cancels its task (review finding 9); tasks left by an earlier process are cancelled at start and the
 /// spool swept, so an old upload can never land after a newer one (the journal re-runs what is needed).
-/// VERIFY-ON-MAC: background sessions in a File Provider extension need `sharedContainerIdentifier` set
-/// to the App Group; confirm the system relaunches the extension for `handleEventsForBackgroundURLSession`
-/// equivalents (File Provider extensions have no app delegate; completion events arrive on the next launch).
-final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
+///
+/// Detached chunks (DetachedUpload.swift, "Uploads that outlive the extension" in ARCHITECTURE.md) are the
+/// exception: an upload-session PUT of a write answered early, from a chunk file in the App Group
+/// container. Its task is registered with the system for the item (NSFileProviderManager.register, while
+/// still suspended, as the header requires), and when the extension goes away (`detach`, then the engine's
+/// shutdown cancels the call) the task is left running: the call ends, the transfer doesn't. A later
+/// process finds such tasks by their description, keeps them, and the upload waits for them
+/// (`settleEarlier`) before it asks the server's offset; an offset PUT is only ever accepted once, so a
+/// chunk can never land twice or out of order. A delete still cancels them (`cancelDetached`).
+/// VERIFY-ON-MAC: whether a registered task keeps the extension alive, and whether its completion
+/// relaunches it (sessionSendsLaunchEvents; File Provider extensions have no app delegate).
+final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
     private static let registry = Mutexed<[String: BackgroundTransport]>([:])
 
     static func shared(accountID: String) -> BackgroundTransport {
@@ -17,6 +25,8 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         }
     }
 
+    typealias Register = @Sendable (URLSessionTask, ItemID) async -> Void
+
     private struct Pending {
         var continuation: CheckedContinuation<HTTPResponse, any Error>
         var body = Data()
@@ -27,22 +37,41 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
     private let pending = Mutexed<[Int: Pending]>([:])
     /// This account's spool only; the sweep spares bodies of requests this process started (finding 61).
     private let spool: UploadSpool
+    /// This account's chunk files (detached PUTs) and the detached transfers known here.
+    private let chunks: URL
+    private let detachedTasks = DetachedTasks()
+    /// Set while the extension goes away: a cancelled detached call leaves its transfer running.
+    private let detaching = Mutexed(false)
+    /// Tells the system a detached task is an item's transfer; set by the runtime.
+    private let register = Mutexed<Register?>(nil)
+    /// The startup scan (earlier tasks cancelled or kept, chunk files swept): waited for by settleEarlier.
+    private var ready: Task<Void, Never>!
+    private let log = Logger(subsystem: AppGroup.bundlePrefix, category: "transfer")
 
     init(identifier: String, accountID: String) {
         spool = UploadSpool(root: AppGroup.container, accountID: accountID)
+        chunks = ChunkFiles.directory(root: AppGroup.container, accountID: accountID)
         super.init()
         session = URLSession(configuration: Self.configuration(identifier), delegate: self, delegateQueue: nil)
-        let session = self.session!, spool = self.spool
-        let started = startedHere
-        Task {
+        let session = self.session!, spool = self.spool, chunks = self.chunks, detachedTasks = self.detachedTasks, log = self.log
+        let started = startedHere, launched = Date()
+        ready = Task {
             await spool.sweep {
                 let tasks = await withCheckedContinuation { (c: CheckedContinuation<Unchecked<[URLSessionTask]>, Never>) in
                     session.getAllTasks { c.resume(returning: Unchecked($0)) }
                 }
                 // filtered here, not on the delegate queue: the filter takes the lock a send holds while
                 // creating and recording its task (finding 71)
-                started.cancelStale(tasks.value, id: { $0.taskIdentifier }, cancel: { $0.cancel() })
+                started.cancelStale(tasks.value, id: { $0.taskIdentifier }, adopt: { t in
+                    // an earlier launch's detached chunk: kept, and waited for by the next chunk of its session
+                    guard let d = DetachedTransfer.parse(t.taskDescription), t.state == .running || t.state == .suspended else { return false }
+                    detachedTasks.track(t.taskIdentifier, key: d.key, file: d.file, cancel: { t.cancel() })
+                    if t.state == .suspended { t.resume() } // its process ended between registering and resuming it
+                    return true
+                }, cancel: { $0.cancel() })
             }
+            let swept = ChunkFiles.sweep(chunks, keeping: detachedTasks.files, before: launched), kept = detachedTasks.count
+            if kept > 0 || swept > 0 { log.notice("start: \(kept, privacy: .public) detached chunk(s) still in flight, \(swept, privacy: .public) old chunk file(s) removed") }
         }
     }
 
@@ -55,6 +84,7 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         return .default
         #else
         let config = URLSessionConfiguration.background(withIdentifier: identifier)
+        // required for a background session made by an app extension (Apple: sharedContainerIdentifier)
         config.sharedContainerIdentifier = AppGroup.identifier
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
@@ -64,12 +94,90 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
         #endif
     }
 
+    // MARK: detached chunks
+
+    var detaches: Bool { true }
+
+    /// A runtime starts using this transport: calls are cancelled with their transfers again, and detached
+    /// tasks are registered for their items through `register`.
+    func attach(register r: Register?) {
+        detaching.with { $0 = false }
+        register.with { $0 = r }
+    }
+
+    /// The extension is going away: detached calls cancelled from here on leave their transfers running.
+    func detach() {
+        detaching.with { $0 = true }
+        register.with { $0 = nil }
+        let n = detachedTasks.count
+        if n > 0 { log.notice("detach: \(n, privacy: .public) chunk(s) left in flight for the next launch") }
+    }
+
+    func settleEarlier(key: String) async {
+        await ready.value
+        guard detachedTasks.isActive(key: key) else { return }
+        log.notice("upload continues after a chunk still in flight from an earlier launch")
+        // bounded: a stalled transfer doesn't hold the upload; a PUT beside it waits on the server's
+        // session lock and is refused as offset_mismatch, which the upload already handles
+        await detachedTasks.waitUntilIdle(key: key, timeout: .seconds(600))
+    }
+
+    func cancelDetached(key: String) {
+        let n = detachedTasks.cancel(key: key)
+        if n > 0 { log.notice("cancelled \(n, privacy: .public) detached chunk(s): the upload was stopped") }
+    }
+
+    private func removeChunk(_ name: String) {
+        try? FileManager.default.removeItem(at: chunks.appendingPathComponent(name))
+    }
+
+    /// A detached call was cancelled: while detaching, the call ends and the transfer goes on (its file
+    /// stays until it completes); otherwise the transfer is cancelled with the call.
+    private func cancelled(_ task: URLSessionTask) {
+        if detaching.with({ $0 }) {
+            task.resume() // never left suspended (cancelled while it was being registered)
+            pending.with { $0.removeValue(forKey: task.taskIdentifier) }?.continuation.resume(throwing: CancellationError())
+        } else {
+            task.cancel()
+        }
+    }
+
+    private func sendDetached(_ r: URLRequest, file: URL, _ d: DetachedTransfer) async throws -> HTTPResponse {
+        let session = self.session!
+        let task: URLSessionTask = startedHere.start({
+            let t = session.uploadTask(with: r, fromFile: file)
+            t.taskDescription = d.taskDescription(file: file)
+            return t
+        }, id: { $0.taskIdentifier })
+        detachedTasks.track(task.taskIdentifier, key: d.key, file: file.lastPathComponent, cancel: { task.cancel() })
+        // the system shows the transfer on the item and knows it is under way (NSFileProviderManager.h:
+        // "The task must be suspended at the time of calling"); VERIFY-ON-MAC whether it resumes it itself
+        if let item = d.itemID, let reg = register.with({ $0 }) { await reg(task, item) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPResponse, any Error>) in
+                pending.with { $0[task.taskIdentifier] = Pending(continuation: c) }
+                task.resume()
+                if Task.isCancelled { cancelled(task) }
+            }
+        } onCancel: {
+            // before the continuation is recorded there is nothing to end: the check above does it
+            if pending.with({ $0[task.taskIdentifier] != nil }) { cancelled(task) }
+        }
+    }
+
+    // MARK: sending
+
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         var r = URLRequest(url: request.url, timeoutInterval: request.timeout)
         r.httpMethod = request.method
         for (k, v) in request.headers { r.setValue(v, forHTTPHeaderField: k) }
+        if let d = request.detached, let f = request.bodyFile {
+            do { try Task.checkCancellation() } catch { try? FileManager.default.removeItem(at: f); throw error }
+            return try await sendDetached(r, file: f, d)
+        }
         var file: URL?
         if let body = request.body { file = try spool.write(body) }
+        else if let f = request.bodyFile { file = try spool.write(try Data(contentsOf: f)) }
         do { try Task.checkCancellation() } catch { if let file { spool.release(file) }; throw error }
         // created and recorded in one step with respect to the startup sweep (review finding 71)
         let session = self.session!
@@ -102,8 +210,18 @@ final class BackgroundTransport: NSObject, HTTPTransport, URLSessionDataDelegate
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        guard let p = pending.with({ $0.removeValue(forKey: task.taskIdentifier) }) else { return }
+        let p = pending.with({ $0.removeValue(forKey: task.taskIdentifier) })
         startedHere.finished(task.taskIdentifier)
+        // a detached chunk's file goes when its transfer ends, whoever started it (also one that ended
+        // while no extension ran, reported when the session is made again)
+        if let name = detachedTasks.finished(task.taskIdentifier) ?? DetachedTransfer.parse(task.taskDescription)?.file {
+            removeChunk(name)
+            if p == nil {
+                let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+                log.notice("detached chunk ended with no call waiting: status \(status, privacy: .public)\(error == nil ? "" : ", failed", privacy: .public)")
+            }
+        }
+        guard let p else { return }
         if let f = p.spooled { spool.release(f) }
         if let error {
             let ns = error as NSError

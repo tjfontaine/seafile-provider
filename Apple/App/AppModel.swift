@@ -290,9 +290,11 @@ final class AppModel {
             // the watcher's refusal from before a new sign-in no longer counts (its next poll clears it)
             let refused = tokenRefused.contains(a.id) && (since.map { Date().timeIntervalSince($0) > 60 } ?? true)
             let raw = AppGroup.status(a.id).read()
-            if ExtensionWake.shouldWake(raw, now: Date(), lastWake: wokenAt[a.id]) {
+            // a detached chunk waiting or in flight: the extension was ended mid-upload, woken sooner
+            let inFlight = raw.map { $0.pendingUploads > 0 } == true && ChunkFiles.inFlight(root: AppGroup.container, accountID: a.id)
+            if ExtensionWake.shouldWake(raw, now: Date(), lastWake: wokenAt[a.id], chunksInFlight: inFlight) {
                 wokenAt[a.id] = Date()
-                AppModel.log.notice("extension wake: \(raw?.pendingUploads ?? 0, privacy: .public) write(s) waiting and no status for \(Int(Date().timeIntervalSince(raw?.updated ?? Date())), privacy: .public) s; signalling the working set")
+                AppModel.log.notice("extension wake: \(raw?.pendingUploads ?? 0, privacy: .public) write(s) waiting and no status for \(Int(Date().timeIntervalSince(raw?.updated ?? Date())), privacy: .public) s\(inFlight ? " (a chunk in flight)" : "", privacy: .public); signalling the working set")
                 Task { await DomainController.signal(a) }
             }
             let snap = raw ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)

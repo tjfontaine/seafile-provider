@@ -110,6 +110,9 @@ extension SyncEngine {
         onJournalChange?()
     }
 
+    /// Where early answers stage detached chunks (the runtime: the App Group container).
+    public func setChunkDirectory(_ url: URL?) { chunkDirectory = url }
+
     /// One background run: the entry as the store has it now (a delete may have closed it while it
     /// waited its turn), run to its end. The system retried a failed call itself; it will not retry a
     /// write it was told is done, so this does: after a failure that leaves the entry pending, again

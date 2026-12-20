@@ -215,7 +215,9 @@ extension SyncEngine {
 /// block reads stay in the foreground (a reader is waiting, and cancelling must stop them at once),
 /// and while the last foreground request failed to reach the server, nothing goes to the background
 /// session (it would wait for the network for hours instead of failing).
-public struct RoutingTransport: HTTPTransport {
+/// A detached upload-session chunk goes to `bulk` when it can take one, while the server is reachable;
+/// otherwise the foreground reads it from its file like any body.
+public struct RoutingTransport: DetachableTransport {
     public let primary: any HTTPTransport
     public let bulk: any HTTPTransport
     public let bulkBodyBytes: Int
@@ -227,7 +229,12 @@ public struct RoutingTransport: HTTPTransport {
         if let b = r.body, b.count >= bulkBodyBytes { return true }
         return false
     }
+    public var detaches: Bool { (bulk as? any DetachableTransport)?.detaches ?? false }
+    public func settleEarlier(key: String) async { await (bulk as? any DetachableTransport)?.settleEarlier(key: key) }
+    public func cancelDetached(key: String) { (bulk as? any DetachableTransport)?.cancelDetached(key: key) }
+
     public func send(_ r: HTTPRequest) async throws -> HTTPResponse {
+        if r.detached != nil && detaches && reachable.value { return try await bulk.send(r) }
         if Self.isBulk(r, bulkBodyBytes: bulkBodyBytes) && reachable.value { return try await bulk.send(r) }
         do {
             let resp = try await primary.send(r)

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 private func stub(_ f: String = #function) -> Never { fatalError("AppleStubs: \(f) is a Linux type-check stub") }
 
@@ -55,6 +58,8 @@ open class NSFileProviderManager: NSObject {
     open class func identifierForUserVisibleFile(at url: URL) async throws -> (NSFileProviderItemIdentifier, NSFileProviderDomainIdentifier) { stub() }
     open func temporaryDirectoryURL() throws -> URL { stub() }
     open func reimportItems(below itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
+    /// macOS 11. The task must be suspended when registered (NSFileProviderManager.h).
+    open func register(_ task: URLSessionTask, forItemWithIdentifier identifier: NSFileProviderItemIdentifier) async throws { stub() }
     open func enumeratorForPendingItems() -> any NSFileProviderPendingSetEnumerator { stub() }
 }
 

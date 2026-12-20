@@ -71,12 +71,16 @@ public final class StartedTasks: @unchecked Sendable {
         ids.remove(id)
     }
 
-    /// Cancels the tasks this process did not start; returns how many.
+    /// Cancels the tasks this process did not start, except those `adopt` keeps (a detached chunk an
+    /// earlier process left in flight, DetachedUpload.swift); returns how many were cancelled.
     @discardableResult
-    public func cancelStale<T>(_ tasks: [T], id: (T) -> Int, cancel: (T) -> Void) -> Int {
+    public func cancelStale<T>(_ tasks: [T], id: (T) -> Int, adopt: (T) -> Bool = { _ in false }, cancel: (T) -> Void) -> Int {
         lock.lock(); defer { lock.unlock() }
         var n = 0
-        for t in tasks where !ids.contains(id(t)) { cancel(t); n += 1 }
+        for t in tasks where !ids.contains(id(t)) {
+            if adopt(t) { continue }
+            cancel(t); n += 1
+        }
         return n
     }
 }

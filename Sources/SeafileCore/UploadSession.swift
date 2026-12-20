@@ -24,8 +24,13 @@ public struct UploadSessionView: Sendable, Equatable {
 public struct SessionResume: Sendable {
     public var sessionID: String?
     public var record: @Sendable (String?) async -> Void
-    public init(sessionID: String?, record: @escaping @Sendable (String?) async -> Void) {
-        self.sessionID = sessionID; self.record = record
+    /// Send the chunks detached (a write answered early, with a transport that can): staged as files here
+    /// and sent so they outlive the extension (DetachedUpload.swift). nil: in memory, in this process.
+    public var detach: DetachHint?
+    /// Told (offset, size) when a session is continued from a non-zero offset: how far a reaped upload got.
+    public var resumed: (@Sendable (Int64, Int64) async -> Void)?
+    public init(sessionID: String?, detach: DetachHint? = nil, record: @escaping @Sendable (String?) async -> Void) {
+        self.sessionID = sessionID; self.detach = detach; self.record = record
     }
 }
 
@@ -50,12 +55,15 @@ extension SeafileClient {
         return c?.url
     }
 
-    private func session(_ method: String, _ url: URL, id: String?, headers: [String: String] = [:], body: Data? = nil) async throws -> HTTPResponse {
+    private func session(_ method: String, _ url: URL, id: String?, headers: [String: String] = [:], body: Data? = nil,
+                         bodyFile: URL? = nil, detached: DetachedTransfer? = nil) async throws -> HTTPResponse {
         var h = headers
         h["User-Agent"] = userAgent
         if let id { h[Self.sessionHeader] = id } // kept out of URLs and access logs
         // never retried blindly: every step is checked against the session's state on the next attempt
-        let r = try await transport.send(HTTPRequest(method: method, url: url, headers: h, body: body, timeout: 600))
+        var req = HTTPRequest(method: method, url: url, headers: h, body: body, timeout: 600)
+        req.bodyFile = bodyFile; req.detached = detached
+        let r = try await transport.send(req)
         if (200..<300).contains(r.status) { return r }
         let o = (try? JSONSerialization.jsonObject(with: r.body.prefix(4096))) as? [String: Any]
         let code = o?["error_code"] as? String
@@ -80,8 +88,12 @@ extension SeafileClient {
                          options: UploadOptions, resume: SessionResume) async throws -> UploadResult {
         let link = try await link(expected == nil ? "upload" : "update", repo, dir)
         guard let url = Self.sessionURL(link) else { throw SeafileError.corrupt("unexpected upload link") }
+        // detached chunks (an early answer's upload, DetachedUpload.swift): only through a transport that can
+        let detacher = resume.detach == nil ? nil : (transport as? any DetachableTransport).flatMap { $0.detaches ? $0 : nil }
         var view: UploadSessionView?
         if let id = resume.sessionID {
+            // a chunk an earlier launch left in flight lands (or fails) first: its offset is then the server's
+            if let detacher { await detacher.settleEarlier(key: DetachedTransfer.key(sessionID: id)) }
             do { view = UploadSessionView(try json(try await session("GET", url, id: id)) as? [String: Any]) }
             catch UploadSessionError.noSession { view = nil }
             if let v = view, v.size != source.size { // not this content: drop it
@@ -101,16 +113,33 @@ extension SeafileClient {
         }
         guard var v = view else { throw SeafileError.corrupt("no upload session") }
         try await options.beforePost?()
-        let chunk = Int64(min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize))
-        if v.offset > 0 { options.progress?(v.offset) }
+        // detached chunks are files, not memory: as large as the server takes (64 MiB by default), so a
+        // reaped extension leaves as much as possible in flight
+        var chunk = detacher != nil ? ChunkFiles.maximum : Int64(min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize))
+        if v.offset > 0 {
+            options.progress?(v.offset)
+            await resume.resumed?(v.offset, source.size)
+        }
         while v.offset < source.size {
             try Task.checkCancellation()
-            let data = try source.read(offset: v.offset, count: Int(min(chunk, source.size - v.offset)))
-            guard !data.isEmpty else { throw SeafileError.corrupt("short read at \(v.offset)") }
+            let count = Int(min(chunk, source.size - v.offset))
+            let headers = ["Upload-Offset": String(v.offset), "Content-Type": "application/octet-stream"]
             let r: HTTPResponse
             do {
-                r = try await session("PUT", url, id: v.sessionID, headers: ["Upload-Offset": String(v.offset),
-                                                                             "Content-Type": "application/octet-stream"], body: data)
+                if detacher != nil, let hint = resume.detach {
+                    let key = DetachedTransfer.key(sessionID: v.sessionID)
+                    let file = try ChunkFiles.write(source, offset: v.offset, count: count, key: key, in: hint.directory)
+                    // the transport owns the file from here (DetachableTransport)
+                    r = try await session("PUT", url, id: v.sessionID, headers: headers, bodyFile: file,
+                                          detached: DetachedTransfer(key: key, itemID: hint.itemID))
+                } else {
+                    let data = try source.read(offset: v.offset, count: count)
+                    guard !data.isEmpty else { throw SeafileError.corrupt("short read at \(v.offset)") }
+                    r = try await session("PUT", url, id: v.sessionID, headers: headers, body: data)
+                }
+            } catch SeafileError.server(413, _) where detacher != nil && chunk > ChunkFiles.minimum {
+                chunk = max(chunk / 2, ChunkFiles.minimum) // a server configured for smaller chunks
+                continue
             } catch SeafileError.server(409, _) {
                 // offset_mismatch: an earlier PUT landed without its answer; carry on from the server's offset
                 guard let now = UploadSessionView(try json(try await session("GET", url, id: v.sessionID)) as? [String: Any]) else { throw SeafileError.corrupt("no upload session state") }
@@ -142,6 +171,7 @@ extension SeafileClient {
     /// Cancels a session (its data is removed on the server); best effort. `update`: a session made through
     /// the update link (an edit), cancelled through the same kind of link.
     func cancelUploadSession(_ repo: RepoID, dir: String, id: String, update: Bool = false) async {
+        (transport as? any DetachableTransport)?.cancelDetached(key: DetachedTransfer.key(sessionID: id)) // its chunk in flight too
         guard let link = try? await link(update ? "update" : "upload", repo, dir), let url = Self.sessionURL(link) else { return }
         _ = try? await session("DELETE", url, id: id)
     }

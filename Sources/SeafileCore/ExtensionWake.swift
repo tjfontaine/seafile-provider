@@ -15,10 +15,16 @@ public enum ExtensionWake {
     /// At most one wake per account in this time: a wake that didn't help isn't repeated in a loop.
     public static let retryAfter: TimeInterval = 120
 
-    public static func shouldWake(_ s: StatusSnapshot?, now: Date, lastWake: Date?) -> Bool {
+    /// While a detached chunk is waiting or in flight (ChunkFiles.inFlight): the extension was ended with
+    /// an upload under way, and each launch moves it one chunk on, so it is woken sooner (a status older than
+    /// 20 s, at most every 30 s). The extension exits again when idle; a wake costs one launch.
+    public static let staleAfterInFlight: TimeInterval = 20
+    public static let retryAfterInFlight: TimeInterval = 30
+
+    public static func shouldWake(_ s: StatusSnapshot?, now: Date, lastWake: Date?, chunksInFlight: Bool = false) -> Bool {
         guard let s, s.pendingUploads > 0, s.state != .signedOut else { return false }
-        guard now.timeIntervalSince(s.updated) > staleAfter else { return false }
-        if let lastWake, now.timeIntervalSince(lastWake) < retryAfter { return false }
+        guard now.timeIntervalSince(s.updated) > (chunksInFlight ? staleAfterInFlight : staleAfter) else { return false }
+        if let lastWake, now.timeIntervalSince(lastWake) < (chunksInFlight ? retryAfterInFlight : retryAfter) { return false }
         return true
     }
 }

@@ -115,7 +115,15 @@ actor ExtensionRuntime {
         let keychain = KeychainCredentialStore()
         guard try keychain.read(account.credentialKey) != nil else { throw SeafileError.unauthorized }
         let foreground = URLSessionTransport()
-        let transport = RoutingTransport(primary: foreground, bulk: BackgroundTransport.shared(accountID: accountID))
+        let bulk = BackgroundTransport.shared(accountID: accountID)
+        // a detached chunk's task is registered for its item, so the system knows a transfer is under way
+        // ("Uploads that outlive the extension", ARCHITECTURE.md); a failure is logged and the chunk goes anyway
+        bulk.attach { [domainID, displayName, log] task, id in
+            guard let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName)) else { return }
+            do { try await m.register(task, forItemWithIdentifier: id.fileProviderIdentifier) }
+            catch { log.notice("register transfer: \(Redact.code(error), privacy: .public)") }
+        }
+        let transport = RoutingTransport(primary: foreground, bulk: bulk)
         // the token is re-read from the keychain on a 401 (a new sign-in in the app takes effect without a
         // restart), and sync tokens are kept there across launches (review finding 28)
         let client = account.makeClient(transport: transport, credentials: keychain)
@@ -150,6 +158,7 @@ actor ExtensionRuntime {
             }
         })
         let engine = try await SyncEngine(client: client, store: store, deviceName: account.deviceName, diagnostics: diagnostics)
+        await engine.setChunkDirectory(ChunkFiles.directory(root: AppGroup.container, accountID: accountID))
         await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
         await engine.setWritableShared(Set(account.writableSharedLibraries.compactMap(RepoID.init))) // P0
         await engine.setPackageRule { FileProviderItem.isPackageName($0) } // UTType, as the items' type (257)
@@ -327,7 +336,10 @@ actor ExtensionRuntime {
 
     /// Nothing outlives the extension instance (review finding 37): background loops, the watcher, the
     /// engine's recovery and syncs, and an engine still being built.
+    /// Detached upload chunks are the exception: their transfers are left running for the next launch
+    /// (BackgroundTransport.detach), while their calls end here like everything else.
     func invalidate() async {
+        BackgroundTransport.shared(accountID: accountID).detach()
         for t in background { t.cancel() }
         background.removeAll()
         await watcher?.stop()

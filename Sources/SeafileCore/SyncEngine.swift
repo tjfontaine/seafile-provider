@@ -134,6 +134,9 @@ public actor SyncEngine {
     var backgroundThreshold = UploadPolicy.backgroundThreshold
     /// The first wait before a background upload that failed is tried again (tests shorten it).
     var backgroundRetry: Duration = .seconds(15)
+    /// Where a write answered early stages its upload-session chunks, sent detached so they outlive the
+    /// extension (DetachedUpload.swift; the App Group container on the Mac). nil: chunks in memory.
+    var chunkDirectory: URL?
     /// Writes refused for quota whose recovery was already reported (finding 247): reported once.
     var quotaReported: Set<String> = []
     /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
@@ -996,7 +999,15 @@ public actor SyncEngine {
         }
         if [.createFile, .modify].contains(e.kind), executor.features.uploadSessions {
             let op = e.opID
-            c.uploadSession = SessionResume(sessionID: e.uploadSession) { [weak self] id in await self?.recordUploadSession(op, id) }
+            // an early answer's upload runs with no call open: its chunks are sent detached, for the item
+            // the system has (the system is told the transfer is that item's)
+            let detach = e.answeredEarly ? chunkDirectory.map { DetachHint(directory: $0, itemID: e.itemID) } : nil
+            c.uploadSession = SessionResume(sessionID: e.uploadSession, detach: detach) { [weak self] id in await self?.recordUploadSession(op, id) }
+            let kind = e.kind.rawValue, diagnostics = self.diagnostics
+            c.uploadSession?.resumed = { offset, size in
+                await diagnostics.log(.info, "write", "\(kind) continues at \(offset) of \(size) bytes",
+                                      public: "write \(Self.opTag(op)) \(kind) continues at \(offset) of \(size) bytes")
+            }
         }
         if [.move, .createDirectory].contains(e.kind), executor.features.caseInsensitiveNames {
             c.caseInsensitive = await caseInsensitive(e.repo)
@@ -1024,13 +1035,13 @@ public actor SyncEngine {
         var e = await following(e0)
         // answered early, the system has the file's own date: the server gets it too, on a relaunch as well
         let mtime = mtime ?? (e.answeredEarly ? Self.modificationDate(e.stagedFile) : nil)
-        e.state = .sent; e.attempts += 1; e.updated = Date()
+        e.state = .sent; e.attempts += 1; e.sends += 1; e.updated = Date()
         try await store.journalUpdate(e)
         onJournalChange?()
         // every write's start and outcome by op id and kind, no names (269c: the Mac's file creates
         // left no public line, so a create that never finished could not be told from one never made)
         await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) sent",
-                              public: "write \(Self.opTag(e.opID)) \(e.kind.rawValue) sent (attempt \(e.attempts))")
+                              public: "write \(Self.opTag(e.opID)) \(e.kind.rawValue) sent (attempt \(e.attempts), send \(e.sends))")
         do {
             // a write recorded before its library became read-only here (a shared library, P0) is not sent
             if let l = libraries[e.repo], isReadOnly(l) {

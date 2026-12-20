@@ -331,11 +331,119 @@ is shared with macOS) and the DocC JSON for createItem, modifyItem, deleteItem a
 - That an early answer releases the domain: fetches of new server items go on during a large upload.
 - That the system accepts a createItem answer whose item has isUploaded false, and does not fetch or
   rewrite the local file when the working set later reports the same version uploaded.
-- That the extension keeps running after the answer while the upload runs; if not, the app's wake
-  (`ExtensionWake`, 60 s stale status, retried every 2 minutes) restarts it and recovery continues from
-  the server's offset.
+- ~~That the extension keeps running after the answer while the upload runs.~~ It doesn't (a trial Mac,
+  b5a0dab): it is ended about 6 s after each launch. See "Uploads that outlive the extension".
 - That `rm` and Move to Trash of a file uploading in the background reach deleteItem or modifyItem at once.
 - That the system sends a modifyItem again after we answered its cancel with NSUserCancelledError.
+
+## Uploads that outlive the extension
+
+### What the Mac showed (b5a0dab, macOS 27.4)
+
+The early answer worked: it came about 3 s after the copy started, and a new library appeared in 10 s
+with nothing busy. But once createItem had been answered, the system ended the extension about 6 s
+after every launch. The log read "createFile sent (attempt 1)", then about 6 s later "createFile
+pending: CancellationError", and then the process was gone. The app's wake (`ExtensionWake`) started it
+again about every 2 minutes. Each launch continued from the server's offset, but the upload ran about
+6 s in every 120, so a large upload in practice never finished. The attempt counter read 1 on every
+launch, because a cancellation gives its attempt back (finding 4).
+
+From the code: the system ends an idle extension (it has no call open), and `invalidate` shuts the
+engine down. That cancels the background run, which cancels the PUT under way. That PUT was a
+background URLSession task (`RoutingTransport`, bodies of 4 MiB or more), and the task was cancelled with
+its call. The next start then cancelled whatever tasks an earlier process had left (`StartedTasks`,
+findings 61 and 71) and swept their spool files. So nothing could outlive a launch.
+
+### What Apple documents
+
+- `URLSessionConfiguration.background(withIdentifier:)`: the system's transfer process carries out the
+  transfers of a background session. An app that makes a session with the same identifier again, after
+  being relaunched, can retrieve the status of transfers that were in progress when it ended. Uploads must
+  be from a file.
+- `URLSessionConfiguration.sharedContainerIdentifier`: "To create a URL session for use by an app
+  extension, set this property to a valid identifier for a container shared between the app extension
+  and its containing app." If it is not set, the session is invalidated as soon as it is created. We set
+  it to the App Group, as before.
+- `NSFileProviderManager.register(_:forItemWithIdentifier:)` (NSFileProviderManager.h, macOS 11+):
+  "Registers the given NSURLSessionTask to be responsible for the specified item. A given item can only
+  have one task registered at a time. The task must be suspended at the time of calling. The task's
+  progress is displayed on the item when the task is executed."
+- Not documented: whether a registered task keeps a File Provider extension running, and whether a
+  background session's completion relaunches one. `sessionSendsLaunchEvents` and
+  `handleEventsForBackgroundURLSession` are described for apps (and, on iOS, an extension's containing
+  app). A File Provider extension has no app delegate.
+
+### Choice: detached chunks in the extension (a), not uploads run by the app (b)
+
+Approach (a) can do chunked, resumable uploads. The fork's upload sessions take PUTs at the session's
+current offset only, one at a time: the session lock, `offset_mismatch` otherwise, and a failed PUT
+truncated back to the last whole chunk. Each chunk can therefore be a self-contained background upload
+task whose result is just the server's new offset. The journal, the session id, keep-both, the
+conditional commit and cancellation all stay where they are.
+
+Approach (b) would mean moving the executor, the journal writes and the item state into the app. The app
+would then have to tell the extension about every change, and the app may not be running either. It is
+not needed while (a) works.
+
+Keep-alive tricks (c), such as holding a call open or polling, are not used.
+
+### Design
+
+- **Which uploads.** An upload-session upload of a write answered early (`SessionResume.detach`, set
+  from `answered_early` when the engine has a chunk directory). A write whose call is still open keeps
+  its in-memory 8 MiB chunks: the system is waiting on that call, and it re-sends the call if the
+  extension ends.
+- **Chunks are files.** Each chunk is copied, 1 MiB at a time, into
+  `<App Group>/chunks/<account>/<key>-<offset>-<uuid>.chunk`. The key is a digest of the session id,
+  never the id itself: the id stays out of URLs, logs and task descriptions. A chunk is up to 64 MiB, the
+  fork's default `upload_session_max_chunk`. That leaves as much as possible in flight when the extension
+  is ended. A server configured with a lower limit answers 413, and the chunk is halved, down to 8 MiB.
+- **The transfer.** `BackgroundTransport` creates an upload task from the file and gives it the
+  description `sfp-chunk:<key>:<file>`. While the task is still suspended, as the header requires, it
+  registers the task for the item with `register(_:forItemWithIdentifier:)`. Then it resumes the task. A
+  failed registration is logged, and the chunk is sent anyway. The transport owns the file from then on,
+  and removes it when the transfer ends (`DetachableTransport`).
+- **The extension ends.** `invalidate` calls `detach()` first. When the engine's shutdown then cancels the
+  call, the call ends (the entry is left pending, as before) and the task is left running, with its file
+  in place.
+- **The next launch.** The startup scan keeps tasks with an `sfp-chunk:` description (it resumes one that
+  was left suspended) and cancels every other task, as before. It then removes chunk files that no kept
+  task reads and that are older than the process. Recovery runs the entry. `uploadInSession` waits for
+  the session's chunk still in flight (`settleEarlier`; for at most 10 minutes, after which a PUT beside
+  it waits on the server's session lock and is refused as `offset_mismatch`, which the upload already
+  handles). It then asks the server's offset and sends the next chunk. Every offset is accepted once, so
+  a chunk never lands twice or out of order. A chunk that ended while no extension ran is reported to the
+  new session's delegate, and its file is removed there.
+- **What stops it.** A delete, Move to Trash or a cancel without `detach` cancels the task with the call.
+  `cancelUploadSession` also cancels this session's chunks in flight from an earlier launch, before it
+  DELETEs the session.
+- **Waking.** Each launch moves the upload at least one chunk on. While a chunk file exists for the
+  account, the app wakes the extension sooner: when the status is older than 20 s, at most every 30 s
+  (otherwise 60 s and 2 minutes). Worst case, if the system neither keeps the extension running for a
+  registered task nor relaunches it when the task completes, this is about 64 MiB per 30 to 40 s, plus
+  what each launch's own few seconds send.
+- **Counting.** `attempts` stays the failure budget: a reaped call still gives its attempt back (finding 4),
+  or a long upload would fail after five launches. A new journal column, `sends` (schema 11), counts every
+  send across launches and is never lowered. The public line reads "sent (attempt N, send M)". A
+  continued session logs "continues at <offset> of <size> bytes" (byte counts only).
+- **Rollback.** A build before schema 11 ignores `sends`. A build before this change cancels the kept
+  tasks at its start, and its upload continues from the server's offset with in-memory chunks. That is
+  the old, slow behaviour, but nothing is lost or sent twice.
+
+### Open (VERIFY-ON-MAC)
+
+- Whether a registered task keeps the extension running until the task completes. If it does, the 6 s
+  reaping stops mattering, and the chunks just follow one another.
+- Whether a background task's completion relaunches the extension (`sessionSendsLaunchEvents`). If it
+  doesn't, the faster wake carries the upload.
+- Whether the system resumes a registered task itself, and whether `register` fails for an item answered
+  early ("transfer" log lines).
+- That a chunk in flight survives the extension being ended. The next launch logs "upload continues after
+  a chunk still in flight from an earlier launch", or "detached chunk ended with no call waiting", and
+  then "continues at X of Y bytes" with X growing by a chunk per launch.
+- Throughput of a 1 GB copy, against the same copy made with the extension kept busy.
+- That `rm` mid-upload still stops it: the task is cancelled, the session DELETEd, nothing is committed,
+  and the chunk directory is empty afterwards.
 
 ## App and extension
 
