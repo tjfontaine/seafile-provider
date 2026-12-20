@@ -8,9 +8,10 @@ import Foundation
 /// What the menu bar item shows. Each state has its own glyph, so a person can tell them apart without
 /// colour (103); the order is what matters most first.
 public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
-    case notSetUp, signedOut, needsALook, offline, cantSync, syncing, upToDate
+    case notSetUp, signedOut, needsALook, offline, cantSync, syncing, starting, paused, upToDate
 
-    /// `signedOut`: accounts signed out; `states`: each account's status (nil: no status yet).
+    /// `signedOut`: accounts signed out; `states`: each account's status (nil: no status yet; an account
+    /// missing from `states` counts as nil).
     public static func derive(accounts: Int, signedOut: Int, needsALook: Int, states: [StatusSnapshot.State?]) -> MenuBarState {
         if accounts == 0 { return .notSetUp }
         if signedOut > 0 || states.contains(.signedOut) { return .signedOut }
@@ -19,6 +20,12 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
         // writes that keep failing (finding 201): not "Syncing" or "Up to date"
         if states.contains(.error) { return .cantSync }
         if states.contains(.syncing) { return .syncing }
+        // paused accounts say nothing while another one is active; all paused is "Paused"
+        let all = states + Array(repeating: nil, count: max(0, accounts - states.count))
+        let active = all.filter { $0 != .paused }
+        if active.isEmpty { return .paused }
+        // an account whose extension hasn't reported yet is not "Up to date"
+        if active.contains(where: { $0 == nil }) { return .starting }
         return .upToDate
     }
 
@@ -31,6 +38,8 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
         case .offline: "network.slash"
         case .cantSync: "exclamationmark.triangle.fill"
         case .syncing: "arrow.2.circlepath"
+        case .starting: "ellipsis.circle.fill"
+        case .paused: "pause.circle.fill"
         case .upToDate: nil
         }
     }
@@ -47,6 +56,8 @@ public enum MenuBarState: String, Sendable, Equatable, CaseIterable {
         case .offline: "can't reach the server"
         case .cantSync: "can't sync some items"
         case .syncing: "syncing"
+        case .starting: "starting"
+        case .paused: "paused"
         case .upToDate: "up to date"
         }
     }
