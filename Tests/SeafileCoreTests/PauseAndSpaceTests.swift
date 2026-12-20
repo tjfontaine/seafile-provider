@@ -18,7 +18,10 @@ import Testing
         let file: FileObject
         let fileID: ObjectID
         init(blocks n: Int) {
-            blocks = (0..<n).map { i in Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ i) }) }
+            // one pattern, made once (a 20-block file made per byte was slow enough to delay timing tests on
+            // CI), with each block's index in its first bytes so every block differs
+            let base = Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+            blocks = (0..<n).map { i in var d = base; d[0] = UInt8(truncatingIfNeeded: i); d[1] = UInt8(truncatingIfNeeded: i >> 8); d[2] = 0xB1; return d }
             ids = blocks.map { SHA1.objectID($0).hex }
             file = FileObject(size: Int64(n << 20), blockIDs: blocks.map { SHA1.objectID($0) })
             fileID = SHA1.objectID(FSObject.file(file).canonicalJSON())

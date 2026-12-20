@@ -68,8 +68,9 @@ import Testing
         await w.setPollLog { l in lines.withLock { $0.append(l) } }
         await w.setRepos([RepoID("0b5c6a3e-8e4f-4f0e-9a51-2c1d3e4f5a6b")!])
         _ = await w.start()
-        // four failures: the wait is now 16 intervals (4.8 s)
-        #expect(await LifecycleFixTests.waitFor { lines.withLock { $0.contains { $0.contains("(4 failed") } } })
+        // four failures: the wait is now 16 intervals (4.8 s). 30 s: a loaded two-core CI runner missed 15 s
+        // once (e98c7c1)
+        #expect(await LifecycleFixTests.waitFor({ lines.withLock { $0.contains { $0.contains("(4 failed") } } }, within: .seconds(30)))
         let before = t.polls.withLock { $0 }
         await w.serverAnswered()
         let polled = await LifecycleFixTests.waitFor({ t.polls.withLock { $0 } > before }, within: .seconds(2))

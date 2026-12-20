@@ -154,6 +154,12 @@ extension SyncEngine {
     /// uploaded (and its lease row goes with the entry).
     func adoptLanded() async {
         guard let leases = try? await store.uploadLeases() else { return }
+        // one being finished already (the background run saw the landing first): waited for, so this
+        // answer reports it (a loaded test run answered without it)
+        let start = ContinuousClock.now
+        while leases.contains(where: { $0.value.handoff == "landed" && executing.contains($0.key) }), ContinuousClock.now - start < .seconds(5) {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         for (opID, l) in leases where l.handoff == "landed" && !executing.contains(opID) {
             guard let e = try? await store.journalEntry(opID) else { try? await store.dropUploadLease(opID); continue }
             guard [.pending, .sent].contains(e.state) else { try? await store.dropUploadLease(opID); continue }
