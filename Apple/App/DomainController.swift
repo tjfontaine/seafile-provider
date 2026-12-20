@@ -231,9 +231,9 @@ enum DomainController {
         guard let m = await manager(account) else { log.error("free up space: no manager for the domain"); return out }
         for (i, lib) in libs.enumerated() {
             await progress(i, libs.count)
-            let (outcome, pinned) = await evictPlanned(lib.id.fileProviderIdentifier, m)
-            out.libraries.append(.init(lib.name, outcome, pinned: pinned))
-            log.notice("free up space: \(lib.id.raw, privacy: .public) \(String(describing: outcome), privacy: .public), \(pinned, privacy: .public) pinned")
+            let (outcome, items) = await evictPlanned(lib.id.fileProviderIdentifier, m)
+            out.libraries.append(.init(lib.name, outcome, items: items))
+            log.notice("free up space: \(lib.id.raw, privacy: .public) \(String(describing: outcome), privacy: .public)\(items.map { " items \($0)" } ?? "", privacy: .public)")
         }
         await progress(libs.count, libs.count)
         return out
@@ -250,12 +250,12 @@ enum DomainController {
         }
     }
 
-    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> (EvictionSummary.Outcome, Int) {
+    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> (EvictionSummary.Outcome, EvictionSummary.Tally?) {
         var outcome = await evictOnce(id, m)
         var attempt = 0
         while true {
             switch EvictionPlan.next(after: outcome, attempt: attempt) {
-            case .done: return (outcome, 0)
+            case .done: return (outcome, nil)
             case .retry(let wait):
                 log.notice("free up space: \(id.rawValue, privacy: .public) again in \(wait, privacy: .public) s")
                 try? await Task.sleep(for: .seconds(wait))
@@ -265,11 +265,11 @@ enum DomainController {
                 let budget = Budget(EvictionPlan.maxItems)
                 guard let items = await childOutcomes(of: id, m, depth: 1, budget: budget) else {
                     log.notice("free up space: \(id.rawValue, privacy: .public) item by item: couldn't list it")
-                    return (outcome, 0)
+                    return (outcome, nil)
                 }
-                let (combined, pinned) = EvictionSummary.Outcome.combine(items)
-                log.notice("free up space: \(id.rawValue, privacy: .public) item by item: \(items.count, privacy: .public) items, \(String(describing: combined), privacy: .public), \(pinned, privacy: .public) pinned")
-                return (combined, pinned)
+                let tally = EvictionSummary.Tally.of(items)
+                log.notice("free up space: \(id.rawValue, privacy: .public) item by item: \(items.count, privacy: .public) items, \(String(describing: tally), privacy: .public)")
+                return (outcome, tally)
             }
         }
     }
@@ -304,12 +304,16 @@ enum DomainController {
                 log.notice("free up space: a child of \(id.rawValue, privacy: .public) has no identifier (\(isFolder ? "folder" : "file", privacy: .public), ext \(child.pathExtension.count <= 8 ? child.pathExtension : "long", privacy: .public)): \(Redact.code(error), privacy: .public); skipped as busy")
                 out.append(.busy); continue
             }
-            var o = await evictOnce(cid, m)
+            let o = await evictOnce(cid, m)
+            // a refused folder is opened: its items count one by one; a pinned folder counts itself too
+            // (41b9352: five -2008 refusals, one of them the folder, showed as "4 pinned")
             if isFolder, depth < EvictionPlan.maxDepth, o != .freed, o != .keptChanges,
                let inner = await childOutcomes(of: cid, m, depth: depth + 1, budget: budget) {
-                o = EvictionSummary.Outcome.folded(inner)
+                if case .freedKeepingPinned = o { out.append(o) }
+                out += inner
+            } else {
+                out.append(o)
             }
-            out.append(o)
         }
         return out
     }

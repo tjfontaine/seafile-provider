@@ -335,7 +335,12 @@ actor ExtensionRuntime {
             writeSignedOut()
         default: break
         }
-        // the domain, code and case names are public; messages (URLs, names) stay private (finding 74)
+        // the domain, code and case names are public; messages (URLs, names) stay private (finding 74).
+        // Paused kinds carry no message of their own: public in full (41b9352 showed "<private>")
+        if kind == .paused || kind == .pausedFetch {
+            log.notice("\(kind.name, privacy: .public) \(Redact.code(e), privacy: .public): \(Redact.error(e), privacy: .public)")
+            return
+        }
         log.error("\(kind.name, privacy: .public) \(Redact.code(e), privacy: .public): \(Redact.error(e), privacy: .private)")
     }
 

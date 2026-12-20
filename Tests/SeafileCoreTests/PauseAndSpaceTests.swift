@@ -296,17 +296,11 @@ import Testing
         typealias L = EvictionSummary.Library
         var s = EvictionSummary([L("A", .freed), L("B", .freed)], bytesFreed: 3_200_000_000)
         #expect(s.level == .success)
-        #expect(s.sentence.hasPrefix("Freed 3.2 GB in 2 libraries. They stay on the server."))
-        #expect(!s.sentence.contains("Kept"))
-        // pinned is kept, never an error, and still counts as freed
-        s = EvictionSummary([L("A", .freed), L("Photos", .freedKeepingPinned(1))])
-        #expect(s.level == .info && s.freedCount == 2)
-        #expect(s.sentence == "Freed up space in 2 libraries. They stay on the server. Kept: Photos: kept 1 item set to Keep Downloaded.")
+        #expect(s.sentence == "Freed 3.2 GB in 2 libraries. Freed files stay on the server.")
         // one reason per library, from what applied; unknown said plainly with its code
         s = EvictionSummary([L("A", .freed), L("Work", .busy), L("Old", .failed("NSCocoaErrorDomain 256"))])
         #expect(s.level == .info)
-        #expect(s.sentence.contains("in 1 library") && s.sentence.contains("Work: busy syncing, try again in a minute"))
-        #expect(s.sentence.contains("Old: macOS didn't say why (NSCocoaErrorDomain 256)"))
+        #expect(s.sentence == "Freed up space in 1 library; Work: busy syncing, try again in a minute; Old: macOS didn't say why (NSCocoaErrorDomain 256). Freed files stay on the server.")
         #expect(!s.sentence.contains("open in an app"), "no list of guesses")
         // nothing freed: the only case that is a problem
         s = EvictionSummary([L("Work", .keptChanges)])
@@ -315,41 +309,40 @@ import Testing
         #expect(EvictionSummary([L("A", .freed)]).notice(accountID: "a").kind == .spaceFreed)
         #expect(EvictionSummary().sentence == "Nothing to free up.")
         // a measured shrink (eviction finishing later) isn't shown as an amount
-        #expect(EvictionSummary([L("A", .freed)], bytesFreed: -5).sentence.hasPrefix("Freed up space in 1 library"))
+        #expect(EvictionSummary([L("A", .freed)], bytesFreed: -5).sentence.hasPrefix("Freed up space in 1 library."))
         #expect(EvictionSummary.progressLine(done: 3, total: 24) == "Freeing up space… 3 of 24 libraries")
     }
 
     @Test func freeUpSpaceRetriesThenGoesItemByItem() {
-        typealias O = EvictionSummary.Outcome
         #expect(EvictionPlan.next(after: .freed, attempt: 0) == .done)
         #expect(EvictionPlan.next(after: .keptChanges, attempt: 0) == .done)
         #expect(EvictionPlan.next(after: .failed("x"), attempt: 0) == .retry(afterSeconds: EvictionPlan.retryWait))
         #expect(EvictionPlan.next(after: .busy, attempt: 0) == .retry(afterSeconds: EvictionPlan.retryWait))
         #expect(EvictionPlan.next(after: .failed("x"), attempt: 1) == .itemByItem)
         #expect(EvictionPlan.next(after: .freedKeepingPinned(0), attempt: 0) == .itemByItem, "pinned children: free the rest")
-        // item by item: pinned items add up, the most actionable reason wins, and pins are kept beside it
-        #expect(O.combine([.freed, .freedKeepingPinned(1), .freedKeepingPinned(2)]) == (.freed, 3))
-        #expect(O.combine([.freed, .freed]) == (.freed, 0))
-        #expect(O.combine([.freed, .failed("x"), .busy, .freedKeepingPinned(1)]) == (.busy, 1))
-        #expect(O.combine([.busy, .keptChanges]) == (.keptChanges, 0))
-        #expect(O.combine([]) == (.freed, 0))
-        #expect(O.folded([.freedKeepingPinned(2), .freed]) == .freedKeepingPinned(2))
-        #expect(O.folded([.freedKeepingPinned(2), .busy]) == .busy)
     }
 
-    // Mac results for 5ddf70f: 45 items, five pinned (-2008) and one without an identifier; the panel
-    // said "macOS didn't say why (no identifier)" and counted no pins
-    @Test func freeUpSpaceKeepsPinCountsBesideAnotherReason() {
+    // Mac results for 41b9352: five items refused with -2008 (one the pinned folder) showed as "4 pinned",
+    // one bare NSCocoaErrorDomain 256 wasn't mentioned, and "in 24 libraries" counted the one that kept items
+    @Test func freeUpSpaceCountsEveryKeptItemAndOnlyWholeLibraries() {
         typealias L = EvictionSummary.Library
-        // the child with no identifier is skipped as busy; the five pins are counted
-        let (o, pinned) = EvictionSummary.Outcome.combine(Array(repeating: .freed, count: 39) + Array(repeating: .freedKeepingPinned(1), count: 5) + [.busy])
-        let s = EvictionSummary([L("A", .freed), L("L144", o, pinned: pinned)])
-        #expect(s.freedCount == 2)
-        #expect(s.sentence == "Freed up space in 2 libraries. They stay on the server. Kept: L144: kept 5 items set to Keep Downloaded, busy syncing, try again in a minute.")
-        #expect(!s.sentence.contains("didn't say why"))
-        // only pins: one reason
-        #expect(L("P", .freed, pinned: 5).reason == "kept 5 items set to Keep Downloaded")
-        #expect(L("P", .freedKeepingPinned(0), pinned: 5).reason == "kept 5 items set to Keep Downloaded")
+        typealias O = EvictionSummary.Outcome
+        // the pass as DomainController builds it: the pinned folder itself, then its items, then the rest
+        let items: [O] = [.freedKeepingPinned(1)] + Array(repeating: .freedKeepingPinned(1), count: 4)
+            + [.failed("NSCocoaErrorDomain 256")] + Array(repeating: .freed, count: 39)
+        let t = EvictionSummary.Tally.of(items)
+        #expect(t == EvictionSummary.Tally(freed: 39, pinned: 5, refused: 1))
+        #expect(t.reason == "kept 5 items set to Keep Downloaded, 1 item macOS wouldn't free")
+        let libs = (1...23).map { L("L\($0)", .freed) } + [L("L144", .failed("NSCocoaErrorDomain 256"), items: t)]
+        let s = EvictionSummary(libs)
+        #expect(s.fullyFreed == 23 && s.freedCount == 24 && s.level == .info)
+        #expect(s.sentence == "Freed up space in 23 libraries; L144: kept 5 items set to Keep Downloaded, 1 item macOS wouldn't free. Freed files stay on the server.")
+        // every kind counted, none hidden behind another
+        #expect(EvictionSummary.Tally.of([.busy, .keptChanges, .failed("x"), .freedKeepingPinned(0)]).reason
+                == "kept 1 item set to Keep Downloaded, 1 item with changes not yet uploaded, 1 item busy syncing, try again in a minute, 1 item macOS wouldn't free")
+        // only pins: still freed in part, and said so; nothing freed whole
+        let pinsOnly = EvictionSummary([L("P", .freedKeepingPinned(0), items: EvictionSummary.Tally(pinned: 2))])
+        #expect(pinsOnly.level == .info && pinsOnly.sentence == "Freed some space; P: kept 2 items set to Keep Downloaded. Freed files stay on the server.")
         #expect(L("P", .freed).reason == nil)
     }
 

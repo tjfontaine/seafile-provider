@@ -776,7 +776,15 @@ early. The extension keeps everything else:
       as for the root), each child's identifier comes from
       `NSFileProviderManager.identifierForUserVisibleFile(at:)`, and each child is evicted on its own. A
       refused folder is opened in turn, at most 3 levels and 2,000 items.
-    - What is left is one reason per library, the most actionable first: "has changes not yet uploaded"
+    - The pass counts every item it evicts on its own, by kind (`EvictionSummary.Tally`): pinned,
+      changes not yet uploaded, busy, and refused for no named reason ("1 item macOS wouldn't free").
+      A pinned folder counts as one item and so does each pinned item inside it (Mac results for
+      41b9352: five -2008 refusals, one of them the folder, showed as "4 pinned", and a bare
+      NSCocoaErrorDomain 256 on one item wasn't mentioned). The row lists every kind that applied:
+      "L144: kept 5 items set to Keep Downloaded, 1 item macOS wouldn't free".
+    - The count of libraries is of those freed whole; a library that kept items is named after it
+      ("Freed up space in 23 libraries; L144: …"), not counted in it.
+    - Without an item-by-item pass, what is left is one reason per library, the most actionable first: "has changes not yet uploaded"
       (`unsyncedEdits`, `NSFileWriteNoPermissionError`), "busy syncing, try again in a minute" (EBUSY),
       or "macOS didn't say why (<code>)". No list of guesses.
     - Every refusal is logged publicly with its whole error chain (`Redact.code`: domain and code at each
@@ -810,10 +818,13 @@ early. The extension keeps everything else:
     - What the person sees of a refusal: Finder showed only "error -36, The operation can't be
       completed" for the Cocoa read error, not its text (Mac results for 5ddf70f). The error also
       carries a failure reason and a recovery suggestion, in case a presenter reads them; no public
-      domain or code is documented to make Finder show a provider's text. So the status file counts the
+      domain or code is documented to make Finder show a provider's text, and with them set Finder still
+      showed only -36 (Mac results for 41b9352). So the notification is the way the person hears it: the
+      status file counts the
       refusals since Pause began (`pausedRefusals`), and the app sends one notification per pause per
       account: "Seafile is paused; some files will download after Resume." The log line "to system:
-      pausedFetch …" now carries that fixed sentence publicly.
+      pausedFetch …" now carries that fixed sentence publicly, and so does the extension's own line
+      before it ("pausedFetch EngineError.pausedFetch: pausedFetch").
     - Partial fetches (a video or a large file read in parts) are always admitted; read-ahead still
       limits them to what is read.
     - A download already running when Pause comes stops at its next block with `pausedFetch`, and its
