@@ -66,7 +66,7 @@ final class Updater: NSObject, SPUUpdaterDelegate {
             Self.log.notice("updates: off (this build has no feed URL or public key) build=\(BuildInfo.current.line, privacy: .public)")
             return
         }
-        let c = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+        let c = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
         c.updater.userAgentString = BuildInfo.current.userAgent // the feed's access log names the build too
         controller = c
         c.startUpdater()
@@ -149,4 +149,11 @@ extension AppModel {
     func updateGate() -> UpdateGate.Decision {
         UpdateGate.decide(accounts.compactMap { a in status[a.id].map { UpdateGate.Domain($0, systemPending: systemPending[a.id]) } })
     }
+}
+
+/// Installs are automatic and there is no update window to remind about; saying so stops Sparkle's
+/// warning that a background app "does not implement gentle reminders" (seen on the Mac, steps 59-61).
+/// The standard driver still shows the window for Check for Updates… (the person asked).
+extension Updater: SPUStandardUserDriverDelegate {
+    var supportsGentleScheduledUpdateReminders: Bool { true }
 }
