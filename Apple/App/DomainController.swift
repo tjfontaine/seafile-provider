@@ -179,6 +179,22 @@ enum DomainController {
         }
     }
 
+    /// The server answers: tells the system a serverUnreachable it was given is resolved. After that error
+    /// the system pauses the domain's work until told (Apple: signalErrorResolved). The extension does it
+    /// when it hears from the server; the app does it too, at launch and when its own check sees the server
+    /// again, so a pause is cleared even while the extension isn't running (a trial Mac, 2026-12-20: the
+    /// first listing failed one second after sign-in and the domain stayed paused). Harmless when nothing
+    /// is paused. Logged publicly.
+    static func serverReachable(_ account: AccountConfig, why: String) async {
+        guard let m = await manager(account) else { return }
+        do {
+            try await m.signalErrorResolved(NSFileProviderError(.serverUnreachable) as NSError)
+            log.notice("server reachable (\(why, privacy: .public)): serverUnreachable resolved")
+        } catch {
+            log.error("server reachable (\(why, privacy: .public)): signalErrorResolved failed: \(Redact.code(error), privacy: .public)")
+        }
+    }
+
     /// After signing in again (finding 91): tells the system the notAuthenticated it was given is resolved
     /// (Apple: signalErrorResolved, "As soon as you resolve the underlying error, call this method to tell
     /// the system to retry the original action"), then signals the working set. Both are logged publicly.

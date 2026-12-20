@@ -15,6 +15,8 @@ actor ExtensionRuntime {
     private var background: [Task<Void, Never>] = []
     private var lastSync: Date?
     private var online = true
+    /// serverUnreachable went to the system: it pauses the domain until told the error is resolved.
+    private var unreachable = UnreachableLatch()
     private var pushConnected = false
     private var active = 0
     private var account: AccountConfig?
@@ -277,13 +279,16 @@ actor ExtensionRuntime {
     /// "Last synced" shows (finding 173: accounts with nothing to transfer never showed it).
     func noteSynced() {
         lastSync = Date(); online = true; gate.succeeded()
+        // the system paused this domain's uploads and fetches when it got serverUnreachable: tell it the
+        // server is back, or a copy into the folder waits with no end (a trial Mac, 2026-12-20)
+        if unreachable.serverAnswered() { Task { await self.signalResolved(NSFileProviderError(.serverUnreachable) as NSError) } }
         // the server answered: a poll backed off while it was down runs now (finding 266)
         if let w = watcher { Task { await w.serverAnswered() } }
     }
     func noteError(_ e: any Error) {
         let kind = ProviderErrors.classify(e)
         switch kind {
-        case .serverUnreachable: online = false
+        case .serverUnreachable: online = false; unreachable.reportedUnreachable()
         case .notAuthenticated:
             // the keychain had no better token either (finding 28): signed out until it does (finding 91)
             if engineReady { gate.failed(token: currentToken()) }

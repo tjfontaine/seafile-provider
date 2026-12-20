@@ -47,7 +47,12 @@ final class AppModel {
         refresher = Task { [weak self] in
             while !Task.isCancelled {
                 if let self {
+                    let before = self.unreachable
                     self.unreachable = ServerReach.spread(await self.watcher.unreachable(), accounts: self.accounts) // finding 148
+                    // back online: the system may have paused the domain on serverUnreachable
+                    for a in self.accounts where before.contains(a.id) && !self.unreachable.contains(a.id) {
+                        Task { await DomainController.serverReachable(a, why: "back online") }
+                    }
                     self.tokenRefused = await self.watcher.tokenRefused()
                 }
                 self?.readStatus()
@@ -61,6 +66,8 @@ final class AppModel {
             // older domains (finding 82); a folder macOS kept meanwhile is shown in the menu (finding 184)
             if let kept = await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()).first ?? unlisted { problem = kept }
             self.reload() // names may have followed their domains (finding 99)
+            // a pause on serverUnreachable from before this launch is cleared (a trial Mac, 2026-12-20)
+            for a in self.accounts where !self.unreachable.contains(a.id) { await DomainController.serverReachable(a, why: "launch") }
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110)
             if !self.accounts.isEmpty { self.applyLoginItem() }

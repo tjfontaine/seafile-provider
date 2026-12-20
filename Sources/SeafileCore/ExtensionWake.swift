@@ -20,3 +20,20 @@ public enum ExtensionWake {
         return true
     }
 }
+
+/// Whether the system was told the server is unreachable and hasn't yet been told it's back. After
+/// `serverUnreachable` the system pauses the domain's work until the extension calls
+/// `signalErrorResolved` (Apple: NSFileProviderManager). We never did, so a first listing that failed
+/// one second after sign-in (before Local Network access was allowed) left a 100 GB copy waiting, with
+/// the extension idle and the menu saying Up to date (a trial Mac, 2026-12-20).
+public struct UnreachableLatch: Sendable, Equatable {
+    public private(set) var reported = false
+    public init() {}
+    /// An error of this kind went to the system.
+    public mutating func reportedUnreachable() { reported = true }
+    /// The server answered. True once per outage: then signal the error resolved.
+    public mutating func serverAnswered() -> Bool {
+        defer { reported = false }
+        return reported
+    }
+}

@@ -21,3 +21,15 @@ import Testing
         #expect(ExtensionWake.shouldWake(s, now: now, lastWake: now.addingTimeInterval(-121)))
     }
 }
+
+@Suite struct UnreachableLatchTests {
+    @Test func resolvedOncePerOutage() {
+        var l = UnreachableLatch()
+        var r = l.serverAnswered(); #expect(!r)    // nothing reported: nothing to resolve
+        l.reportedUnreachable(); l.reportedUnreachable()
+        r = l.serverAnswered(); #expect(r)         // the first answer resolves it
+        r = l.serverAnswered(); #expect(!r)        // and only once
+        l.reportedUnreachable()
+        r = l.serverAnswered(); #expect(r)         // a later outage again
+    }
+}
