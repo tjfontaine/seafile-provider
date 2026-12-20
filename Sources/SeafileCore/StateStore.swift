@@ -5,7 +5,7 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 11
+    public static let schemaVersion: Int64 = 12
     /// The oldest schema that can safely open a store this build writes. Every change so far is additive
     /// (new tables and nullable columns an older build ignores), so any build can open it: this stays 1
     /// until a change an older build would misread, which then raises it to that change's version.
@@ -127,6 +127,10 @@ public actor StateStore {
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("sends")) {
             try db.exec("ALTER TABLE journal ADD COLUMN sends INTEGER")
         }
+        // v12: upload_leases, which process uploads a write answered early (the app or the extension,
+        // "Uploads run by the app", ARCHITECTURE.md). A table of its own: journal rows are written whole
+        // (INSERT OR REPLACE), which would reset lease columns. An older build doesn't read it.
+        try db.exec("CREATE TABLE IF NOT EXISTS upload_leases(op_id TEXT PRIMARY KEY, owner TEXT NOT NULL, until REAL NOT NULL, handoff TEXT)")
         // an older build never lowers the markers a newer one wrote (rollback: the newer build reopens it
         // with its own additions intact, and an older build after that still sees what it needs)
         try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?)", [.text(String(max(schemaVersion, before.schema ?? 0)))])
@@ -401,6 +405,78 @@ public actor StateStore {
     public func journalEntry(_ id: String) throws -> JournalEntry? {
         try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))
     }
+    // MARK: upload leases (two processes: the app and the extension)
+
+    /// One write's lease: who uploads it, until when, and what the other side asked or was told.
+    public struct UploadLease: Sendable, Equatable {
+        public var owner: String
+        public var until: Date
+        /// `cancel`: the extension wants the upload stopped (a delete, trash or rename); `landed`: the app
+        /// committed it and the extension is to finish it.
+        public var handoff: String?
+        public func live(at now: Date) -> Bool { until > now }
+    }
+
+    public func uploadLease(_ opID: String) throws -> UploadLease? {
+        guard let r = try db.query("SELECT owner, until, handoff FROM upload_leases WHERE op_id=?", [.text(opID)]).first,
+              let owner = r[0].text else { return nil }
+        return UploadLease(owner: owner, until: Date(timeIntervalSinceReferenceDate: r[1].doubleValue), handoff: r[2].text)
+    }
+
+    public func uploadLeases() throws -> [String: UploadLease] {
+        var out: [String: UploadLease] = [:]
+        for r in try db.query("SELECT op_id, owner, until, handoff FROM upload_leases") {
+            guard let id = r[0].text, let owner = r[1].text else { continue }
+            out[id] = UploadLease(owner: owner, until: Date(timeIntervalSinceReferenceDate: r[2].doubleValue), handoff: r[3].text)
+        }
+        return out
+    }
+
+    /// Takes or renews the lease in one statement (atomic across processes): only when no one holds it,
+    /// its holder's time ran out, or `owner` holds it already; never over a `landed` or `cancel` handoff
+    /// held by someone else. True: `owner` holds it until `until`.
+    public func claimUpload(_ opID: String, owner: String, until: Date, now: Date = Date()) throws -> Bool {
+        try db.query("""
+            INSERT INTO upload_leases(op_id, owner, until, handoff) VALUES(?, ?, ?, NULL)
+            ON CONFLICT(op_id) DO UPDATE SET owner=excluded.owner, until=excluded.until,
+                handoff=CASE WHEN upload_leases.owner=excluded.owner THEN upload_leases.handoff ELSE NULL END
+            WHERE upload_leases.owner=excluded.owner OR (upload_leases.until < ? AND upload_leases.handoff IS NULL)
+            """, [.text(opID), .text(owner), .double(until.timeIntervalSinceReferenceDate), .double(now.timeIntervalSinceReferenceDate)])
+        let now = try uploadLease(opID)
+        return now?.owner == owner && now?.until == until
+    }
+
+    /// Lets go of a lease `owner` holds (a `landed` handoff stays: it is the message to the extension).
+    public func releaseUpload(_ opID: String, owner: String) throws {
+        try db.query("DELETE FROM upload_leases WHERE op_id=? AND owner=? AND (handoff IS NULL OR handoff='cancel')", [.text(opID), .text(owner)])
+    }
+
+    /// The holder committed the upload: the lease ends, and says `landed` until the extension finishes it.
+    public func markUploadLanded(_ opID: String, owner: String, now: Date = Date()) throws {
+        try db.query("UPDATE upload_leases SET handoff='landed', until=? WHERE op_id=? AND owner=?",
+                     [.double(now.timeIntervalSinceReferenceDate), .text(opID), .text(owner)])
+    }
+
+    /// Asks the holder to stop (it sees this at its next renewal).
+    public func requestUploadCancel(_ opID: String) throws {
+        try db.query("UPDATE upload_leases SET handoff='cancel' WHERE op_id=? AND (handoff IS NULL OR handoff='cancel')", [.text(opID)])
+    }
+
+    /// Removes a lease whoever holds it (the extension, once it has finished or closed the write).
+    public func dropUploadLease(_ opID: String) throws {
+        try db.query("DELETE FROM upload_leases WHERE op_id=?", [.text(opID)])
+    }
+
+    /// The fields an upload run changes, written only while the entry is still open: a row the extension
+    /// closed meanwhile (a delete) is never brought back (the app writes only these, never whole rows).
+    public func journalRunUpdate(_ e: JournalEntry) throws {
+        try db.query("""
+            UPDATE journal SET state=?, attempts=?, sends=?, last_error=?, fail_reason=?, updated=?
+            WHERE op_id=? AND state IN ('pending','sent')
+            """, [.text(e.state.rawValue), .int(Int64(e.attempts)), .int(Int64(e.sends)), e.lastError.map { .text($0) } ?? .null,
+                  e.failReason.map { .text($0.rawValue) } ?? .null, .double(e.updated.timeIntervalSinceReferenceDate), .text(e.opID)])
+    }
+
     public func pruneJournal(olderThan: Date) throws {
         try db.query("DELETE FROM journal WHERE state IN ('done','cancelled') AND updated < ?", [.double(olderThan.timeIntervalSinceReferenceDate)])
     }

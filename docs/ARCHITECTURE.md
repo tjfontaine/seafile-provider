@@ -338,6 +338,10 @@ is shared with macOS) and the DocC JSON for createItem, modifyItem, deleteItem a
 
 ## Uploads that outlive the extension
 
+> Superseded as the main path by "Uploads run by the app" below (a trial Mac, 28d4056: a registered task
+> did not keep the extension running, and the upload averaged about 1.1 MB/s on a 4 MB/s link). What
+> follows is now the fallback, used when the app isn't running.
+
 ### What the Mac showed (b5a0dab, macOS 27.4)
 
 The early answer worked: it came about 3 s after the copy started, and a new library appeared in 10 s
@@ -448,6 +452,125 @@ Keep-alive tricks (c), such as holding a call open or polling, are not used.
 - Throughput of a 1 GB copy, against the same copy made with the extension kept busy.
 - That `rm` mid-upload still stops it: the task is cancelled, the session DELETEd, nothing is committed,
   and the chunk directory is empty afterwards.
+
+## Uploads run by the app
+
+### What the Mac showed (28d4056, macOS 27.4, a 4 MB/s throttled link)
+
+- A registered task did not keep the extension running. `invalidate` came about 6 s after each launch,
+  and `detach` was logged.
+- The detached chunk went on: "detached chunk ended with no call waiting: status 200".
+- Nothing then ran until the app's 60 s no-status wake. The 30 s "chunk in flight" wake never fired,
+  because the chunk's file was removed when it landed, so the app saw no chunk at all.
+- Net result: about 16 s of sending and 45 s idle per 64 MiB chunk, about 1.1 MB/s on a 4 MB/s link.
+  The bar is iCloud or Dropbox class, so the extension can't be the process that uploads.
+
+### Choice
+
+The menu-bar app runs for the whole session: it is a login item (LoginItem), it already watches the
+server (AppWatcher), and the system doesn't end it when idle. It now runs the uploads of writes answered
+early. The extension keeps everything else:
+- the in-call path for small files and everything that isn't an upload
+- answering the system early, staging the file and journalling the write
+- the item states, and finishing a write once it has landed
+- uploading itself when no app is running: the detached-chunk fallback above, with the existing wake
+
+### What Apple documents
+
+- App Groups: `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)` returns the container
+  shared by the apps and extensions in the group. Apple's App Extension Programming Guide, "Sharing Data
+  with Your Containing App", says a containing app and its extension have no access to each other's own
+  containers, and that an app group's shared container is the way to share data. Our journal (state.db),
+  status files and staging are already there, so the app opens the same database file.
+- SQLite in WAL mode (sqlite.org/wal.html) works for processes on one host (not over a network
+  filesystem), with readers and one writer at a time. `SQLiteDB` already opens every file-backed store in
+  WAL mode, with a 5 s busy timeout.
+- Nothing Apple documents keeps an idle File Provider extension running, and the Mac showed that a
+  registered transfer doesn't either (above).
+
+### Design
+
+- **Who uploads: a lease per write.** A table of its own, `upload_leases(op_id, owner, until, handoff)`
+  (schema 12). It isn't journal columns, because journal rows are written whole and that would reset them.
+  - A claim is one UPSERT, so it is atomic across the two processes. It succeeds only if no one holds the
+    write, the holder is the caller, or the holder's time ran out with no handoff pending.
+  - A lease lasts 30 s, and its holder renews it. The app renews every 2 s, and each renewal is also when
+    it checks for a cancel request. The extension renews every 10 s.
+  - Owners are named `app:<uuid>` and `ext:<uuid>`.
+- **The app's heartbeat.** It is a meta row written at most every 8 s. If it is fresher than 30 s, the
+  extension leaves writes answered early to the app: its background run and its recovery log "left to the
+  app" and return. With no fresh heartbeat, the extension uploads them itself, under its own lease (the
+  fallback). When the app dies, its lease and heartbeat run out within 30 s. When an extension is ended,
+  its lease runs out the same way, and the app takes the write over from the server's offset.
+- **The app's executor (`UploadAgent`, SeafileCore).** On every tick (2 s), the app looks for open journal
+  entries answered early (createFile or modify) that are:
+  - not held by anyone else, and with no handoff pending
+  - not waiting out a retry
+  - not in a read-only library
+
+  It takes up to two at once and sends each through the same `OperationExecutor`, so upload sessions
+  continue from the server's offset, and keep-both and the fork's conditional commit behave as in the
+  extension. Chunks are 64 MiB in memory (`SessionResume.largeChunks`; the app has no extension memory
+  limit), halved on a 413.
+  - It mirrors the extension's `run`: attempts and sends are counted, and a cancellation gives its attempt
+    back.
+  - An unreachable server doesn't use up attempts. A server error retries after 15 s, doubling to 5
+    minutes. After five failures, or a final error, the entry is marked failed (a Needs a look row with Try
+    Again in the extension).
+  - It writes only the fields a run changes (`journalRunUpdate`), and only while the entry is open, so a
+    row the extension closed is never brought back.
+- **Landing.** The lease's handoff becomes `landed`, and the app signals the working set. The extension's
+  next `changes(after:)` (and its recovery, and an edit or rename waiting on the write) finishes the entry
+  through recovery. It asks the server, finds the write done (`recoverOwn`), runs `finish`, and the item is
+  reported uploaded. Then the lease row goes with the entry (`closed`).
+- **Delete, trash, rename.** The extension asks for `cancel` (`takeBackFromApp`) and waits up to 10 s for
+  the lease to go.
+  - The app sees the request at its next renewal, stops the transfer, and lets go without touching the
+    journal row.
+  - The extension then settles the write as before: the session is DELETEd, the entry closed, the staged
+    copy removed. For a rename, the create is aimed at the new name and left pending, and the app sends it
+    there.
+  - If the app doesn't answer in 10 s, the session's DELETE makes its next PUT or commit fail.
+- **Progress.** `UploadAgent.progress()` gives each file's bytes sent (what the server accepted, including
+  the offset a session continued from) and the bytes left overall. The menu line adds, for example,
+  "Uploading 2 files, 1.4 GB left".
+- **Logs.** Category "upload" in the app; the lines are public and carry op tags and byte counts only:
+  - "write <op> createFile sent by the app (attempt N, send M)"
+  - "continues at X of Y bytes"
+  - "landed (app); the extension finishes it"
+
+  In the extension:
+  - "left to the app"
+  - "uploaded by the app; finished here"
+  - "taken back from the app"
+
+  The fallback's chunk-directory lines (counts only) stay.
+- **What is not done.**
+  - The fallback doesn't chain the next chunk from "detached chunk ended with no call waiting": that would
+    put the source file, the session and the token into the transport, which isn't a small change, and
+    the app makes it unnecessary whenever it runs.
+  - The 30 s chunk-in-flight wake matters only when the app runs, and then the app uploads. Its signal
+    (chunk files exist) misses the gap between chunks, which is what the Mac saw. It is left as it is.
+  - An app that quits doesn't release its leases at once; they run out in 30 s.
+- **Rollback.** A build before schema 12 doesn't read `upload_leases`, and its extension uploads writes
+  answered early itself (the 28d4056 behaviour). The app and the extension ship in one bundle, so they don't
+  mix builds.
+
+### Open (VERIFY-ON-MAC)
+
+- Throughput of a 1 GB copy, at 4 MB/s (it should be close to the link) and on the unthrottled LAN.
+- A folder of many large files: two run at once, the menu's files and bytes left go down honestly, and
+  every item ends uploaded with nothing sent twice (each file has one "sent by the app" line per attempt).
+- The handover: a copy started while the app isn't running is uploaded by the extension. If the app
+  starts then, it takes the write over within about 30 s of the extension being ended, from the server's
+  offset.
+- `rm`, Move to Trash and rename while the app uploads: "taken back from the app" within about 2 s, no
+  commit for rm or trash, and the new name for a rename.
+- Quitting the app mid-upload, then the extension (or the app relaunched) finishing it.
+- That the app can open the account's state.db in the App Group container while the extension has it
+  open, with no "database is locked" in either log.
+- That a landing shows in Finder promptly: the app's working-set signal, then the extension's "uploaded by
+  the app; finished here".
 
 ## App and extension
 

@@ -29,6 +29,9 @@ public struct SessionResume: Sendable {
     public var detach: DetachHint?
     /// Told (offset, size) when a session is continued from a non-zero offset: how far a reaped upload got.
     public var resumed: (@Sendable (Int64, Int64) async -> Void)?
+    /// Chunks as large as the server takes (64 MiB, halved on 413), in memory: the app's uploads, which
+    /// have no extension memory limit. The extension keeps 8 MiB.
+    public var largeChunks = false
     public init(sessionID: String?, detach: DetachHint? = nil, record: @escaping @Sendable (String?) async -> Void) {
         self.sessionID = sessionID; self.detach = detach; self.record = record
     }
@@ -115,7 +118,7 @@ extension SeafileClient {
         try await options.beforePost?()
         // detached chunks are files, not memory: as large as the server takes (64 MiB by default), so a
         // reaped extension leaves as much as possible in flight
-        var chunk = detacher != nil ? ChunkFiles.maximum : Int64(min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize))
+        var chunk = detacher != nil || resume.largeChunks ? ChunkFiles.maximum : Int64(min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize))
         if v.offset > 0 {
             options.progress?(v.offset)
             await resume.resumed?(v.offset, source.size)
@@ -137,7 +140,7 @@ extension SeafileClient {
                     guard !data.isEmpty else { throw SeafileError.corrupt("short read at \(v.offset)") }
                     r = try await session("PUT", url, id: v.sessionID, headers: headers, body: data)
                 }
-            } catch SeafileError.server(413, _) where detacher != nil && chunk > ChunkFiles.minimum {
+            } catch SeafileError.server(413, _) where (detacher != nil || resume.largeChunks) && chunk > ChunkFiles.minimum {
                 chunk = max(chunk / 2, ChunkFiles.minimum) // a server configured for smaller chunks
                 continue
             } catch SeafileError.server(409, _) {

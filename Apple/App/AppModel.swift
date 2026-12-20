@@ -17,6 +17,8 @@ final class AppModel {
     var startAtLogin: Bool = LoginItem.wanted
     let imports: ImportController
     @ObservationIgnored let watcher = AppWatcher()
+    /// Large writes answered early, uploaded by the app (AppUploads); its menu lines are observed.
+    let uploads = AppUploads()
     @ObservationIgnored private var enabledSince: [String: Date] = [:]
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     let credentials: any CredentialStore
@@ -56,6 +58,8 @@ final class AppModel {
                     self.tokenRefused = await self.watcher.tokenRefused()
                 }
                 self?.readStatus()
+                if let self { self.uploads.addMissing(self.accounts, credentials: self.credentials) } // a store the extension made since
+                self?.uploads.tick()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -128,6 +132,7 @@ final class AppModel {
         }
         if out != notices { notices = out }
         watcher.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
+        uploads.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
     }
 
     func perform(_ action: SetupAction, account: AccountConfig) {
@@ -326,7 +331,10 @@ final class AppModel {
     /// The account's status line; "Signed out" whenever it is, never "Up to date" (finding 91).
     func line(_ account: AccountConfig) -> String {
         if (try? credentials.read(account.credentialKey)) == nil { return "Signed out" }
-        return status[account.id]?.line() ?? "Starting…"
+        let base = status[account.id]?.line() ?? "Starting…"
+        // what the app is uploading, in bytes the server accepted (honest progress)
+        if let u = uploads.lines[account.id] { return base + " · " + u }
+        return base
     }
 
     var needsALookCount: Int { status.values.reduce(0) { $0 + $1.needsALook.count } }
@@ -453,6 +461,7 @@ final class AppModel {
         // the extension and the app's watcher stop using the token they hold (finding 231)
         post(.signedOut, to: account)
         watcher.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
+        uploads.update(accounts.filter { (try? credentials.read($0.credentialKey)) != nil }, credentials: credentials)
     }
 
     /// Changes not uploaded yet, for the Remove confirmation (finding 119); nil when unknown.

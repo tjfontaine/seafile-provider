@@ -110,6 +110,62 @@ extension SyncEngine {
         onJournalChange?()
     }
 
+    /// Whether this process should upload a write answered early now: not while the app holds it or runs
+    /// uploads (its heartbeat is fresh); yes for one the app landed (recovery finishes it) or left.
+    func uploadsHere(_ opID: String) async -> Bool {
+        if let l = try? await store.uploadLease(opID), l.owner != leaseOwner {
+            if l.handoff == "landed" { return true }
+            if l.live(at: Date()) { return false }
+        }
+        return await !UploadAgent.appIsRunning(store)
+    }
+
+    /// Runs `body` under this process's lease of the write, renewed every 10 s and released after; nil
+    /// when someone else holds it (the app took it meanwhile).
+    func leased<T: Sendable>(_ opID: String, _ body: () async throws -> T) async -> Result<T, any Error>? {
+        guard (try? await store.claimUpload(opID, owner: leaseOwner, until: Date().addingTimeInterval(UploadAgent.leaseFor))) == true else { return nil }
+        let renew = Task { [store, leaseOwner] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                if Task.isCancelled { return }
+                _ = try? await store.claimUpload(opID, owner: leaseOwner, until: Date().addingTimeInterval(UploadAgent.leaseFor))
+            }
+        }
+        let r: Result<T, any Error>
+        do { r = .success(try await body()) } catch { r = .failure(error) }
+        renew.cancel()
+        try? await store.releaseUpload(opID, owner: leaseOwner)
+        return r
+    }
+
+    /// Finishes the writes the app landed: recovery asks the server, finds each done, and reports the item
+    /// uploaded (and its lease row goes with the entry).
+    func adoptLanded() async {
+        guard let leases = try? await store.uploadLeases() else { return }
+        for (opID, l) in leases where l.handoff == "landed" && !executing.contains(opID) {
+            guard let e = try? await store.journalEntry(opID) else { try? await store.dropUploadLease(opID); continue }
+            guard [.pending, .sent].contains(e.state) else { try? await store.dropUploadLease(opID); continue }
+            do {
+                try await resume(e)
+                await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path): the app's upload finished here",
+                                      public: "write \(Self.opTag(opID)) \(e.kind.rawValue) uploaded by the app; finished here")
+            } catch { await diagnostics.log(.warning, "recover", "\(e.path): finishing the app's upload: \(error)") }
+        }
+    }
+
+    /// A delete, trash or rename of a write the app is uploading: the app is asked to stop and let go, and
+    /// this waits for it (at most `within`; after that the session's DELETE fails the app's next PUT anyway).
+    func takeBackFromApp(_ opID: String, within: Duration = .seconds(10)) async {
+        guard let l = try? await store.uploadLease(opID), l.owner != leaseOwner, l.live(at: Date()), l.handoff != "landed" else { return }
+        try? await store.requestUploadCancel(opID)
+        let end = ContinuousClock.now + within
+        while ContinuousClock.now < end {
+            guard let now = try? await store.uploadLease(opID), now.owner != leaseOwner, now.live(at: Date()), now.handoff != "landed" else { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await diagnostics.log(.info, "write", "the app let go of an upload", public: "write \(Self.opTag(opID)) taken back from the app")
+    }
+
     /// Where early answers stage detached chunks (the runtime: the App Group container).
     public func setChunkDirectory(_ url: URL?) { chunkDirectory = url }
 
@@ -124,8 +180,15 @@ extension SyncEngine {
         while true {
             try Task.checkCancellation()
             guard !shutDown, let e = try await store.journalEntry(opID), [.pending, .sent].contains(e.state), !executing.contains(opID) else { return }
+            // the app runs it while it is running (UploadAgent); else this process, under its own lease
+            guard await uploadsHere(opID) else {
+                await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) left to the app",
+                                      public: "write \(Self.opTag(opID)) \(e.kind.rawValue) left to the app")
+                return
+            }
+            guard let result = await leased(opID, { try await self.run(e, mtime: mtime, progress: progress) }) else { return }
             do {
-                _ = try await run(e, mtime: mtime, progress: progress)
+                _ = try result.get()
                 onChange?()
                 return
             } catch {
@@ -147,6 +210,7 @@ extension SyncEngine {
     /// settles it: `.landed` when the server had it already (finished as done), `.notSent` when it was
     /// closed as cancelled with its upload session dropped and its staged copy removed (finding 246).
     func stop(_ opID: String) async -> DroppedCreate {
+        await takeBackFromApp(opID)
         backgroundRuns[opID]?.task.cancel()
         running[opID]?.cancel()
         while executing.contains(opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -186,6 +250,7 @@ extension SyncEngine {
         try checkWritable(repo)
         var expected: ObjectID?
         if let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
+        await takeBackFromApp(w.opID)
         backgroundRuns[w.opID]?.task.cancel()
         running[w.opID]?.cancel()
         while executing.contains(w.opID) { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -216,6 +281,7 @@ extension SyncEngine {
     /// such a held modifyItem blocks fetches as a held createItem does.
     func waitForEarly(_ id: ItemID) async throws {
         while let w = early[id] {
+            await adoptLanded() // the app's upload of it may have landed
             if try await store.journalEntry(w.opID)?.state == .failed { return } // gave up: the write goes on without it
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 100_000_000)

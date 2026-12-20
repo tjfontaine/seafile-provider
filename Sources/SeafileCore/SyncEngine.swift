@@ -137,6 +137,8 @@ public actor SyncEngine {
     /// Where a write answered early stages its upload-session chunks, sent detached so they outlive the
     /// extension (DetachedUpload.swift; the App Group container on the Mac). nil: chunks in memory.
     var chunkDirectory: URL?
+    /// This process's name in `upload_leases` (the app's agent has its own, UploadAgent.swift).
+    let leaseOwner = "ext:" + UUID().uuidString.lowercased()
     /// Writes refused for quota whose recovery was already reported (finding 247): reported once.
     var quotaReported: Set<String> = []
     /// Folders being listed again for ids the server had not made yet ("<repo>:<nfc path>").
@@ -465,6 +467,7 @@ public actor SyncEngine {
     /// anchor, another epoch after a reset, a pruned generation) has expired (review finding 31).
     public func changes(after anchorData: Data) async throws -> Changes {
         guard let anchor = ChangeAnchor(data: anchorData) else { return .expired }
+        await adoptLanded() // uploads the app finished: reported uploaded in this answer
         switch try await store.changes(after: anchor) {
         case .expired: return .expired
         case .changes(let up, let del, let upTo, let more):
@@ -1199,6 +1202,7 @@ public actor SyncEngine {
     /// derive the item's dirty mark from the entries still open (review finding 4). The entry's final row
     /// is written in the same transaction as the items (review finding 32).
     func closed(_ e: JournalEntry, removeStaged: Bool) async throws {
+        try? await store.dropUploadLease(e.opID) // whoever held it: the write is over
         if e.kind == .createFile || e.kind == .createDirectory { map.release(repo: e.repo, path: e.path) }
         map.unexpect(e.itemID, fileID: e.expectedFileID)
         let stillOpen = try await store.journal(states: Self.openStates).contains { $0.itemID == e.itemID && $0.opID != e.opID }
@@ -1900,6 +1904,22 @@ public actor SyncEngine {
         guard !executing.contains(e0.opID) else { return }
         // what the store says now, not what a list read earlier said: a new write may have superseded it
         guard var e = try await store.journalEntry(e0.opID), [.pending, .sent].contains(e.state), !executing.contains(e.opID) else { return }
+        // a write answered early that the app uploads, or will: left to it; one it landed is finished here
+        if e.answeredEarly {
+            guard await uploadsHere(e.opID) else { return }
+            if (try? await store.uploadLease(e.opID))?.handoff != "landed" {
+                // a fallback upload in this process: under its lease, so the app never sends it beside us
+                let entry = e
+                guard let r = await leased(e.opID, { try await self.resumeHere(entry) }) else { return }
+                return try r.get()
+            }
+        }
+        try await resumeHere(e)
+    }
+
+    func resumeHere(_ e0: JournalEntry) async throws {
+        guard !executing.contains(e0.opID) else { return }
+        var e = e0
         e = await following(e) // recovery asks about the item where it is now (finding 190)
         executing.insert(e.opID)
         let rec: OperationExecutor.Recovery
@@ -1920,6 +1940,7 @@ public actor SyncEngine {
     /// Finishes writes interrupted by a crash or a kill. Call at extension start. Entries running now are
     /// left alone (review finding 5).
     public func recoverJournal() async {
+        await adoptLanded()
         guard let open = try? await store.journal(states: [.pending, .sent]) else { return }
         for e in open where !executing.contains(e.opID) {
             if Task.isCancelled || shutDown { return }
