@@ -81,10 +81,16 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                        completionHandler: @escaping (URL?, NSFileProviderItem?, (any Error)?) -> Void) -> Progress {
         let done = Unchecked(completionHandler), rt = runtime, id = ItemID(itemIdentifier)
         let progress = Progress(totalUnitCount: 100)
+        // who asked, in the clear (the incident on a trial Mac: a ~300 GB folder came down for one Finder
+        // request): the request's kind and size, never a path. The program is named only on a Mac whose
+        // MDM profile installed the app (Apple: requestingExecutable is nil otherwise), so it is mostly "unknown".
+        let who = request.requestingExecutable?.lastPathComponent ?? "unknown"
+        let viewer = request.isFileViewerRequest, system = request.isSystemRequest
         let t = Task {
             do {
                 let engine = try await rt.ready()
                 guard let item = await engine.item(id) else { throw EngineError.noSuchItem(id) }
+                rt.log.notice("fetch \(id.raw, privacy: .public): \(item.size, privacy: .public) bytes for \(who, privacy: .public) (viewer \(viewer, privacy: .public), system \(system, privacy: .public))")
                 let dir = rt.temporaryDirectory()
                 let url = dir.appendingPathComponent(UUID().uuidString)
                 // a plain folder has no contents to fetch (259): only a package is rebuilt here

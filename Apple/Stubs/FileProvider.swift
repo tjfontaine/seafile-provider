@@ -42,6 +42,8 @@ open class NSFileProviderDomain: NSObject {
     open var supportsSyncingTrash: Bool { get { stub() } set { stub() } }
     /// macOS 11. Read from a domain returned by `NSFileProviderManager.domains()` (finding 73).
     open var userEnabled: Bool { stub() }
+    /// macOS 11: disconnected by `NSFileProviderManager.disconnect(reason:options:)`.
+    open var isDisconnected: Bool { stub() }
 }
 
 // not Sendable (Apple docs)
@@ -61,10 +63,25 @@ open class NSFileProviderManager: NSObject {
     /// macOS 11. The task must be suspended when registered (NSFileProviderManager.h).
     open func register(_ task: URLSessionTask, forItemWithIdentifier identifier: NSFileProviderItemIdentifier) async throws { stub() }
     open func enumeratorForPendingItems() -> any NSFileProviderPendingSetEnumerator { stub() }
+    /// macOS 11: removes the local copy; recursive for a directory (Apple: evictItem(identifier:)).
+    open func evictItem(identifier itemIdentifier: NSFileProviderItemIdentifier) async throws { stub() }
+    /// macOS 11: "the user can continue to browse its content, but the extension no longer receives updates".
+    open func disconnect(reason localizedReason: String, options: DisconnectionOptions = []) async throws { stub() }
+    open func reconnect() async throws { stub() }
+    public struct DisconnectionOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let temporary = Self(rawValue: 1 << 0)
+    }
 }
 
 // not Sendable (Apple docs)
-open class NSFileProviderRequest: NSObject {}
+open class NSFileProviderRequest: NSObject {
+    /// macOS 11: the program that asked (nil when unknown).
+    open var requestingExecutable: URL? { stub() }
+    open var isFileViewerRequest: Bool { stub() }
+    open var isSystemRequest: Bool { stub() }
+}
 
 public struct NSFileProviderItemCapabilities: OptionSet, Sendable {
     public let rawValue: UInt
@@ -306,6 +323,9 @@ public struct NSFileProviderError: Error, Sendable {
         case excludedFromSync = -2012
         /// The person has not turned the domain on (or turned it off) in System Settings (finding 73).
         case domainDisabled = -2011
+        /// macOS 11.3: evictItem on an item without allowsEvicting, one with local changes, or one with such a
+        /// child. (Raw values not documented; nothing here depends on them.)
+        case nonEvictable = -2101, nonEvictableChildren = -2102, unsyncedEdits = -2103
         public static var pageExpired: Code { .syncAnchorExpired }
     }
     public let code: Code

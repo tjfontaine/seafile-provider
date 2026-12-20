@@ -19,6 +19,10 @@ final class AppModel {
     @ObservationIgnored let watcher = AppWatcher()
     /// Large writes answered early, uploaded by the app (AppUploads); its menu lines are observed.
     let uploads = AppUploads()
+    /// The person's Pause (SyncPause in the App Group container): held across launches, followed by every
+    /// extension within a second and by the app's uploads at once.
+    @ObservationIgnored let pause = SyncPause(directory: AppGroup.container)
+    var paused = false
     @ObservationIgnored private var enabledSince: [String: Date] = [:]
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     let credentials: any CredentialStore
@@ -45,6 +49,7 @@ final class AppModel {
             return
         }
         reload()
+        paused = pause.isPaused
         imports.onEnd = { [weak self] job in self?.notifier.importEnded(job) }
         refresher = Task { [weak self] in
             while !Task.isCancelled {
@@ -52,7 +57,7 @@ final class AppModel {
                     let before = self.unreachable
                     self.unreachable = ServerReach.spread(await self.watcher.unreachable(), accounts: self.accounts) // finding 148
                     // back online: the system may have paused the domain on serverUnreachable
-                    for a in self.accounts where before.contains(a.id) && !self.unreachable.contains(a.id) {
+                    for a in self.accounts where before.contains(a.id) && !self.unreachable.contains(a.id) && !self.paused {
                         Task { await DomainController.serverReachable(a, why: "back online") }
                     }
                     self.tokenRefused = await self.watcher.tokenRefused()
@@ -70,8 +75,13 @@ final class AppModel {
             // older domains (finding 82); a folder macOS kept meanwhile is shown in the menu (finding 184)
             if let kept = await DomainController.upgrade(try? AppGroup.accounts.loadIfPresent()).first ?? unlisted { problem = kept }
             self.reload() // names may have followed their domains (finding 99)
+            // paused before this launch: still paused, the system's side included (SyncPause)
+            if self.paused {
+                await self.uploads.setPaused(true)
+                for a in self.accounts { await DomainController.setPaused(a, true) }
+            }
             // a pause on serverUnreachable from before this launch is cleared (a trial Mac, 2026-12-20)
-            for a in self.accounts where !self.unreachable.contains(a.id) { await DomainController.serverReachable(a, why: "launch") }
+            for a in self.accounts where !self.unreachable.contains(a.id) && !self.paused { await DomainController.serverReachable(a, why: "launch") }
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110)
             if !self.accounts.isEmpty { self.applyLoginItem() }
@@ -297,14 +307,16 @@ final class AppModel {
             let raw = AppGroup.status(a.id).read()
             // a detached chunk waiting or in flight: the extension was ended mid-upload, woken sooner
             let inFlight = raw.map { $0.pendingUploads > 0 } == true && ChunkFiles.inFlight(root: AppGroup.container, accountID: a.id)
-            if ExtensionWake.shouldWake(raw, now: Date(), lastWake: wokenAt[a.id], chunksInFlight: inFlight) {
+            // paused: nothing is meant to move, so the extension is not woken for waiting writes
+            if !paused, ExtensionWake.shouldWake(raw, now: Date(), lastWake: wokenAt[a.id], chunksInFlight: inFlight) {
                 wokenAt[a.id] = Date()
                 AppModel.log.notice("extension wake: \(raw?.pendingUploads ?? 0, privacy: .public) write(s) waiting and no status for \(Int(Date().timeIntervalSince(raw?.updated ?? Date())), privacy: .public) s\(inFlight ? " (a chunk in flight)" : "", privacy: .public); signalling the working set")
                 Task { await DomainController.signal(a) }
             }
             let snap = raw ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
-            s[a.id] = snap?.shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
-                                  systemPending: systemPending[a.id])
+            s[a.id] = (snap ?? (paused ? StatusSnapshot(accountID: a.id, state: .paused) : nil))?
+                .shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
+                       systemPending: systemPending[a.id], paused: paused)
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -520,6 +532,40 @@ final class AppModel {
 
     func syncNow() { for a in accounts { post(.syncNow, to: a) } }
 
+    /// Pause Syncing / Resume Syncing (the menu's footer): no download or upload until Resume, also after
+    /// a restart. The flag file is the switch (the extensions read it at every request and every second);
+    /// the app's own uploads stop at once; each domain is disconnected from the system for the time being.
+    func setPaused(_ on: Bool) {
+        if isPreview { paused = on; return }
+        do { try pause.set(on) } catch {
+            Self.log.error("pause: flag not written: \(Redact.code(error), privacy: .public)")
+            problem = AppProblem("Seafile couldn't \(on ? "pause" : "resume"). Try again.")
+            return
+        }
+        paused = on
+        Self.log.notice("\(on ? "paused" : "resumed", privacy: .public) from the menu")
+        let list = accounts
+        Task {
+            await uploads.setPaused(on)
+            for a in list { await DomainController.setPaused(a, on) }
+            readStatus()
+        }
+    }
+
+    /// Free Up Space for one account: the local copies of its libraries go (NSFileProviderManager.evictItem,
+    /// recursive); what is pinned, not yet uploaded or open stays. The outcome is said in the menu.
+    func freeUpSpace(_ account: AccountConfig) {
+        if isPreview { return }
+        Task {
+            let hidden = Set(account.hiddenLibraries)
+            let libs = await libraries(for: account, writableOnly: false).filter { !hidden.contains($0.id.value) }
+            guard !libs.isEmpty else { problem = AppProblem("Seafile couldn't list the libraries to free up. Try again when the server can be reached."); return }
+            let summary = await DomainController.evict(libs.map { ItemID.library($0.id) }, in: account)
+            Self.log.notice("free up space: \(summary.outcomes.filter { $0 == .freed }.count, privacy: .public) of \(summary.outcomes.count, privacy: .public) libraries freed")
+            problem = AppProblem(summary.sentence)
+        }
+    }
+
     func openInFinder(_ account: AccountConfig) {
         if isPreview { return }
         Task { if let u = await DomainController.rootURL(account) { Self.openFolder(u) } }
@@ -551,6 +597,7 @@ final class AppModel {
             } else { NSWorkspace.shared.open(account.primaryURL) }
         case .revealInFinder:
             if let id = item.itemID { reveal(id, in: account) }
+        case .freeUpSpace: freeUpSpace(account)
         }
     }
 

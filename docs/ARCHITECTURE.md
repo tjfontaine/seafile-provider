@@ -593,6 +593,125 @@ early. The extension keeps everything else:
 - `rm` mid-upload, in the app and in the fallback: "upload session dropped on the server" in the log, a
   DELETE of the session in the server's log, and no session data left on the server.
 
+## Pause, eviction and disk space
+
+### The incident (a trial Mac, macOS 26.6.2, build 88)
+
+- A Finder click (an NSFileCoordinator request, consumer Finder) started a recursive download of a
+  folder of about 300 GB at up to 111 MB/s. It would have filled the disk.
+- Finder offered no Remove Download. `FileManager.evictUbiquitousItem(at:)` failed on a fully downloaded
+  file (the error text wasn't captured).
+- Turning the extension off with `pluginkit` didn't hold: the system started it again. Only the System
+  Settings toggle stopped it.
+- The app had no way to stop transfers, nothing guarded the disk, and the menu said nothing about
+  downloads.
+
+### Why eviction failed (from the code and Apple's documentation)
+
+- **No item had `allowsEvicting`.** The mapping left it out on purpose ("deprecated since macOS 13,
+  eviction is governed by contentPolicy"). Apple still documents the check: `nonEvictable` is thrown "when
+  you attempt to evict an item that doesn't have the allowsEvicting capability"
+  (NSFileProviderError.Code.nonEvictable). That accounts for both the failed eviction and the missing
+  Remove Download. Folders and libraries didn't even have our own `.evict`, so a folder could never be
+  evicted.
+- **`evictUbiquitousItem(at:)` is the iCloud call**: "Removes the local copy of the specified item that's
+  stored in iCloud". For a File Provider domain, the calls are `NSFileProviderManager.evictItem(identifier:)`
+  and Finder's Remove Download.
+- **contentPolicy and pins.** A pinned item (Keep Downloaded) and everything under it is
+  `downloadEagerlyAndKeepDownloaded`, and so isn't evictable by design. That stays. Pinning a large folder
+  is also one way to get a recursive download of everything in it (on macOS 27 the folder is
+  `materializeEagerly` too). Whether a pin or a Finder operation that read the whole folder started the
+  incident isn't known. The fetch log line below records the request's kind and size from now on.
+- **Local changes.** Apple: "If the item has local changes, it fails with an NSFileWriteNoPermissionError
+  error". For a directory, a nonevictable child stops the eviction with `nonEvictableChildren`, after the
+  system "may have evicted other materialized items". Items we report as not uploaded (`isUploaded`
+  false) keep their copies. That is correct, and Free Up Space counts them.
+
+### Design
+
+- **Eviction.**
+  - Every item that isn't pinned (or in Finder's Trash) gets `.evict`, folders and libraries included,
+    read-only ones too, since eviction only removes this Mac's copy.
+  - The mapping sets `allowsEvicting` by its value (1 << 6 in NSFileProviderItem.h), so the deprecated
+    name raises no warning.
+  - **Free Up Space** is in the footer's ⋯ menu, per account, and is also the action of the low-space
+    Needs a look row. It calls `evictItem(identifier:)` on each library the account shows; Apple: "When
+    called on a directory, the system recursively evicts the directory's content."
+  - Free Up Space keeps going past libraries that can't be fully evicted and says how many kept files:
+    pinned (`nonEvictable`, `nonEvictableChildren`), changes not yet uploaded (`unsyncedEdits`,
+    `NSFileWriteNoPermissionError`), or open in an app (EBUSY). Each outcome is logged publicly by item id
+    and code.
+- **Pause (`SyncPause`).**
+  - A flag file, `paused.json`, sits in the App Group container, so it holds across launches of the app
+    and the extension. It is written by the footer's Pause button (Resume when paused).
+  - The engine's gate (`SyncEngine.setPaused`, `checkRunning`):
+    - Fetches (whole, partial, packages) and writes (create, modify, move, delete) are refused with
+      `EngineError.paused`.
+    - A running download stops at its next block, and its half-written file is removed.
+    - Background uploads are cancelled at once and left pending, with their upload session kept (no
+      DELETE). Resume runs recovery, which continues them from the server's offset.
+  - The extension reads the flag at every request (`ready()`), every second while it runs, and before
+    recovery at start.
+  - `paused` is reported to the system as `serverUnreachable`, with a description saying to resume. The
+    system then holds what it asked for until told the error is resolved (Apple: signalErrorResolved,
+    "Use this method if any of your extension's actions fail because of a … serverUnreachable error. As
+    soon as you resolve the underlying error, call this method to tell the system to retry the original
+    action"). Resume signals it, from the extension and from the app.
+  - The app's uploads (`UploadAgent.setPaused`) stop at once and start nothing until Resume. The heartbeat
+    goes on, so the extension's fallback doesn't take them either.
+  - While paused, the app's launch-time and back-online `signalErrorResolved` calls and its extension
+    wake are skipped.
+  - The menu shows Paused at once (`shown(paused:)`), ahead of "Can't reach the server". The app's upload
+    line reads "2 files to upload, 1.4 GB left".
+  - As a second layer, the app also disconnects each domain for the time being:
+    `NSFileProviderManager.disconnect(reason:options: .temporary)`. Apple says "the user can continue to
+    browse its content, but the extension no longer receives updates about changes", and `.temporary` is
+    "when the disconnection is temporary". Resume calls `reconnect()`. A failure is logged, and the gate
+    still holds. This is the layer that might also keep the system from relaunching the extension for
+    the transfer, where `pluginkit` didn't. Metadata (listings, the library list) still syncs while
+    paused; only content moves stop.
+- **Disk-space guard (`DiskGuard`).**
+  - The margin is 10% of the volume, at most 20 GB.
+  - A download is refused before its first byte (`EngineError.lowDiskSpace`, reported as Cocoa's
+    `NSFileWriteOutOfSpaceError`) when the bytes still to come for every download in flight, plus this
+    one, would leave less than the margin free.
+  - Running downloads look again every 64 MiB written (other programs fill the disk too) and stop the
+    same way.
+  - The free space is `volumeAvailableCapacityForImportantUsageKey` (which counts what the system can
+    purge, as Finder does) of the volume holding the system's temporary directory for the domain.
+  - A refusal records sizes only in the state store's meta table and adds one Needs a look row: "Downloads
+    stopped: this Mac is low on space. X is free and Y more was asked for; Seafile keeps Z free…", with
+    Free Up Space and Mark as Resolved. It also adds "· Downloads stopped: low on space" to the account's
+    line, and the public log line "download refused|stopped: low on space (X free, Y to download, Z kept
+    free)".
+  - The row goes by itself once a download at least as large fits again.
+- **Downloads in the menu.** The status file carries `downloads` (files and bytes left), updated within
+  half a second of each 64 MiB. The account's line adds, for example, "· Downloading 3 files, 2.1 GB
+  left". Older status files decode with both new fields nil.
+- **Fetch log.** "fetch <id>: N bytes for <program> (viewer, system)" is public, with no names.
+  `requestingExecutable` is nil unless an MDM profile installed the app (Apple), so the program is mostly
+  "unknown". `isFileViewerRequest` and `isSystemRequest` still tell a Finder request from a system one.
+- **Not done.**
+  - Pause is one switch for all accounts.
+  - Free Up Space evicts whole libraries; for one folder, Finder's Remove Download does it.
+  - No PrivacyInfo.xcprivacy declares the disk-space API (a required-reason API, reason E174.1). It is
+    needed only for App Store distribution; the app ships with Developer ID.
+
+### Open (VERIFY-ON-MAC)
+
+- Finder shows Remove Download on a downloaded file, a folder and a library. It works on each, and the
+  item reads as not downloaded afterwards. A pinned item doesn't offer it.
+- Free Up Space on an account with a pinned folder and an unsaved edit: the message counts what was kept,
+  and the log shows the codes.
+- Pause during a large download: it stops within about a second, the menu says Paused, and Finder's item
+  isn't left half-downloaded. Resume: the download starts again when the file is opened.
+- Pause survives quitting the app and a restart.
+- The system's side of Pause: what Finder shows for a disconnected domain, whether opening a dataless
+  file is refused at once, and whether `reconnect()` brings everything back.
+- The disk guard: on a volume with less free space than a large file plus the margin, the download is
+  refused with the row; Free Up Space, then opening the file again, works.
+- The fetch log line during a Finder copy of a folder: viewer and system flags, and the sizes.
+
 ## App and extension
 
 They share an App Group container (accounts, status files, the per-account state directory) and a keychain

@@ -21,6 +21,8 @@ public enum A11yID {
         public static let needsALook = "\(prefix).needsALook"
         public static let importFolder = "\(prefix).importFolder"
         public static let syncNow = "\(prefix).syncNow"
+        /// Pause Syncing / Resume Syncing in the footer (SyncPause).
+        public static let pause = "\(prefix).pause"
         public static let diagnostics = "\(prefix).diagnostics"
         public static let settings = "\(prefix).settings"
         public static let quit = "\(prefix).quit"
@@ -36,6 +38,8 @@ public enum A11yID {
         public static func accountName(_ accountID: String) -> String { "\(account(accountID)).name" }
         public static func accountFinder(_ accountID: String) -> String { "\(account(accountID)).finder" }
         public static func accountBrowser(_ accountID: String) -> String { "\(account(accountID)).browser" }
+        /// Free Up Space for the account, in the footer's "⋯" menu.
+        public static func freeUpSpace(_ accountID: String) -> String { "\(account(accountID)).freeUpSpace" }
         public static func accountStatus(_ accountID: String) -> String { "\(account(accountID)).status" }
         /// `step` is the notice's OnboardingStep, so "the sign-in notice" has the same identifier every time.
         public static func accountNotice(_ accountID: String, step: String) -> String { "\(account(accountID)).notice.\(step)" }

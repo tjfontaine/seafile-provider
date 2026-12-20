@@ -195,6 +195,57 @@ enum DomainController {
         }
     }
 
+    /// Pause in the menu, at the system's level too (the extension's own gate refuses every transfer
+    /// first): a temporary disconnection, "the user can continue to browse its content, but the extension
+    /// no longer receives updates" (Apple: NSFileProviderManager.disconnect(reason:options:), .temporary
+    /// "when the disconnection is temporary"); Resume reconnects and tells the system the serverUnreachable
+    /// it got while paused is resolved. The incident on a trial Mac: turning the extension off with
+    /// pluginkit didn't hold, the system started it again. Logged publicly; a failure leaves the gate.
+    static func setPaused(_ account: AccountConfig, _ on: Bool) async {
+        guard let m = await manager(account) else { log.error("pause: no manager for the domain"); return }
+        do {
+            if on { try await m.disconnect(reason: PauseText.disconnectReason, options: .temporary) }
+            else { try await m.reconnect() }
+            log.notice("pause: domain \(on ? "disconnected" : "reconnected", privacy: .public) for \(account.id, privacy: .public)")
+        } catch {
+            log.error("pause: \(on ? "disconnect" : "reconnect", privacy: .public) failed: \(Redact.code(error), privacy: .public)")
+        }
+        if !on { await serverReachable(account, why: "resumed") }
+    }
+
+    /// Free Up Space: the local copies of these libraries go, folders and files inside them included
+    /// (Apple: evictItem(identifier:), "recursive for directories"); what can't go (pinned, changes not
+    /// yet uploaded, open in an app) stays and is counted. Each outcome logged publicly, by id and code.
+    static func evict(_ ids: [ItemID], in account: AccountConfig) async -> EvictionSummary {
+        var out = EvictionSummary()
+        guard let m = await manager(account) else { log.error("free up space: no manager for the domain"); return out }
+        for id in ids {
+            let outcome: EvictionSummary.Outcome
+            do { try await m.evictItem(identifier: id.fileProviderIdentifier); outcome = .freed }
+            catch { outcome = evictionOutcome(error) }
+            out.outcomes.append(outcome)
+            log.notice("free up space: \(id.raw, privacy: .public) \(String(describing: outcome), privacy: .public)")
+        }
+        return out
+    }
+
+    /// An evictItem error as what it means for the person (Apple: NSFileProviderError nonEvictable,
+    /// nonEvictableChildren, unsyncedEdits; NSFileWriteNoPermissionError for local changes; EBUSY).
+    static func evictionOutcome(_ error: any Error) -> EvictionSummary.Outcome {
+        let ns = error as NSError
+        if ns.domain == NSFileProviderErrorDomain, let c = NSFileProviderError.Code(rawValue: ns.code) {
+            switch c {
+            case .nonEvictable, .nonEvictableChildren: return .keptPinned
+            case .unsyncedEdits: return .keptChanges
+            case .noSuchItem: return .freed // nothing of it on this Mac
+            default: break
+            }
+        }
+        if ns.domain == NSCocoaErrorDomain, ns.code == NSFileWriteNoPermissionError { return .keptChanges }
+        if ns.domain == NSPOSIXErrorDomain, ns.code == Int(EBUSY) { return .busy }
+        return .failed(Redact.code(error))
+    }
+
     /// After signing in again (finding 91): tells the system the notAuthenticated it was given is resolved
     /// (Apple: signalErrorResolved, "As soon as you resolve the underlying error, call this method to tell
     /// the system to retry the original action"), then signals the working set. Both are logged publicly.

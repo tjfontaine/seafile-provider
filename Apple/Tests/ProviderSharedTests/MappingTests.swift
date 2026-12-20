@@ -16,8 +16,11 @@ import Testing
         let c = ItemCapabilities([.read, .write, .rename, .reparent, .delete, .evict]).fileProvider
         #expect(c.contains(.allowsReading) && c.contains(.allowsWriting) && c.contains(.allowsRenaming))
         #expect(c.contains(.allowsReparenting) && c.contains(.allowsDeleting))
-        // eviction is a content-policy matter, not a capability (allowsEvicting is deprecated)
         #expect(!ItemCapabilities([.read]).fileProvider.contains(.allowsDeleting))
+        // allowsEvicting is deprecated but still checked by evictItem and Finder's Remove Download (the
+        // incident on a trial Mac): set for .evict by its value, 1 << 6, and only for it
+        #expect(c.rawValue & (1 << 6) != 0)
+        #expect(ItemCapabilities([.read, .write]).fileProvider.rawValue & (1 << 6) == 0)
         let f: NSFileProviderItemFields = [.contents, .filename, .parentItemIdentifier, .tagData]
         #expect(ItemFields(f) == [.contents, .filename, .parent, .tagData])
         #expect(ItemFields(f).fileProvider == f)
@@ -48,6 +51,11 @@ import Testing
         // a cancellation is reported as one, not as an unreachable server (review finding 30)
         let c = ProviderErrorMapping.nsError(CancellationError())
         #expect(c.domain == NSCocoaErrorDomain && c.code == NSUserCancelledError)
+        // paused: the system waits as for an unreachable server; a full disk: Cocoa's out-of-space error
+        let p = ProviderErrorMapping.nsError(EngineError.paused)
+        #expect(p.domain == NSFileProviderErrorDomain && p.code == NSFileProviderError.Code.serverUnreachable.rawValue)
+        let d = ProviderErrorMapping.nsError(EngineError.lowDiskSpace)
+        #expect(d.domain == NSCocoaErrorDomain && d.code == NSFileWriteOutOfSpaceError)
     }
 
     @Test func itemAttributes() {

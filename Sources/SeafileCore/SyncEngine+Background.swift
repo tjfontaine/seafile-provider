@@ -185,7 +185,8 @@ extension SyncEngine {
         var wait = backgroundRetry
         while true {
             try Task.checkCancellation()
-            guard !shutDown, let e = try await store.journalEntry(opID), [.pending, .sent].contains(e.state), !executing.contains(opID) else { return }
+            // paused: left pending; Resume's recovery continues it from the server's offset
+            guard !shutDown, !paused, let e = try await store.journalEntry(opID), [.pending, .sent].contains(e.state), !executing.contains(opID) else { return }
             // the app runs it while it is running (UploadAgent); else this process, under its own lease
             guard await uploadsHere(opID) else {
                 await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) left to the app",

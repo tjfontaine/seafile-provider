@@ -24,11 +24,17 @@ import Synchronization
     }
 
     @Test func capabilitiesAndContentPolicy() {
-        #expect(Self.item(.library).capabilities == [.read, .enumerate, .addSubItems])
+        #expect(Self.item(.library).capabilities == [.read, .enumerate, .addSubItems, .evict])
         #expect(!Self.item(.library).capabilities.contains(.delete))
-        #expect(Self.item(.folder, readOnly: true).capabilities == [.read, .enumerate])
+        #expect(Self.item(.folder, readOnly: true).capabilities == [.read, .enumerate, .evict])
         #expect(Self.item(.file).capabilities.isSuperset(of: [.read, .write, .rename, .reparent, .delete, .evict]))
         #expect(!Self.item(.file, pinned: true).capabilities.contains(.evict))
+        // the incident on a trial Mac: Remove Download and evictItem need allowsEvicting, folders and
+        // libraries included (evictItem is recursive); pinned ones and the trash keep their copies
+        #expect(Self.item(.folder).capabilities.contains(.evict))
+        #expect(Self.item(.file, readOnly: true).capabilities.contains(.evict))
+        #expect(!Self.item(.folder, pinned: true).capabilities.contains(.evict))
+        #expect(!Self.item(.library, pinned: true).capabilities.contains(.evict))
         #expect(Self.item(.file, pinned: true).contentPolicy == .downloadEagerlyAndKeepDownloaded)
         #expect(Self.item(.library).contentPolicy == .downloadLazily)
         #expect(Self.item(.file).contentPolicy == .inherited)

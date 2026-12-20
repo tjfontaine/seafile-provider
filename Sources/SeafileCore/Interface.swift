@@ -105,6 +105,7 @@ extension NeedsALookItem.Action {
         case .dismiss, .markResolved: "Mark as Resolved"
         case .dontUpload: "Don't Upload…"
         case .signIn: "Sign In…"
+        case .freeUpSpace: "Free Up Space"
         }
     }
 
@@ -624,9 +625,20 @@ public enum AppURL {
 }
 
 /// What a refused write says, so people know what to do (finding 134).
+/// Pause in the menu (SyncPause).
+public enum PauseText {
+    public static let pause = "Pause Syncing"
+    public static let resume = "Resume Syncing"
+    /// What the system shows for the disconnected domain (NSFileProviderManager.disconnect).
+    public static let disconnectReason = "Seafile is paused. Choose Resume Syncing in the Seafile menu to sync again."
+    public static let freeUpSpace = "Free Up Space"
+}
+
 public enum PermissionText {
     public static let readOnly = "This library is shared with you as read-only. To edit this file, copy it to another folder first."
     public static let encrypted = "This library is encrypted. Open it on the website to use it."
+    public static let paused = "Seafile is paused. Choose Resume Syncing in the Seafile menu to download and upload again."
+    public static let lowDiskSpace = "This Mac is low on space, so Seafile stopped downloading. Free up space, then open the file again."
 }
 
 // MARK: import rows (findings 125, 126)
@@ -824,12 +836,15 @@ extension StatusSnapshot {
     /// request, so a "Syncing" with nothing waiting stayed on screen (73 minutes on the Mac); and "Up to
     /// date" ignored what the system had not handed us yet.
     public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil,
-                      systemPending: Int? = nil, now: Date = Date()) -> StatusSnapshot {
+                      systemPending: Int? = nil, paused: Bool = false, now: Date = Date()) -> StatusSnapshot {
         // signed in again since the extension last wrote "signed out": that state is over (finding 166:
         // the finish screen said "Signed out… Sign In…" for 15 s after a good sign-in)
         if let t = signedInAt, state == .signedOut, updated < t { var s = self; s.state = .syncing; return s }
         if tokenRefused { var s = self; s.state = .signedOut; return s }
         var s = self
+        // the person paused in the menu: "Paused" at once, before the extension writes it, and over
+        // "Can't reach the server" (nothing is meant to move); signed out still wins
+        if paused, s.state != .signedOut { s.state = .paused; s.message = nil; s.downloads = nil; return s }
         let waiting = systemPending ?? 0
         if s.state == .syncing, s.pendingUploads == 0, waiting == 0, now.timeIntervalSince(s.updated) > Self.staleAfter {
             s.state = .upToDate; s.activeTransfers = 0 // written while something ran, and nothing is waiting now

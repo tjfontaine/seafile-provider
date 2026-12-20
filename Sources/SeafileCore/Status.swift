@@ -14,10 +14,13 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case stuckFolder         // a folder an earlier build answered as a package; the system holds it (268)
         case leftover            // a second local item for a folder another item holds; kept on this Mac (269)
         case deleteHeld          // a delete of a filled folder through an id an empty create was given; held (269c)
+        case lowDiskSpace        // downloads stopped: they would leave this Mac too little free space (DiskGuard)
     }
     /// `dismiss` is kept for old status files; the list offers `markResolved` (a notice only) and
     /// `dontUpload` (stops the change, confirmed first) instead (finding 123).
-    public enum Action: String, Codable, Sendable { case openInBrowser, revealInFinder, retry, dismiss, signIn, markResolved, dontUpload }
+    public enum Action: String, Codable, Sendable { case openInBrowser, revealInFinder, retry, dismiss, signIn, markResolved, dontUpload, freeUpSpace }
+    /// The one low-disk-space row per account.
+    public static let lowDiskID = "disk"
 
     public var id: String
     public var kind: Kind
@@ -47,6 +50,7 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .stuckFolder: [.retry, .revealInFinder, .markResolved]
         case .leftover: [.revealInFinder, .markResolved]
         case .deleteHeld: [.openInBrowser, .markResolved]
+        case .lowDiskSpace: [.freeUpSpace, .markResolved]
         }
     }
 
@@ -66,6 +70,10 @@ public struct NeedsALookItem: Codable, Sendable, Equatable, Identifiable {
         case .readOnlyEdit: return "“\(library)” is read-only, so your change to “\(name)” stays on this Mac only."
         case .signInNeeded: return "Sign in again to keep your files up to date."
         case .caseTwin: return "“\(name)” has a neighbour whose name differs only in upper and lower case, so this Mac can’t rename it. Rename one of them in the web interface."
+        case .lowDiskSpace:
+            let n = (detail ?? "").split(separator: "|").compactMap { Int64($0) }
+            let sizes = n.count == 3 ? " \(LowDiskSpace.gb(n[0])) is free and \(LowDiskSpace.gb(n[1])) more was asked for; Seafile keeps \(LowDiskSpace.gb(n[2])) free." : ""
+            return "Downloads stopped: this Mac is low on space.\(sizes) Remove downloaded files you don't need (Free Up Space, or Remove Download in Finder), then open the files again."
         case .deleteHeld:
             return "“\(name)” wasn't deleted: the folder on the server has files, and the item deleted on this Mac may be an empty copy from an earlier version of this app. Check it on the website. Mark as Resolved if you do mean to delete it, then delete it again."
         case .leftover:
@@ -104,13 +112,19 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
     /// For Diagnostics (finding 204): the write journal by state, the open and failed entries, and the
     /// engine's recent warnings. nil in files from older versions.
     public var journal: JournalSummary?
+    /// Files downloading now (nil in older files, and when none).
+    public var downloads: DownloadProgress?
+    /// Downloads were stopped for disk space (DiskGuard); nil in older files.
+    public var lowDiskSpace: Bool?
 
     public init(accountID: String, state: State, pendingUploads: Int = 0, activeTransfers: Int = 0, lastSync: Date? = nil,
                 endpoint: String? = nil, path: PathReport? = nil, pushConnected: Bool = false, needsALook: [NeedsALookItem] = [],
-                message: String? = nil, updated: Date = Date(), journal: JournalSummary? = nil) {
+                message: String? = nil, updated: Date = Date(), journal: JournalSummary? = nil, downloads: DownloadProgress? = nil,
+                lowDiskSpace: Bool? = nil) {
         self.accountID = accountID; self.state = state; self.pendingUploads = pendingUploads; self.activeTransfers = activeTransfers
         self.lastSync = lastSync; self.endpoint = endpoint; self.path = path; self.pushConnected = pushConnected
         self.needsALook = needsALook; self.message = message; self.updated = updated; self.journal = journal
+        self.downloads = downloads; self.lowDiskSpace = lowDiskSpace
     }
 
     /// One line for the menu bar, in plain words (finding 106): no route jargon ("direct", "connected");
@@ -131,6 +145,9 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
         if pendingUploads > 0 && state != .syncing && state != .error { s += ", \(Wording.count(pendingUploads, "item")) waiting to upload" }
         if state == .offline, let l = lastSync { s += ". Last synced " + RelativeTime.ago(l, now: now) + "." }
         else if let p = path, state != .offline, p.route == .alternate { s += " · Using your other address" }
+        // what is coming down, in bytes (the incident: 300 GB downloaded with nothing in the menu)
+        if state != .paused, let d = downloads?.line { s += " · " + d }
+        if lowDiskSpace == true { s += " · Downloads stopped: low on space" }
         return s
     }
 
@@ -188,6 +205,7 @@ extension SyncEngine {
         out += await stuckFolderRows() // 268
         out += await leftoverRows() // 269
         out += await heldDeleteRows() // 269c
+        if let low = await lowDiskSpace() { out.append(low.row) } // DiskGuard
         // one row per encrypted library the person shows, until they mark it resolved (finding 199)
         for l in libs.values where l.encrypted && !hiddenLibraries.contains(l.id) {
             if (try? await store.meta(Self.encryptedNotedKey(l.id))) != nil { continue }
@@ -219,10 +237,13 @@ extension SyncEngine {
         // nothing else waits and the only writes left were refused here: not "Up to date", and not the
         // system's "Syncing" for good (finding 252, Mac VERIFY 137)
         if state == .upToDate || state == .syncing, pending == 0, active == 0, let m = Self.refusedMessage(look) { state = .error; message = m }
+        if paused { state = .paused; message = nil }
+        let low = await lowDiskSpace()
         return StatusSnapshot(accountID: accountID, state: state, pendingUploads: pending, activeTransfers: active, lastSync: lastSync,
                               endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look,
                               message: message,
-                              journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)))
+                              journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)),
+                              downloads: downloadProgress(), lowDiskSpace: low == nil ? nil : true)
     }
 
     /// "Can't upload N items (<reason>)" for the refused-here rows (252), nil when there are none.
@@ -282,6 +303,7 @@ extension SyncEngine {
         if item.id.hasPrefix("r") { await clearRefusals([String(item.id.dropFirst())]) } // 252
         if item.id.hasPrefix("s") { await clearStuckFolder(String(item.id.dropFirst())) } // 268
         if item.id.hasPrefix("l") { await clearLeftover(String(item.id.dropFirst())) } // 269
+        if item.id == NeedsALookItem.lowDiskID { await clearLowDiskSpace(); return }
         if item.id.hasPrefix("h") { await confirmHeldDelete(String(item.id.dropFirst())) } // 269c
         if item.id.hasPrefix("c"), let row = Int64(item.id.dropFirst()) { try await store.resolveConflict(rowID: row); await conflictsChanged() }
         if item.id.hasPrefix("j"), var e = try await store.journalEntry(String(item.id.dropFirst())) {

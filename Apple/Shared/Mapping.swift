@@ -30,10 +30,19 @@ extension ItemCapabilities {
         if contains(.delete) { c.insert(.allowsDeleting) }
         if contains(.addSubItems) { c.insert(.allowsAddingSubItems) }
         if contains(.enumerate) { c.insert(.allowsContentEnumerating) }
-        // .evict has no capability bit: allowsEvicting is deprecated since macOS 13, and eviction is
-        // governed by contentPolicy (pinned items are downloadEagerlyAndKeepDownloaded).
+        // allowsEvicting is deprecated since macOS 13, but the system still checks it: evictItem "throws
+        // [nonEvictable] when you attempt to evict an item that doesn't have the allowsEvicting capability"
+        // (Apple: NSFileProviderError.Code.nonEvictable). Without it no item could be evicted, and Finder
+        // offered no Remove Download (a trial Mac, macOS 26.6). Set by its value (NSFileProviderItem.h:
+        // 1 << 6), so the deprecated name raises no warning.
+        if contains(.evict) { c.insert(Self.allowsEvictingBit) }
         return c
     }
+}
+
+extension ItemCapabilities {
+    /// NSFileProviderItemCapabilitiesAllowsEvicting.
+    static let allowsEvictingBit = NSFileProviderItemCapabilities(rawValue: 1 << 6)
 }
 
 extension ContentPolicy {
@@ -109,6 +118,15 @@ public enum ProviderErrorMapping {
         switch kind {
         case .notAuthenticated: return NSFileProviderError(.notAuthenticated, userInfo: info) as NSError
         case .serverUnreachable: return NSFileProviderError(.serverUnreachable, userInfo: info) as NSError
+        // paused in the menu: the system holds what it asked for until the app resumes and the extension
+        // signals the error resolved, as for an unreachable server (Apple: serverUnreachable)
+        case .paused:
+            info[NSLocalizedDescriptionKey] = PermissionText.paused
+            return NSFileProviderError(.serverUnreachable, userInfo: info) as NSError
+        // Apple: NSFileWriteOutOfSpaceError, "the write failed because of lack of disk space"
+        case .outOfSpace:
+            info[NSLocalizedDescriptionKey] = PermissionText.lowDiskSpace
+            return NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError, userInfo: info)
         case .noSuchItem: return NSFileProviderError(.noSuchItem, userInfo: info) as NSError
         case .filenameCollision: return NSFileProviderError(.filenameCollision, userInfo: info) as NSError
         case .insufficientQuota: return NSFileProviderError(.insufficientQuota, userInfo: info) as NSError

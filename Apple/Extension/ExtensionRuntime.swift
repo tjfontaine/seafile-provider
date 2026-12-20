@@ -27,6 +27,8 @@ actor ExtensionRuntime {
     private var engineReady = false
     /// Writes the status file half a second after a journal transition or the end of a request (finding 203).
     private var statusSoon: SignalDebouncer?
+    /// The person's Pause in the app's menu (SyncPause), read at every request and every second.
+    nonisolated let pause = SyncPause(directory: AppGroup.container)
 
     /// One runtime per domain in the process, shared by overlapping extension instances (finding 213).
     static let shared = SharedByKey<ExtensionRuntime>()
@@ -86,7 +88,20 @@ actor ExtensionRuntime {
     func ready() async throws -> SyncEngine {
         let engine = try await engine()
         try authCheck()
+        await followPause(engine)
         return engine
+    }
+
+    /// The engine follows the flag file: Pause stops what runs (downloads at their next block, background
+    /// uploads at once); Resume starts recovery and tells the system the serverUnreachable it was given
+    /// while paused is resolved, so it asks again for what it holds. Logged publicly.
+    func followPause(_ engine: SyncEngine) async {
+        let on = pause.isPaused
+        guard on != (await engine.isPaused) else { return }
+        await engine.setPaused(on)
+        log.notice("\(on ? "paused" : "resumed", privacy: .public) from the app's menu: domain \(self.accountID, privacy: .public)")
+        if !on { await signalResolved(NSFileProviderError(.serverUnreachable) as NSError) }
+        await writeStatus(engine)
     }
 
     /// Throws `SeafileError.unauthorized` while the keychain still holds the token that failed.
@@ -162,6 +177,7 @@ actor ExtensionRuntime {
         await engine.setHiddenLibraries(Set(account.hiddenLibraries.compactMap(RepoID.init)))
         await engine.setWritableShared(Set(account.writableSharedLibraries.compactMap(RepoID.init))) // P0
         await engine.setPackageRule { FileProviderItem.isPackageName($0) } // UTType, as the items' type (257)
+        await engine.setPaused(pause.isPaused) // before recovery: a paused account sends nothing at start
         // the status file follows the journal, not only the 15 s loop: the extension exits a few seconds
         // after its last request, and the app showed "Syncing" for over an hour (finding 203)
         let statusSoon = SignalDebouncer(delay: .milliseconds(500)) { [weak self] in await self?.writeStatus(engine) }
@@ -206,6 +222,14 @@ actor ExtensionRuntime {
                 case .modeChanged(let m):
                     await self.setPush(m == .push)
                 }
+            }
+        })
+        // Pause and Resume within a second of the person's click (SyncPause)
+        background.append(Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.followPause(engine)
+                try? await Task.sleep(for: .seconds(1))
             }
         })
         // the app's commands and the status file every 15 s; the library list every 5 minutes (one
@@ -298,6 +322,7 @@ actor ExtensionRuntime {
         let kind = ProviderErrors.classify(e)
         switch kind {
         case .serverUnreachable: online = false; unreachable.reportedUnreachable()
+        case .paused: unreachable.reportedUnreachable() // the server is fine; Resume signals the error resolved
         case .notAuthenticated:
             // the keychain had no better token either (finding 28): signed out until it does (finding 91)
             if engineReady { gate.failed(token: currentToken()) }

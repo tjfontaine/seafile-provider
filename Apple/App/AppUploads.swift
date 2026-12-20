@@ -14,6 +14,13 @@ final class AppUploads {
     /// The menu's line per account ("Uploading 2 files, 1.4 GB left"), nil when nothing is waiting.
     private(set) var lines: [String: String] = [:]
     @ObservationIgnored let log = Logger(subsystem: AppGroup.bundlePrefix, category: "upload")
+    /// Pause in the menu: every agent stops its runs and starts none (new agents start paused too).
+    @ObservationIgnored private var paused = false
+
+    func setPaused(_ on: Bool) async {
+        paused = on
+        for a in agents.values { await a.setPaused(on) }
+    }
 
     /// Runs uploads for exactly these accounts (signed-in ones; called after every change to the list).
     func update(_ accounts: [AccountConfig], credentials: any CredentialStore) {
@@ -42,7 +49,8 @@ final class AppUploads {
             let client = a.makeClient(transport: URLSessionTransport(), token: token, credentials: credentials)
             let agent = UploadAgent(client: client, store: store, deviceName: a.deviceName, diagnostics: diagnostics)
             let account = a
-            Task { await agent.setOnLanded { _ = await DomainController.signal(account) } }
+            let paused = self.paused
+            Task { await agent.setPaused(paused); await agent.setOnLanded { _ = await DomainController.signal(account) } }
             agents[a.id] = agent
         }
     }

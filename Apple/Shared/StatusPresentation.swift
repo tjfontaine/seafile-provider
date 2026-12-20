@@ -89,6 +89,7 @@ public enum StatusPresentation {
         case .stuckFolder: "folder.badge.questionmark"
         case .leftover: "folder.badge.plus"
         case .deleteHeld: "hand.raised"
+        case .lowDiskSpace: "externaldrive.badge.exclamationmark"
         }
     }
 

@@ -45,6 +45,9 @@ public actor UploadAgent {
     var notBefore: [String: (at: ContinuousClock.Instant, wait: Duration)] = [:]
     let sentBytes = SentCounters()
     var stopped = false
+    /// The person's Pause (SyncPause): nothing starts, and what ran stopped (left pending, continued later
+    /// from the server's offset). The heartbeat goes on, so the extension still leaves these writes to the app.
+    public private(set) var paused = false
     var sweptAt: ContinuousClock.Instant?
 
     public init(client: SeafileClient, store: StateStore, deviceName: String, owner: String = "app:" + UUID().uuidString.lowercased(),
@@ -77,7 +80,7 @@ public actor UploadAgent {
             sweptAt = .now
             await AbandonedSessions.sweep(client: client, store: store, diagnostics: diagnostics)
         }
-        guard runs.count < limit, let open = try? await store.journal(states: [.pending, .sent]) else { return }
+        guard !paused, runs.count < limit, let open = try? await store.journal(states: [.pending, .sent]) else { return }
         let leases = (try? await store.uploadLeases()) ?? [:]
         let readOnly = Set(((try? await store.libraries()) ?? []).filter(\.isReadOnly).map(\.id))
         for e in open where runs.count < limit {
@@ -88,6 +91,17 @@ public actor UploadAgent {
             guard (try? await store.claimUpload(e.opID, owner: owner, until: now.addingTimeInterval(Self.leaseFor), now: now)) == true else { continue }
             start(e)
         }
+    }
+
+    /// Pause on: the running uploads stop now and nothing starts until Pause is off.
+    public func setPaused(_ on: Bool) async {
+        guard on != paused else { return }
+        paused = on
+        guard on else { await diagnostics.log(.info, "upload", "resumed", public: "uploads resumed (app)"); return }
+        let n = runs.count
+        for r in runs.values { r.task.cancel() }
+        for r in runs.values { await r.task.value }
+        await diagnostics.log(.info, "upload", "paused", public: "uploads paused (app): \(n) stopped")
     }
 
     /// The app is quitting: runs stop (their writes stay open, continued later from the server's offset) and
@@ -112,7 +126,7 @@ public actor UploadAgent {
             files.append(.init(opTag: String(e.opID.prefix(12)), name: (e.path as NSString).lastPathComponent, total: total, sent: sent,
                                running: runs[e.opID] != nil))
         }
-        return UploadProgress(files: files, bytesLeft: left)
+        return UploadProgress(files: files, bytesLeft: left, paused: paused)
     }
 
     public var running: Int { runs.count }
@@ -242,11 +256,13 @@ public struct UploadProgress: Sendable, Equatable {
     }
     public var files: [File]
     public var bytesLeft: Int64
+    public var paused = false
 
-    /// "Uploading 2 files, 1.4 GB left" (nil when nothing is waiting).
+    /// "Uploading 2 files, 1.4 GB left"; while paused "2 files to upload, 1.4 GB left" (nil when nothing waits).
     public var line: String? {
         guard !files.isEmpty else { return nil }
         let left = ByteCountFormatter.string(fromByteCount: bytesLeft, countStyle: .file)
+        if paused { return "\(Wording.count(files.count, "file")) to upload, \(left) left" }
         return "Uploading \(Wording.count(files.count, "file")), \(left) left"
     }
 }

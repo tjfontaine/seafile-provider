@@ -60,6 +60,8 @@ public enum EngineError: Error, Equatable, Sendable {
     case excludedFromSync           // junk files and symbolic links stay on this Mac (finding 42)
     case nameTaken                  // a move found the target name taken (finding 43)
     case keptLocal                  // a re-import of an item the server never had: kept, retried (finding 85)
+    case paused                     // the person paused syncing in the app's menu (SyncPause)
+    case lowDiskSpace               // a download would leave this Mac too little free space (DiskGuard)
 
     /// A notAllowed reason as a fixed tag for public logs: the known reasons by a phrase they hold, the
     /// rest "other". No part of the reason's text is copied, so a name in it never reaches the log.
@@ -100,7 +102,7 @@ public actor SyncEngine {
     func setLibraryGoneAfter(_ t: TimeInterval) { libraryGoneAfter = t } // tests
     private var sources: [RepoID: RemoteDirectorySource] = [:]
     /// Journal recovery, started in the background at launch (review finding 27).
-    private var recovery: Task<Void, Never>?
+    var recovery: Task<Void, Never>?
     /// Saves to the store, one after another in the order their changes were taken (review finding 37).
     private var persistTail: Task<Void, Never>?
     private(set) var shutDown = false
@@ -145,6 +147,14 @@ public actor SyncEngine {
     var relisting: Set<String> = []
     /// How many change-log generations to keep; older anchors re-enumerate (review finding 31).
     public var changeLogKeep: Int64 = 100_000
+    /// Pause (SyncEngine+Pause.swift): no download or upload runs while it is on.
+    var paused = false
+    /// Downloads in flight, by token: their size and bytes written so far.
+    var downloads: [UUID: (total: Int64, done: Int64)] = [:]
+    /// The volume downloads go to (tests give a fake disk).
+    var diskReading: @Sendable (URL) -> DiskReading? = { DiskReading.of($0) }
+    /// How often a running download looks at the disk again (DiskGuard.recheckEvery; tests lower it).
+    var diskRecheckEvery = DiskGuard.recheckEvery
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
     public var onChange: (@Sendable () -> Void)?
 
@@ -804,6 +814,7 @@ public actor SyncEngine {
     /// Downloads a whole file into `url` (created or truncated), blocks in parallel, each verified.
     /// Returns the item as it was fetched (its version is what the content matches).
     public func fetchContents(_ id: ItemID, to url: URL, maxInFlight: Int = 6, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        try checkRunning()
         // a trashed file is read through its file id while the server still has it (finding 151)
         let (item, repo, path, layout): (ProviderItem, RepoID, String, FileLayout)
         if let t = trashedRecord(id) {
@@ -825,9 +836,13 @@ public actor SyncEngine {
             defer { try? h.close() }
             try h.truncate(atOffset: UInt64(layout.size))
             let writer = BlockFileWriter(handle: h)
-            try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
-                try await writer.write(d, at: layout.start(ofBlock: i))
-                progress?(Int64(d.count))
+            // refused while paused or when the disk would get too full; stopped mid-way by either (DiskGuard)
+            try await guardedDownload(size: layout.size, to: url) { written in
+                try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
+                    try await writer.write(d, at: layout.start(ofBlock: i))
+                    progress?(Int64(d.count))
+                    try await written(Int64(d.count))
+                }
             }
         } catch {
             try? FileManager.default.removeItem(at: url) // a half-written file is nobody's (review finding 35)
@@ -845,6 +860,7 @@ public actor SyncEngine {
     /// `versionNoLongerAvailable` instead. The returned item describes the version actually served.
     public func fetchPartial(_ id: ItemID, range: Range<Int64>, alignment: Int = 1, version: Data? = nil,
                              strictVersion: Bool = false, to url: URL) async throws -> (ProviderItem, Range<Int64>) {
+        try checkRunning()
         let r = try record(id)
         guard !r.entry.isDirectory else { throw EngineError.notAllowed("not a file") }
         var item = providerItem(r)
@@ -871,7 +887,10 @@ public actor SyncEngine {
             let (idx, served, variant) = Self.partialAnswer(layout, requested: range, alignment: alignment)
             guard !idx.isEmpty else { return (item, 0..<0) } // an empty file: nothing to fetch
             let writer = BlockFileWriter(handle: h)
-            try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)) }
+            let size = idx.isEmpty ? 0 : layout.ends[idx.upperBound - 1] - layout.start(ofBlock: idx.lowerBound)
+            try await guardedDownload(size: size, to: url) { written in
+                try await reader.fetch(layout, blocks: idx) { i, d in try await writer.write(d, at: layout.start(ofBlock: i)); try await written(Int64(d.count)) }
+            }
             // The temp file ends where the served range ends (finding 83): a file longer than the range (we
             // used to make it the full size, sparse) is refused by the system with EINVAL / cannotMaterialize
             // ("extent length is not as expected", Apple developer forums thread 802063), whatever the
@@ -1360,6 +1379,7 @@ public actor SyncEngine {
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
                        template: String? = nil, systemPackage: Bool? = nil, background: Bool = false,
                        progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
         let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
                                         template: template, packageWithoutContents: isDirectory && stagedFile == nil && systemPackage == true,
                                         background: background, progress: progress)
@@ -1658,6 +1678,7 @@ public actor SyncEngine {
     /// never with `failOnConflict`, whose conflict must be the call's answer.
     public func modifyContents(_ id: ItemID, baseContentVersion: Data?, stagedFile: String, mtime: Date?, failOnConflict: Bool = false,
                                background: Bool = false, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
         var journaled = false
         defer { if !journaled { try? FileManager.default.removeItem(atPath: stagedFile) } }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
@@ -1727,6 +1748,7 @@ public actor SyncEngine {
 
     /// Rename and/or move within a library.
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
+        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
         // P0: an item with a local-only name is never moved or renamed on the server, nor is one renamed to
@@ -1851,6 +1873,7 @@ public actor SyncEngine {
     /// seen; returns false then. A folder delete without `recursive` fails on a non-empty server folder.
     @discardableResult
     public func delete(_ id: ItemID, baseContentVersion: Data?, recursive: Bool = true) async throws -> Bool {
+        try checkRunning() // paused: the system keeps the change and hands it over again on Resume
         await clearRefusals([id.raw])
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
         // deleting from Finder's Trash forgets our record; the server's trash keeps its copy (finding 151)
@@ -1906,9 +1929,9 @@ public actor SyncEngine {
     /// Settles one open entry: finished if the server shows it happened, re-run if not, abandoned if the
     /// world moved on.
     func resume(_ e0: JournalEntry) async throws {
-        guard !executing.contains(e0.opID) else { return }
+        guard !executing.contains(e0.opID), !paused else { return } // paused: Resume runs recovery again
         // what the store says now, not what a list read earlier said: a new write may have superseded it
-        guard var e = try await store.journalEntry(e0.opID), [.pending, .sent].contains(e.state), !executing.contains(e.opID) else { return }
+        guard let e = try await store.journalEntry(e0.opID), [.pending, .sent].contains(e.state), !executing.contains(e.opID) else { return }
         // a write answered early that the app uploads, or will: left to it; one it landed is finished here
         if e.answeredEarly {
             guard await uploadsHere(e.opID) else { return }

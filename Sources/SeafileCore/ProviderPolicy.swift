@@ -21,6 +21,8 @@ public enum ProviderErrorKind: Sendable, Equatable {
     case cannotSynchronize(String) // anything else: the system keeps the item pending and retries
     case userCancelled             // the system (or the person) cancelled: no badge, no backoff (finding 30)
     case excludedFromSync          // junk (.DS_Store, ._*) and symbolic links: kept on this Mac only (finding 42)
+    case paused                    // the person paused syncing: the system waits as for an unreachable server
+    case outOfSpace                // a download would leave this Mac too little free space (NSFileWriteOutOfSpaceError)
 }
 
 public enum ProviderErrors {
@@ -36,6 +38,8 @@ public enum ProviderErrors {
             case .excludedFromSync: return .excludedFromSync
             case .nameTaken: return .filenameCollision
             case .keptLocal: return .cannotSynchronize("not on the server yet: kept on this Mac")
+            case .paused: return .paused
+            case .lowDiskSpace: return .outOfSpace
             }
         case let e as SeafileError:
             switch e {
@@ -78,7 +82,7 @@ public enum ProviderErrors {
     /// Whether the extension should report the failure to the system as retryable later (true) or final.
     public static func isTransient(_ k: ProviderErrorKind) -> Bool {
         switch k {
-        case .serverUnreachable, .cannotSynchronize, .versionMismatch: return true
+        case .serverUnreachable, .cannotSynchronize, .versionMismatch, .paused: return true
         default: return false
         }
     }
@@ -119,14 +123,21 @@ extension ProviderItem {
         // in Finder's Trash: Put Back (reparent), delete (forget), read a file (finding 151), and trash
         // (moving it to the Trash again changes nothing; Nextcloud's trashed items allow it too, 176)
         if parent == .trash { return kind == .file ? [.read, .reparent, .delete, .trash] : [.read, .enumerate, .reparent, .delete, .trash] }
+        // eviction (Finder's Remove Download, NSFileProviderManager.evictItem) removes only this Mac's copy,
+        // so read-only items allow it too; folders and libraries too, recursively (Apple: evictItem). A
+        // pinned item (Keep Downloaded) does not: its policy keeps it downloaded. The incident on a trial
+        // Mac: no item had allowsEvicting, so Finder offered no Remove Download and eviction failed.
+        let evict: ItemCapabilities = pinned ? [] : [.evict]
         switch kind {
         case .library:
             // Libraries can be renamed by their owner only through the web UI; Finder may add into them.
-            return readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems]
+            let base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems]
+            return base.union(evict)
         case .folder:
-            return readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems, .rename, .reparent, .trash, .delete]
+            let base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems, .rename, .reparent, .trash, .delete]
+            return base.union(evict)
         case .file:
-            let base: ItemCapabilities = pinned ? [.read] : [.read, .evict]
+            let base = ItemCapabilities.read.union(evict)
             return readOnly ? base : base.union([.write, .rename, .reparent, .trash, .delete])
         }
     }
@@ -466,7 +477,7 @@ public enum WriteFailure: String, Sendable, Codable, CaseIterable {
         switch ProviderErrors.classify(error) {
         case .insufficientQuota: return .quota
         case .readOnly: return .readOnly
-        case .serverUnreachable: return .unreachable
+        case .serverUnreachable, .paused: return .unreachable
         case .notAllowed, .filenameCollision, .serverVersionConflict, .directoryNotEmpty: return .refused
         default: return .other
         }

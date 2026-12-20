@@ -223,6 +223,14 @@ struct MenuFooter: View {
                 .help("Sync Now")
                 .accessibilityLabel("Sync Now")
                 .accessibilityIdentifier(A11yID.Menu.syncNow)
+            // stops every download and upload until Resume, also across restarts (SyncPause); the panel
+            // stays open, so the state it shows changes under the person's eyes
+            let paused = model.paused
+            Button { model.setPaused(!paused) } label: { Image(systemName: paused ? "play.circle" : "pause.circle") }
+                .disabled(model.accounts.isEmpty)
+                .help(paused ? PauseText.resume : PauseText.pause)
+                .accessibilityLabel(paused ? PauseText.resume : PauseText.pause)
+                .accessibilityIdentifier(A11yID.Menu.pause)
             Spacer(minLength: 8)
             // Diagnostics lives in Settings › General (finding 129)
             Button { fromMenu { model.show(WindowID.settings) } } label: { Image(systemName: "gearshape") }
@@ -242,6 +250,12 @@ struct MenuFooter: View {
                         Button(model.accounts.count > 1 ? AccountSpeech.openWebsite(a.displayName) : "Open Website") { model.openInBrowser(a) }
                             .accessibilityLabel(AccountSpeech.openWebsite(a.displayName))
                             .accessibilityIdentifier(A11yID.Menu.accountBrowser(a.id))
+                    }
+                    Divider()
+                    // the local copies go, the server keeps everything (NSFileProviderManager.evictItem)
+                    ForEach(model.accounts) { a in
+                        Button(model.accounts.count > 1 ? "\(PauseText.freeUpSpace) (\(a.displayName))" : PauseText.freeUpSpace) { model.freeUpSpace(a) }
+                            .accessibilityIdentifier(A11yID.Menu.freeUpSpace(a.id))
                     }
                 }
                 Divider()

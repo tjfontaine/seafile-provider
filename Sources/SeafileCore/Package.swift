@@ -125,6 +125,7 @@ extension SyncEngine {
     /// A package item's contents, read back into the directory `url` (fetchContents for a package,
     /// finding 250): its folders and files as the server holds them.
     public func fetchPackage(_ id: ItemID, to url: URL, progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
+        try checkRunning()
         let r = try record(id)
         guard r.entry.isDirectory else { throw EngineError.notAllowed("not a package") }
         let tree = try await client.subtreeByFolders(r.repo, path: r.path)
@@ -149,9 +150,13 @@ extension SyncEngine {
                 defer { try? h.close() }
                 try h.truncate(atOffset: UInt64(layout.size))
                 let writer = BlockFileWriter(handle: h)
-                try await BlockReader(client: client, repo: r.repo).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, data in
-                    try await writer.write(data, at: layout.start(ofBlock: i))
-                    progress?(Int64(data.count))
+                let client = self.client
+                try await guardedDownload(size: layout.size, to: url) { written in
+                    try await BlockReader(client: client, repo: r.repo).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, data in
+                        try await writer.write(data, at: layout.start(ofBlock: i))
+                        progress?(Int64(data.count))
+                        try await written(Int64(data.count))
+                    }
                 }
             }
         } catch {
