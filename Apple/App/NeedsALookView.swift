@@ -44,6 +44,11 @@ struct NeedsALookRow: View {
         _confirming = State(initialValue: confirming)
     }
 
+    /// The bold title: the file's name, or for an account- or library-level item (path "/") the account or library.
+    var title: String {
+        item.path != "/" ? item.fileName : (item.kind == .signInNeeded ? accountName : item.library)
+    }
+
     /// What a button or menu item does: ask first when the action needs it, else act (finding 123).
     private func choose(_ a: NeedsALookItem.Action) {
         if item.confirmation(for: a) != nil { confirming = a } else { act(a) }
@@ -62,7 +67,7 @@ struct NeedsALookRow: View {
                 .frame(width: 20) // symbols differ in width; keep the text column aligned
                 .accessibilityHidden(true) // the reason sentence says it in words
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.fileName).font(.headline).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
                 Text(item.locationLine(accountName: accountName)).font(.caption).secondaryText()
                     .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
                 Text(item.headline).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -89,8 +94,8 @@ struct NeedsALookRow: View {
                         }
                         .menuStyle(.button)
                         .menuIndicator(.hidden)
-                        .accessibilityLabel("More Actions: \(item.fileName)")
-                        .help("More Actions: \(item.fileName)")
+                        .accessibilityLabel("More Actions: \(title)")
+                        .help("More Actions: \(title)")
                     }
                 }
             }
@@ -144,7 +149,5 @@ struct RowActions: ViewModifier {
 #Preview("Row – one action", traits: .sizeThatFitsLayout) {
     NeedsALookRow(item: .signIn(), accountName: "Home") { _ in }.padding()
 }
-#Preview("Row – confirming Don't Upload", traits: .sizeThatFitsLayout) {
-    NeedsALookRow(item: PreviewData.everyLook[2], accountName: "Photos", act: { _ in }, confirming: .dontUpload).padding()
-}
+// the confirmation dialog needs a window, so check it in the running app (the preview host crashes)
 #endif
