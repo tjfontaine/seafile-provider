@@ -93,6 +93,21 @@ jobs:
             for c in chunk.*; do echo "::error title=xcodebuild build ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' "$c")"; done
           fi
           exit $rc
+      - name: Release build (unsigned)
+        # Release-only Swift 6 errors (an actor-isolated conformance) passed Debug and the tests (Mac, 1b06fe7)
+        run: |
+          set +e
+          xcodebuild build -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider -configuration Release \
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" > xcodebuild-release.log 2>&1
+          rc=$?; set -e
+          stop=$(uuidgen); echo "::stop-commands::$stop"; tail -50 xcodebuild-release.log; echo "::$stop::"
+          grep -E ': (error|fatal error):|^error:|\*\* .* FAILED \*\*' xcodebuild-release.log | sed "s#$PWD/##" | sort -u > errs.txt || true
+          if [ -s errs.txt ]; then
+            n=$(wc -l < errs.txt)
+            head -60 errs.txt | split -l 15 - chunk.
+            for c in chunk.*; do echo "::error title=xcodebuild release ($n lines)::$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' "$c")"; done
+          fi
+          exit $rc
       - name: Shared module tests (unsigned)
         run: |
           set +e
