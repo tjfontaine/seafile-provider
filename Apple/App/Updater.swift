@@ -110,6 +110,9 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        // SUSparkleErrorDomain 1001 (SUNoUpdateError) is a check that found nothing: not an error (Mac step 62)
+        let e = error as NSError
+        if e.domain == "SUSparkleErrorDomain", e.code == 1001 { Self.log.notice("updates: up to date"); return }
         Self.log.error("updates: aborted: \(Redact.code(error), privacy: .public)")
     }
 
@@ -155,5 +158,5 @@ extension AppModel {
 /// warning that a background app "does not implement gentle reminders" (seen on the Mac, steps 59-61).
 /// The standard driver still shows the window for Check for Updates… (the person asked).
 extension Updater: SPUStandardUserDriverDelegate {
-    var supportsGentleScheduledUpdateReminders: Bool { true }
+    nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 }
