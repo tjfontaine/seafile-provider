@@ -388,6 +388,24 @@ public enum NameRules {
         while s.utf8.count > 255 { s.removeLast() }
         return s
     }
+
+    /// Top-level folder names for the libraries shown, unique the way Finder compares names (case and
+    /// Unicode form ignored). Two libraries with the same name (two of one name on a trial Mac,
+    /// 2026-12-20) made the system fail to create the second (EEXIST), so it never appeared. Libraries
+    /// sharing a name are ordered by id: the first keeps the name, the others get " (<first 4 of the id>)",
+    /// so each name stays the same from one listing to the next.
+    public static func libraryFilenames(_ libs: [(name: String, id: String)]) -> [String: String] {
+        func key(_ s: String) -> String { s.precomposedStringWithCanonicalMapping.lowercased() }
+        var out: [String: String] = [:]
+        let groups = Dictionary(grouping: libs) { key(libraryFilename($0.name, id: $0.id)) }
+        for (_, group) in groups {
+            for (i, l) in group.sorted(by: { $0.id < $1.id }).enumerated() {
+                let base = libraryFilename(l.name, id: l.id)
+                out[l.id] = i == 0 ? base : base + " (" + String(l.id.prefix(4)) + ")"
+            }
+        }
+        return out
+    }
 }
 
 /// What identifier the Finder action sheet was handed (finding 94). In a replicated domain the

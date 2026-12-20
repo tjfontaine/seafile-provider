@@ -129,6 +129,19 @@ import Synchronization
         #expect(NameRules.libraryFilename("..", id: "6d0e9c3a-5fc3") == "Library 6d0e9c3a")
         #expect(NameRules.libraryFilename("x\u{202E}gpj.exe", id: "i") == "x\u{FFFD}gpj.exe")
     }
+    // two libraries with one name: the second never appeared in Finder (EEXIST, a trial Mac 2026-12-20)
+    @Test func sameNamedLibrariesGetUniqueFolderNames() {
+        let n = NameRules.libraryFilenames([(name: "Trip 2026-05", id: "5e2d156b"), (name: "Trip 2026-05", id: "00fd1d41"),
+                                            (name: "trip 2026-05", id: "9a37e3dc"), (name: "Other", id: "11111111")])
+        #expect(n["00fd1d41"] == "Trip 2026-05")          // lowest id keeps the name
+        #expect(n["5e2d156b"] == "Trip 2026-05 (5e2d)")
+        #expect(n["9a37e3dc"] == "trip 2026-05 (9a37)")   // Finder ignores case
+        #expect(n["11111111"] == "Other")
+        #expect(Set(n.values).count == 4)
+        // the same answer every time
+        #expect(n == NameRules.libraryFilenames([(name: "Other", id: "11111111"), (name: "trip 2026-05", id: "9a37e3dc"),
+                                                 (name: "Trip 2026-05", id: "00fd1d41"), (name: "Trip 2026-05", id: "5e2d156b")]))
+    }
 
     // MARK: 21: server-controlled sizes
 

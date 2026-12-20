@@ -224,10 +224,13 @@ public actor SyncEngine {
 
     func libraryItem(_ l: Library) -> ProviderItem {
         let id = ItemID.library(l.id)
-        return ProviderItem(id: id, parent: .root, filename: NameRules.libraryFilename(l.name, id: l.id.value), kind: .library, size: 0,
+        // unique among the libraries shown: two with one name made the second fail to appear (EEXIST)
+        let filename = NameRules.libraryFilenames(visibleLibraries.map { ($0.name, $0.id.value) })[l.id.value]
+            ?? NameRules.libraryFilename(l.name, id: l.id.value)
+        return ProviderItem(id: id, parent: .root, filename: filename, kind: .library, size: 0,
                             // the server's time; a library without one has its first-seen time (review finding 77)
                             mtime: Date(timeIntervalSince1970: TimeInterval(l.mtime ?? Int64(Date().timeIntervalSince1970))),
-                            contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(l.name)\u{0}\(l.permission)\u{0}\(l.mtime ?? 0)".utf8))),
+                            contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(filename)\u{0}\(l.permission)\u{0}\(l.mtime ?? 0)".utf8))),
                             readOnly: isReadOnly(l), pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
                             local: localMeta[id] ?? .init())
     }
