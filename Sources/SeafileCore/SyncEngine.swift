@@ -1684,9 +1684,10 @@ public actor SyncEngine {
             return try item(id).orThrow(EngineError.noSuchItem(id))
         }
         do { _ = try await run(e, mtime: mtime, failOnConflict: failOnConflict, progress: progress) }
-        catch where Self.isCancellation(error) {
+        catch where Self.isCancellation(error) && Task.isCancelled {
             // the system cancelled the edit (a): settled now, outside the cancelled task, so recovery never
-            // sends what the system gave up on; it sends the edit again itself (Apple: other errors retry)
+            // sends what the system gave up on; it sends the edit again itself (Apple: other errors retry).
+            // A request cancelled under a call that goes on is not that: left pending, as before (finding 4)
             let opID = e.opID
             _ = await Task { await self.settleCancelledCreate(opID) }.value
             throw error
