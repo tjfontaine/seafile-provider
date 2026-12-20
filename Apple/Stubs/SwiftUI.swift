@@ -313,10 +313,12 @@ extension NotificationCenter {
 @propertyWrapper public struct State<Value> {
     public init(wrappedValue value: Value) {}
     public init(initialValue value: Value) {}
-    public init() where Value: ExpressibleByNilLiteral {}
     public var wrappedValue: Value { get { stub() } nonmutating set { stub() } }
     public var projectedValue: Binding<Value> { stub() }
 }
+// In a constrained extension, as in SwiftUI: declared in the type, the compiler picks it as the default
+// initializer for a non-optional `@State var x: T` set in init (`_x = State(initialValue:)`) and fails.
+extension State where Value: ExpressibleByNilLiteral { public init() {} }
 
 @propertyWrapper public struct FocusState<Value: Hashable> {
     @propertyWrapper public struct Binding {
