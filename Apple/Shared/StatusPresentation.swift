@@ -114,15 +114,45 @@ public enum StatusPresentation {
         }
     }
 
+    /// The library's kind in words. Encrypted comes first and keeps what else is true: "Encrypted,
+    /// read-only", "Encrypted, shared with you".
     public static func libraryKind(_ l: Library) -> String {
-        if l.encrypted { return "Encrypted" }
-        if l.isReadOnly { return "Read-only" }
-        switch l.type {
-        case "srepo": return "Shared with you"
-        case "grepo": return "Group library"
-        default: return "Your library"
+        let kind: String? = if l.isReadOnly { "read-only" } else {
+            switch l.type {
+            case "srepo": "shared with you"
+            case "grepo": "group library"
+            default: nil // your own library: "Encrypted" alone, "Your library" otherwise
+            }
         }
+        if l.encrypted { return kind.map { "Encrypted, \($0)" } ?? "Encrypted" }
+        guard let kind else { return "Your library" }
+        return kind.prefix(1).uppercased() + kind.dropFirst()
     }
+
+    /// A Needs a Look row's bold title: the file's name, or for an account- or library-level item (path "/")
+    /// the account or library.
+    public static func lookTitle(_ item: NeedsALookItem, accountName: String) -> String {
+        item.path != "/" ? item.fileName : (item.kind == .signInNeeded ? accountName : item.library)
+    }
+
+    /// The line under the title: the library and the parent folder ("My Library · /Drafts"), just the
+    /// library for a file at its root. nil when it would only repeat the title (path "/" items).
+    public static func lookLocation(_ item: NeedsALookItem, accountName: String) -> String? {
+        let parent = item.path == "/" ? "/" : (item.path as NSString).deletingLastPathComponent
+        let folder = parent.isEmpty || parent == "/" ? nil : parent
+        let line = switch (item.library.isEmpty, folder) {
+        case (false, let f?): "\(item.library) · \(f)"
+        case (false, nil): item.library
+        case (true, let f?): f
+        case (true, nil): item.kind == .signInNeeded ? accountName : ""
+        }
+        return line.isEmpty || line == lookTitle(item, accountName: accountName) ? nil : line
+    }
+
+    /// The Needs a Look row's "⋯" menu, named with the row's title.
+    public static func moreActions(_ title: String) -> String { "More Actions: \(title)" }
+    /// The panel footer's "⋯" menu.
+    public static let more = "More"
 
     /// Every symbol above, for the test that each exists on this macOS.
     public static var allSymbols: [String] {

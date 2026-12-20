@@ -45,9 +45,7 @@ struct NeedsALookRow: View {
     }
 
     /// The bold title: the file's name, or for an account- or library-level item (path "/") the account or library.
-    var title: String {
-        item.path != "/" ? item.fileName : (item.kind == .signInNeeded ? accountName : item.library)
-    }
+    var title: String { StatusPresentation.lookTitle(item, accountName: accountName) }
 
     /// What a button or menu item does: ask first when the action needs it, else act (finding 123).
     private func choose(_ a: NeedsALookItem.Action) {
@@ -68,8 +66,12 @@ struct NeedsALookRow: View {
                 .accessibilityHidden(true) // the reason sentence says it in words
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                Text(item.locationLine(accountName: accountName)).font(.caption).secondaryText()
-                    .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
+                // library and parent folder; none when it would repeat the title. The full path is the tooltip.
+                if let location = StatusPresentation.lookLocation(item, accountName: accountName) {
+                    Text(location).font(.caption).secondaryText()
+                        .help(item.locationLine(accountName: accountName))
+                        .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
+                }
                 Text(item.headline).font(.callout).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier(A11yID.NeedsALook.itemHeadline(item.id))
                 // the kept copy's name, or what happens next (finding 122), at a readable size (finding 124)
@@ -94,8 +96,8 @@ struct NeedsALookRow: View {
                         }
                         .menuStyle(.button)
                         .menuIndicator(.hidden)
-                        .accessibilityLabel("More Actions: \(title)")
-                        .help("More Actions: \(title)")
+                        .accessibilityLabel(StatusPresentation.moreActions(title))
+                        .help(StatusPresentation.moreActions(title))
                     }
                 }
             }

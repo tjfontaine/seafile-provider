@@ -104,6 +104,41 @@ import AppKit
         #expect(StatusPresentation.libraryKind(lib("srepo", "r")) == "Read-only")
         #expect(StatusPresentation.libraryKind(lib("repo", "rw", enc: true)) == "Encrypted")
     }
+    // encrypted says so first, then whatever else is true of the library
+    @Test func libraryKind_composesEncrypted() {
+        func lib(_ t: String, _ p: String) -> Library {
+            Library(id: RepoID("6f1c2d3e-0000-4000-8000-000000000001")!, name: "L", type: t, permission: p, encrypted: true) }
+        #expect(StatusPresentation.libraryKind(lib("repo", "r")) == "Encrypted, read-only")
+        #expect(StatusPresentation.libraryKind(lib("srepo", "r")) == "Encrypted, read-only")
+        #expect(StatusPresentation.libraryKind(lib("srepo", "rw")) == "Encrypted, shared with you")
+        #expect(StatusPresentation.libraryKind(lib("grepo", "rw")) == "Encrypted, group library")
+        #expect(StatusPresentation.librarySymbol(lib("srepo", "r")) == "lock.shield")
+    }
+    // the bold title, and the location under it: library and parent folder, never the title again
+    @Test func needsALookTitleAndLocation() {
+        func item(_ k: NeedsALookItem.Kind, _ path: String, library: String = "My Library") -> NeedsALookItem {
+            NeedsALookItem(id: "\(k.rawValue):\(path)", kind: k, library: library, path: path, itemID: "i", date: Date()) }
+        let nested = item(.deleteRefused, "/Drafts/Book/Chapter 3.pages")
+        #expect(StatusPresentation.lookTitle(nested, accountName: "Home") == "Chapter 3.pages")
+        #expect(StatusPresentation.lookLocation(nested, accountName: "Home") == "My Library · /Drafts/Book")
+        let atRoot = item(.keptBoth, "/Budget.numbers")
+        #expect(StatusPresentation.lookLocation(atRoot, accountName: "Home") == "My Library")
+        let noLibrary = item(.uploadFailed, "/Scans/receipt.pdf", library: "")
+        #expect(StatusPresentation.lookLocation(noLibrary, accountName: "Home") == "/Scans")
+        // account- and library-level rows: the title already says it, so no location line
+        let signIn = item(.signInNeeded, "/", library: "")
+        #expect(StatusPresentation.lookTitle(signIn, accountName: "Home") == "Home")
+        #expect(StatusPresentation.lookLocation(signIn, accountName: "Home") == nil)
+        let encrypted = item(.encryptedLibrary, "/", library: "Tax Records")
+        #expect(StatusPresentation.lookTitle(encrypted, accountName: "Home") == "Tax Records")
+        #expect(StatusPresentation.lookLocation(encrypted, accountName: "Home") == nil)
+        let stuckRoot = item(.stuckFolder, "/", library: "Photos")
+        #expect(StatusPresentation.lookLocation(stuckRoot, accountName: "Home") == nil)
+    }
+    @Test func moreSpeech() {
+        #expect(StatusPresentation.moreActions("Budget.numbers") == "More Actions: Budget.numbers")
+        #expect(StatusPresentation.more == "More")
+    }
     #if canImport(AppKit)
     @Test func everySymbolExists() {
         for name in StatusPresentation.allSymbols {

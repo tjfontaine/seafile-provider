@@ -242,8 +242,8 @@ struct MenuFooter: View {
             .menuStyle(.button)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("More")
-            .accessibilityLabel("More")
+            .help(StatusPresentation.more)
+            .accessibilityLabel(StatusPresentation.more)
             .accessibilityIdentifier(A11yID.Menu.more)
         }
         .background { shortcuts }
