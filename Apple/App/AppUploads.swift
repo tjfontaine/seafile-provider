@@ -11,6 +11,7 @@
 @Observable
 final class AppUploads {
     @ObservationIgnored private var agents: [String: UploadAgent] = [:]
+    @ObservationIgnored private var configs: [String: AccountConfig] = [:]
     /// The menu's line per account ("Uploading 2 files, 1.4 GB left"), nil when nothing is waiting.
     private(set) var lines: [String: String] = [:]
     @ObservationIgnored let log = Logger(subsystem: AppGroup.bundlePrefix, category: "upload")
@@ -25,7 +26,7 @@ final class AppUploads {
     /// Runs uploads for exactly these accounts (signed-in ones; called after every change to the list).
     func update(_ accounts: [AccountConfig], credentials: any CredentialStore) {
         let want = Set(accounts.map(\.id))
-        for (id, a) in agents where !want.contains(id) { Task { await a.stop() }; agents[id] = nil; lines[id] = nil }
+        for (id, a) in agents where !want.contains(id) { Task { await a.stop() }; agents[id] = nil; configs[id] = nil; lines[id] = nil }
         addMissing(accounts, credentials: credentials)
     }
 
@@ -52,6 +53,7 @@ final class AppUploads {
             let paused = self.paused
             Task { await agent.setPaused(paused); await agent.setOnLanded { _ = await DomainController.signal(account) } }
             agents[a.id] = agent
+            configs[a.id] = a
         }
     }
 
@@ -61,13 +63,22 @@ final class AppUploads {
             Task { [weak self] in
                 await agent.tick()
                 let line = await agent.progress().line
-                self?.lines[id] = line
+                guard let self else { return }
+                // the menu's line, in the log too (Mac results for 3a1786e, item 5): counts and sizes only
+                if self.lines[id] != line { self.log.notice("menu line: \(line ?? "nothing to upload", privacy: .public)") }
+                self.lines[id] = line
             }
         }
     }
 
     /// The app is quitting: runs stop and their leases go, so the extension can take them over at once.
+    /// Each extension that had a write here is woken (its working set signalled): the system starts it,
+    /// and it finishes the write itself, the heartbeat being gone.
     func stopAll() async {
-        for a in agents.values { await a.stop() }
+        for (id, a) in agents {
+            let had = await !a.progress().files.isEmpty
+            await a.stop()
+            if had, let c = configs[id] { _ = await DomainController.signal(c) }
+        }
     }
 }

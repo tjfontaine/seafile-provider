@@ -54,11 +54,13 @@ public struct NSUserInterfaceItemIdentifier: RawRepresentable, Hashable, Sendabl
     func applicationDidFinishLaunching(_ notification: Notification)
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool
     func application(_ application: NSApplication, open urls: [URL])
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply
 }
 // optional in Objective-C
 extension NSApplicationDelegate {
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { true }
     public func application(_ application: NSApplication, open urls: [URL]) {}
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateNow }
 }
 
 public typealias NSSize = CGSize
@@ -101,6 +103,13 @@ open class NSBezierPath: NSObject {
     open var windows: [NSWindow] { stub() }
     open var servicesProvider: AnyObject? { get { stub() } set { stub() } }
     open func terminate(_ sender: Any?) { stub() }
+    public enum TerminateReply: UInt, Sendable { case terminateCancel = 0, terminateNow = 1, terminateLater = 2 }
+    open func reply(toApplicationShouldTerminate shouldTerminate: Bool) { stub() }
+    public struct ActivationOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let activateAllWindows = ActivationOptions(rawValue: 1 << 0)
+    }
     open func activate() { stub() }
     public enum ActivationPolicy: Int, Sendable { case regular = 0, accessory = 1, prohibited = 2 }
     open func activationPolicy() -> NSApplication.ActivationPolicy { stub() }
@@ -147,6 +156,10 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
 open class NSRunningApplication: NSObject, @unchecked Sendable {
     open var bundleIdentifier: String? { stub() }
+    open var processIdentifier: pid_t { stub() }
+    open class var current: NSRunningApplication { stub() }
+    open class func runningApplications(withBundleIdentifier bundleIdentifier: String) -> [NSRunningApplication] { stub() }
+    @discardableResult open func activate(options: NSApplication.ActivationOptions = []) -> Bool { stub() }
 }
 
 open class NSPasteboard: NSObject, @unchecked Sendable {
@@ -209,6 +222,7 @@ open class FPUIActionExtensionContext: NSObject, @unchecked Sendable {
 open class SMAppService: NSObject {
     public enum Status: Int, Sendable { case notRegistered = 0, enabled = 1, requiresApproval = 2, notFound = 3 }
     open class var mainApp: SMAppService { stub() }
+    open class func agent(plistName: String) -> Self { stub() }
     open var status: SMAppService.Status { stub() }
     open func register() throws { stub() }
     open func unregister() throws { stub() }

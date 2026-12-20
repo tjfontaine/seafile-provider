@@ -179,6 +179,83 @@ import Testing
         }
     }
 
+    // a trial Mac (3a1786e): rm of one of two files the app was sending stopped both, resent both, and the
+    // take-back came 9-10 s after the delete. Now: only that write stops, within about a second, it is
+    // never started again, its session is DELETEd on the server, and the other one goes on to land
+    @Test func deleteOfOneOfTwoStopsOnlyThatOnePromptly() async throws {
+        try await Self.withEnv { env in
+            await env.agent.setTimings(renew: .seconds(2), retry: .milliseconds(20)) // the app's real cadence
+            await env.agent.tick()
+            env.server.with { $0.holdFrom = 0 }
+            let one = try await env.create("one.mov", template: "tmpl-one")
+            _ = try await env.create("two.mov", template: "tmpl-two")
+            try await env.waitFor("both PUTs") { env.server.with { $0.putsStarted } == 2 }
+            let start = ContinuousClock.now
+            #expect(try await env.engine.delete(one.id, baseContentVersion: one.contentVersion))
+            #expect(ContinuousClock.now - start < .seconds(2), "taken back in \(ContinuousClock.now - start)")
+            #expect(env.server.with { $0.putsCancelled } == 1, "the other upload goes on")
+            #expect(await env.agent.running == 1)
+            #expect(env.server.with { $0.deleted.count } == 1, "the deleted write's session is DELETEd")
+            for _ in 0..<5 { await env.agent.tick(); try await Task.sleep(for: .milliseconds(20)) }
+            #expect(env.server.with { $0.putsStarted } == 2, "the deleted write is not started again")
+            env.server.with { $0.holdFrom = nil }
+            try await env.waitFor("the other to land") {
+                if let id = try await env.entries().first(where: { $0.path == "/two.mov" })?.opID,
+                   try await env.engine.store.uploadLease(id)?.handoff == "landed" {
+                    _ = try await env.engine.changes(after: try await env.engine.currentAnchor())
+                }
+                return try await env.entries().first(where: { $0.path == "/two.mov" })?.state == .done
+            }
+            #expect(env.server.with { Set($0.files.keys) } == ["/two.mov"])
+            #expect(try await env.entries().first(where: { $0.path == "/one.mov" })?.state == .cancelled)
+        }
+    }
+
+    // a rename while the app sends it: the app lets go at once and takes the write again at its new name
+    // at its next tick (it waited ~25 s on the trial Mac)
+    @Test func aRenameIsHandedBackToTheAppPromptly() async throws {
+        try await Self.withEnv { env in
+            await env.agent.setTimings(renew: .seconds(2), retry: .milliseconds(20))
+            await env.agent.tick()
+            env.server.with { $0.holdFrom = 0 }
+            let item = try await env.create(template: "tmpl-ren2")
+            try await env.waitFor("the app's PUT") { env.server.with { $0.putsStarted } == 1 }
+            let start = ContinuousClock.now
+            _ = try await env.engine.move(item.id, toParent: .library(repo), newName: "renamed.mov")
+            #expect(ContinuousClock.now - start < .seconds(2))
+            let op = try #require(try await env.entries().first?.opID)
+            let lease = try await env.engine.store.uploadLease(op)
+            #expect(lease?.handoff == nil, "the hold ended")
+            try await env.waitFor("the app's PUT at the new name") { env.server.with { $0.putsStarted } == 2 }
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
+    }
+
+    // the app quit (its heartbeat removed): the extension uploads a new write itself at once
+    @Test func afterTheAppQuitsTheExtensionUploads() async throws {
+        try await Self.withEnv { env in
+            await env.agent.tick()
+            await env.agent.stop()
+            #expect(await !UploadAgent.appIsRunning(env.engine.store))
+            _ = try await env.create(template: "tmpl-quit")
+            try await env.waitFor("the upload to land", tick: false) { try await env.entries().first?.state == .done }
+        }
+    }
+
+    // a heartbeat still fresh from an app that no longer takes writes (quit without stopping, hung): the
+    // extension waits a few seconds for it, then uploads the write itself (3a1786e left it "to the app")
+    @Test func aFreshHeartbeatWithNoTakerIsPassedOver() async throws {
+        try await Self.withEnv { env in
+            await env.engine.setAppTakeWait(.milliseconds(300))
+            await env.agent.tick() // a heartbeat, then the app ticks no more
+            #expect(await UploadAgent.appIsRunning(env.engine.store))
+            _ = try await env.create(template: "tmpl-stale")
+            try await env.waitFor("the extension to upload it", tick: false) { try await env.entries().first?.state == .done }
+            let log = await env.engine.diagnostics.recent().compactMap(\.publicText)
+            #expect(log.contains { $0.contains("the app didn't take it") }, "\(log)")
+        }
+    }
+
     // failures in the app: retried with backoff, attempts as in the extension
     @Test func theAppRetries() async throws {
         try await Self.withEnv { env in
@@ -225,7 +302,26 @@ import Testing
         try await s.requestUploadCancel("op2")
         #expect(try await s.uploadLease("op2")?.handoff == "cancel")
         try await s.releaseUpload("op2", owner: "a")
+        // let go under a cancel: the row stays, held by no one, so neither process starts it again until
+        // the extension has settled it (a trial Mac, 3a1786e: the app's next tick resent a deleted write)
+        let y = try #require(try await s.uploadLease("op2"))
+        #expect(y.owner == StateStore.yieldedOwner && y.handoff == "cancel" && !y.live(at: now))
+        #expect(try await !s.claimUpload("op2", owner: "a", until: now.addingTimeInterval(30), now: now), "not restarted by the app")
+        #expect(try await !s.claimUpload("op2", owner: "ext", until: now.addingTimeInterval(30), now: now))
+        try await s.dropUploadLease("op2")
         #expect(try await s.uploadLease("op2") == nil)
+        // the extension's hold: a row made when there is none, and a cancel on a live lease
+        try await s.holdUpload("op3")
+        #expect(try await s.uploadLease("op3")?.handoff == "cancel")
+        #expect(try await !s.claimUpload("op3", owner: "a", until: now.addingTimeInterval(30), now: now))
+        #expect(try await s.claimUpload("op4", owner: "a", until: now.addingTimeInterval(30), now: now))
+        try await s.holdUpload("op4")
+        #expect(try await s.uploadLease("op4").map { $0.owner == "a" && $0.handoff == "cancel" } == true)
+        try await s.markUploadLanded("op5", owner: "a", now: now) // no row: nothing
+        #expect(try await s.claimUpload("op5", owner: "a", until: now.addingTimeInterval(30), now: now))
+        try await s.markUploadLanded("op5", owner: "a", now: now)
+        try await s.holdUpload("op5")
+        #expect(try await s.uploadLease("op5")?.handoff == "landed", "a landing is never turned into a cancel")
     }
 
     @Test func runUpdatesNeverReopenAClosedEntry() async throws {

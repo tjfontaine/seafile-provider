@@ -153,6 +153,10 @@ public actor SyncEngine {
     var downloads: [UUID: (total: Int64, done: Int64)] = [:]
     /// The volume downloads go to (tests give a fake disk).
     var diskReading: @Sendable (URL) -> DiskReading? = { DiskReading.of($0) }
+    /// How long a write answered early waits for a running app to take it before this process uploads it
+    /// itself (the app takes waiting writes every 2 s). A trial Mac (3a1786e): with the app quit, a
+    /// heartbeat still fresh made the extension leave a 1 GiB copy "to the app" and stop; nothing moved.
+    var appTakeWait: Duration = .seconds(6)
     /// How often a running download looks at the disk again (DiskGuard.recheckEvery; tests lower it).
     var diskRecheckEvery = DiskGuard.recheckEvery
     /// Called after anything changed that enumerators should see (Apple: signalEnumerator(.workingSet)).
@@ -1934,7 +1938,12 @@ public actor SyncEngine {
         guard let e = try await store.journalEntry(e0.opID), [.pending, .sent].contains(e.state), !executing.contains(e.opID) else { return }
         // a write answered early that the app uploads, or will: left to it; one it landed is finished here
         if e.answeredEarly {
-            guard await uploadsHere(e.opID) else { return }
+            switch await appDeferral(e.opID) {
+            case .holds: return
+            // the app runs but hasn't taken it: a background run waits for it a few seconds, then sends it here
+            case .alive: if backgroundRuns[e.opID] == nil { launchEarly(e.opID, mtime: nil, progress: nil) }; return
+            case .none: break
+            }
             if (try? await store.uploadLease(e.opID))?.handoff != "landed" {
                 // a fallback upload in this process: under its lease, so the app never sends it beside us
                 let entry = e

@@ -125,6 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var services: ServicesProvider?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let launch = Self.launchDecision()
+        if launch == .leaveToOther {
+            // the other instance keeps running; exit status 0, so launchd doesn't start this one again
+            Self.otherInstances().first?.activate()
+            exit(0)
+        }
         // a new build's first launch: say so, and have each domain look again (the domain upgrade itself
         // runs in the model's start-up); then Sparkle, which installs only when nothing is pending
         let model = self.model, defaults = UserDefaults.standard
@@ -143,6 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSUpdateDynamicServices()
         model.notifier.install(model: model)
         model.checkMenuBarAtLaunch() // also from the label's task; whichever runs first (finding 157)
+        switch launch {
+        case .waitForOther: Task { await Self.waitForOthersToQuit() }
+        case .handOver: Task { await Self.handOver() }
+        case .run, .leaveToOther: break
+        }
         // ⌘W on the last window: hand focus back to the previous app (finding 159d: VoiceOver landed on
         // the menu panel). VERIFY-ON-MAC (handoff VERIFY 89).
         closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
@@ -165,6 +176,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     private var closeObserver: NSObjectProtocol?
+
+    // MARK: keeping the app running (KeepAlive; "Keeping the app running" in ARCHITECTURE.md)
+
+    static var underLaunchd: Bool { ProcessInfo.processInfo.environment[KeepAlive.environmentKey] == "1" }
+
+    static func otherInstances() -> [NSRunningApplication] {
+        guard let id = Bundle.main.bundleIdentifier else { return [] }
+        let me = NSRunningApplication.current.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0.processIdentifier != me }
+    }
+
+    static func launchDecision() -> KeepAlive.Launch {
+        let d = UserDefaults.standard
+        let at = (d.object(forKey: KeepAlive.handoverKey) as? Double).map { Date(timeIntervalSinceReferenceDate: $0) }
+        let launch = KeepAlive.atLaunch(underLaunchd: underLaunchd, othersRunning: !otherInstances().isEmpty,
+                                        relaunch: d.bool(forKey: MenuBarVisibility.settingsAtNextLaunchKey),
+                                        agentEnabled: LoginItem.agentEnabled, handoverAt: at)
+        AppModel.log.notice("\(KeepAlive.logLine(launch, underLaunchd: underLaunchd), privacy: .public)")
+        return launch
+    }
+
+    /// launchd's instance during a handover: the instance the person opened quits once it sees this one.
+    static func waitForOthersToQuit() async {
+        let start = ContinuousClock.now
+        while !otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        UserDefaults.standard.removeObject(forKey: KeepAlive.handoverKey)
+        AppModel.log.notice("launch: handover \(otherInstances().isEmpty ? "done" : "still two instances", privacy: .public)")
+    }
+
+    /// An instance the person opened, with the agent on: launchd starts its own (kept alive) and this one
+    /// quits when it is up. If launchd's doesn't appear, this one keeps running, as before the agent.
+    static func handOver() async {
+        let d = UserDefaults.standard
+        d.set(Date().timeIntervalSinceReferenceDate, forKey: KeepAlive.handoverKey)
+        do { try LoginItem.startAgentNow() } catch {
+            d.removeObject(forKey: KeepAlive.handoverKey)
+            AppModel.log.error("launch: handover not started: \(Redact.code(error), privacy: .public)")
+            return
+        }
+        let start = ContinuousClock.now
+        while otherInstances().isEmpty, ContinuousClock.now - start < KeepAlive.handoverWait {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        if otherInstances().isEmpty {
+            d.removeObject(forKey: KeepAlive.handoverKey)
+            AppModel.log.error("launch: launchd's instance didn't start; this one keeps running")
+            return
+        }
+        AppModel.log.notice("launch: handing over to launchd's instance")
+        NSApplication.shared.terminate(nil)
+    }
+
+    /// Quit (or log out): stop the app's uploads and drop their leases first, and wake each extension that
+    /// had one, so it takes the writes over at once (Mac results for 3a1786e, item 3: on Quit the
+    /// heartbeat and leases stayed fresh). At most 3 s.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let uploads = model.uploads
+        Task { @MainActor in
+            let (stream, done) = AsyncStream<Void>.makeStream()
+            Task { @MainActor in await uploads.stopAll(); done.yield() }
+            Task { try? await Task.sleep(for: .seconds(3)); done.yield() }
+            for await _ in stream { break }
+            AppModel.log.notice("quit: uploads stopped")
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     /// Opening the app again (Finder, Spotlight, the Dock while a window is open) shows Settings, or setup
     /// when there is no account (finding 100: it did nothing, and the menu bar item may be hidden).

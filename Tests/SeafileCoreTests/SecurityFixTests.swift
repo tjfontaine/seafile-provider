@@ -361,7 +361,9 @@ import Synchronization
         await #expect(throws: CancellationError.self) {
             _ = try await flow.signInWithSSO(a, timeout: .seconds(30), pollEvery: .milliseconds(5), endsWhenClosed: true) { _ in } // closed at once
         }
-        #expect(ContinuousClock.now - start < .seconds(5))
+        // well under the 30 s timeout; not tighter: on a two-core CI runner other tests that hold threads on
+        // purpose (f36's 2 s spin, the hasher hold) delayed this one past 5 s twice on a502ea7
+        #expect(ContinuousClock.now - start < .seconds(15))
     }
 
     // MARK: 26 (part): the scratch guard parses the host

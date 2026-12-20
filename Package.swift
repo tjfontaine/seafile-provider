@@ -43,7 +43,7 @@ package.targets += [
     .target(name: "ProviderUI", dependencies: ["ProviderShared"], path: "Apple/FileProviderUI",
             exclude: ["Info.plist", "FileProviderUI.entitlements"]),
     .executableTarget(name: "ProviderApp", dependencies: ["ProviderShared", "Sparkle"], path: "Apple/App",
-                      exclude: ["Info.plist", "App.entitlements", "Assets.xcassets"]),
+                      exclude: ["Info.plist", "App.entitlements", "Assets.xcassets", "LaunchAgents"]),
     .testTarget(name: "ProviderSharedTests", dependencies: ["ProviderShared"], path: "Apple/Tests/ProviderSharedTests"),
 ]
 #endif

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: the app target's "Launch agent" build phase writes it to Contents/Library/LaunchAgents with
+     __BUNDLE_ID__ replaced. Registered by SMAppService.agent(plistName: "keepalive.plist") (LoginItem).
+     "Keeping the app running" in docs/ARCHITECTURE.md. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>__BUNDLE_ID__.keepalive</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/Seafile</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>__BUNDLE_ID__</string>
+	</array>
+	<!-- started at load (implied by SuccessfulExit), again after a crash or kill, not after Quit -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SEAFILE_KEEPALIVE</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>

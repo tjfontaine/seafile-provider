@@ -99,7 +99,7 @@ targets:
     platform: macOS
     sources:
       - path: App
-        excludes: [Info.plist, App.entitlements]
+        excludes: [Info.plist, App.entitlements, "LaunchAgents/**"]
       # previews only: Xcode can't host previews inside the actions extension
       - path: FileProviderUI/SheetView.swift
     dependencies:
@@ -125,6 +125,21 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
         # placeholder icon (finding 111), drawn by scripts/make-placeholder-icon.py; final art may replace it
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    # the launch agent that keeps the app running (KeepAlive in SeafileCore; "Keeping the app running" in
+    # ARCHITECTURE.md): the template with this build's bundle id, so two builds on one Mac don't share a
+    # label. Runs before Xcode signs the bundle. VERIFY-ON-MAC: the file is in Contents/Library/LaunchAgents.
+    postBuildScripts:
+      - name: Launch agent
+        inputFiles:
+          - $(SRCROOT)/App/LaunchAgents/keepalive.plist
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/keepalive.plist
+        script: |
+          set -eu
+          out="${SCRIPT_OUTPUT_FILE_0}"
+          mkdir -p "$(dirname "$out")"
+          sed "s/__BUNDLE_ID__/${PRODUCT_BUNDLE_IDENTIFIER}/g" "${SCRIPT_INPUT_FILE_0}" > "$out"
+          plutil -lint "$out"
 
   ProviderSharedTests:
     type: bundle.unit-test

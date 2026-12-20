@@ -494,14 +494,24 @@ early. The extension keeps everything else:
   (schema 12). It isn't journal columns, because journal rows are written whole and that would reset them.
   - A claim is one UPSERT, so it is atomic across the two processes. It succeeds only if no one holds the
     write, the holder is the caller, or the holder's time ran out with no handoff pending.
-  - A lease lasts 30 s, and its holder renews it. The app renews every 2 s, and each renewal is also when
-    it checks for a cancel request. The extension renews every 10 s.
-  - Owners are named `app:<uuid>` and `ext:<uuid>`.
-- **The app's heartbeat.** It is a meta row written at most every 8 s. If it is fresher than 30 s, the
-  extension leaves writes answered early to the app: its background run and its recovery log "left to the
-  app" and return. With no fresh heartbeat, the extension uploads them itself, under its own lease (the
-  fallback). When the app dies, its lease and heartbeat run out within 30 s. When an extension is ended,
-  its lease runs out the same way, and the app takes the write over from the server's offset.
+  - A lease lasts 15 s, and its holder renews it. The app renews every 2 s and checks for a cancel
+    request every 250 ms (its own small query, per write). The extension renews every 5 s.
+  - Owners are named `app:<uuid>` and `ext:<uuid>`. A write being taken back is held by `yielded`
+    (below), which no one can claim.
+- **The app's heartbeat.** It is a meta row written at most every 3 s, and fresh for 10 s. The extension
+  defers to the app only while it sees the app take the write (Mac results for 3a1786e, item 3: with the
+  app quit, a 1 GiB copy logged "left to the app" on a heartbeat the quit had left behind, and nothing
+  uploaded for 58 s):
+  - App holds the write's lease: "left to the app", and the extension's run keeps checking every 500 ms;
+    a lease that runs out (the app died) is taken over at once.
+  - Fresh heartbeat, write not taken yet: the extension waits up to 6 s for the app (its tick is 2 s).
+    Then it logs "the app didn't take it within 6 s; uploading here" and uploads it itself (the
+    fallback), under its own lease.
+  - No fresh heartbeat: the fallback at once.
+
+  Recovery (`resume`) does the same: it returns for a write the app holds, and starts the background run
+  above for one it doesn't. When an extension is ended, its lease runs out in 15 s, and the app takes the
+  write over from the server's offset.
 - **The app's executor (`UploadAgent`, SeafileCore).** On every tick (2 s), the app looks for open journal
   entries answered early (createFile or modify) that are:
   - not held by anyone else, and with no handoff pending
@@ -523,17 +533,24 @@ early. The extension keeps everything else:
   next `changes(after:)` (and its recovery, and an edit or rename waiting on the write) finishes the entry
   through recovery. It asks the server, finds the write done (`recoverOwn`), runs `finish`, and the item is
   reported uploaded. Then the lease row goes with the entry (`closed`).
-- **Delete, trash, rename.** The extension asks for `cancel` (`takeBackFromApp`) and waits up to 10 s for
-  the lease to go.
-  - The app sees the request at its next renewal, stops the transfer, and lets go without touching the
-    journal row.
+- **Delete, trash, rename.** The extension asks for `cancel` (`takeBackFromApp`, `StateStore.holdUpload`)
+  and polls every 20 ms, up to 10 s, until the app lets go; then "taken back from the app in N ms".
+  - The app sees the request within 250 ms, stops that one transfer, and lets go without touching the
+    journal row. Letting go under a cancel hands the lease to `yielded` (until 0, handoff cancel) instead
+    of deleting it, so the app's next tick can't claim and resend it (Mac results for 3a1786e, item 1:
+    the row was deleted, both writes were sent again, and the take-back waited out its 10 s).
+  - Only the write asked for stops: each run watches its own lease. In the 3a1786e run the second write
+    stopped because it was being renamed at the same moment, which takes it back too.
   - The extension then settles the write as before: the session is DELETEd, the entry closed, the staged
-    copy removed. For a rename, the create is aimed at the new name and left pending, and the app sends it
-    there.
+    copy removed. For a rename, the old lease goes (`dropUploadLease`), the create is aimed at the new name
+    and left pending, and the app (or the extension, as above) sends it there.
   - If the app doesn't answer in 10 s, the session's DELETE makes its next PUT or commit fail.
+  - A run that stops because its entry was closed meanwhile records the entry's upload session for the
+    DELETE too (`AbandonedSessions`), on the app's side as well as the extension's (item 2).
 - **Progress.** `UploadAgent.progress()` gives each file's bytes sent (what the server accepted, including
   the offset a session continued from) and the bytes left overall. The menu line adds, for example,
-  "Uploading 2 files, 1.4 GB left".
+  "Uploading 2 files, 1.4 GB left". The app logs the line when it changes: "menu line: Uploading 2 files,
+  1.4 GB left" or "menu line: nothing to upload" (category "upload", counts and sizes only; item 5).
 - **Logs.** Category "upload" in the app; the lines are public and carry op tags and byte counts only:
   - "write <op> createFile sent by the app (attempt N, send M)"
   - "continues at X of Y bytes"
@@ -541,8 +558,12 @@ early. The extension keeps everything else:
 
   In the extension:
   - "left to the app"
+  - "the app didn't take it within 6 s; uploading here"
   - "uploaded by the app; finished here"
-  - "taken back from the app"
+  - "taken back from the app in N ms"
+
+  At quit, in the app: "quit: uploads stopped". At launch: "launch: run (started by launchd)" and the
+  other decisions below.
 
   The fallback's chunk-directory lines (counts only) stay.
 - **Abandoned upload sessions (schema 13).** On the trial Mac (28d4056), an `rm` mid-upload sent nothing
@@ -570,10 +591,43 @@ early. The extension keeps everything else:
     the app makes it unnecessary whenever it runs.
   - The 30 s chunk-in-flight wake matters only when the app runs, and then the app uploads. Its signal
     (chunk files exist) misses the gap between chunks, which is what the Mac saw. It is left as it is.
-  - An app that quits doesn't release its leases at once; they run out in 30 s.
+  - An instance the person opened (Finder, Spotlight) right after setup isn't kept alive until its next
+    start; see below.
 - **Rollback.** A build before schema 12 doesn't read `upload_leases`, and its extension uploads writes
   answered early itself (the 28d4056 behaviour). The app and the extension ship in one bundle, so they don't
   mix builds.
+
+### Quitting, and keeping the app running
+
+- **Quit** (or log out): `applicationShouldTerminate` answers `.terminateLater`, stops every upload (their
+  leases go and the heartbeat row is removed), signals the working set of each account that had one, and
+  then replies, within 3 s. AppKit: "you might delay termination to finish processing some critical data
+  but then terminate the application as soon as you are done by calling the
+  `reply(toApplicationShouldTerminate:)` method". The signal launches the extension, whose recovery finds
+  no heartbeat and uploads the write itself.
+- **A crash or `kill -9`** (item 4: 4 min 19 s with nothing running). Nothing can wake the extension for
+  a stale heartbeat, so the app has to come back. Start at login is now the app's own launch agent,
+  `SMAppService.agent(plistName: "keepalive.plist")`: "The property list name must correspond to a
+  property list in the calling app's Contents/Library/LaunchAgents directory", and SMAppService's
+  `register()` for a LaunchAgent replaces "installing property lists in ~/Library/LaunchAgents". The
+  property list (template `Apple/App/LaunchAgents/keepalive.plist`, written into the bundle with the
+  build's bundle id by the app target's "Launch agent" build phase) runs `Contents/MacOS/Seafile` with
+  `KeepAlive = {SuccessfulExit = false}`. launchd.plist(5): with SuccessfulExit false the job is started
+  again unless it exited with status 0, and the key implies RunAtLoad. So launchd starts the app at login
+  and again after a crash or a kill (ThrottleInterval 10 s), and not after Quit (exit 0). The app then
+  takes the write over from the server's offset. A build without the property list falls back to
+  `SMAppService.mainApp`; registering the agent removes the older login item.
+- **One instance** (`KeepAlive.atLaunch`, SeafileCore, tested). launchd's instance has
+  `SEAFILE_KEEPALIVE=1` in its environment.
+  - Another instance is running: bring it forward and exit 0 (launchd doesn't restart it). This is what
+    happens when registering the agent starts launchd's instance beside the one doing setup.
+  - Opened by the person while the agent is on and no other instance runs (after a Quit): hand over.
+    It records the time, asks launchd to start its instance (unregister, then register), and quits once
+    that instance is up. launchd's instance waits up to 8 s for it to go. If launchd's instance doesn't
+    appear in 8 s, the opened one keeps running, as before.
+  - The app's own relaunch for a hidden menu bar item (finding 164) just runs.
+- **Not done.** No MDM or App Store path is needed (Developer ID). An instance the app relaunched for the
+  menu bar item isn't kept alive until its next start.
 
 ### Open (VERIFY-ON-MAC)
 
@@ -592,6 +646,10 @@ early. The extension keeps everything else:
   the app; finished here".
 - `rm` mid-upload, in the app and in the fallback: "upload session dropped on the server" in the log, a
   DELETE of the session in the server's log, and no session data left on the server.
+- 3a1786e fixes: `rm` of one of two in flight stops only that one, "taken back from the app in N ms" under
+  about 2 s, and no resend; app quit, then a 1 GiB copy is uploaded by the extension within about 6 s;
+  `kill -9` of the app, then launchd starts it again within about 10 s and it continues from the offset;
+  "menu line: …" in the log.
 
 ## Pause, eviction and disk space
 

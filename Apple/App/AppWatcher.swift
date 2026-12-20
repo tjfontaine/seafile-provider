@@ -80,7 +80,11 @@ final class AppWatcher {
     }
 }
 
-/// Start at login (SMAppService.mainApp), a setting that is on by default (finding 72).
+/// Start at login, a setting that is on by default (finding 72). Since the Mac results for 3a1786e (item 4)
+/// this is the app's own launch agent (KeepAlive in SeafileCore, Contents/Library/LaunchAgents), which
+/// starts it at login and again after a crash or kill; SMAppService.mainApp only for a build without the
+/// agent's property list (status .notFound). Turning the agent on removes the older mainApp login item, so
+/// login doesn't start two (the second would quit at once, KeepAlive.Launch.leaveToOther).
 @MainActor
 enum LoginItem {
     static let key = "startAtLogin"
@@ -89,8 +93,13 @@ enum LoginItem {
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 
+    static var agent: SMAppService { SMAppService.agent(plistName: KeepAlive.plistName) }
+    /// The agent, unless this build has no property list for it.
+    static var service: SMAppService { agent.status == .notFound ? SMAppService.mainApp : agent }
+    static var agentEnabled: Bool { agent.status == .enabled }
+
     static var state: LoginItemState {
-        switch SMAppService.mainApp.status {
+        switch service.status {
         case .enabled: return .enabled
         case .requiresApproval: return .requiresApproval
         case .notFound: return .notFound
@@ -100,11 +109,28 @@ enum LoginItem {
 
     /// Makes the login item match the setting. Throws an OnboardingFailure(.loginItem) on failure.
     static func apply() throws {
+        let usesAgent = agent.status != .notFound, s = usesAgent ? agent : SMAppService.mainApp
         do {
-            if wanted, state == .notRegistered || state == .notFound { try SMAppService.mainApp.register() }
-            if !wanted, state == .enabled || state == .requiresApproval { try SMAppService.mainApp.unregister() }
+            if wanted, state == .notRegistered || state == .notFound { try s.register() }
+            if !wanted, state == .enabled || state == .requiresApproval { try s.unregister() }
         } catch {
             throw OnboardingFailure(.loginItem, error)
         }
+        // the older login item goes once the agent is registered (or the setting is off). Registering
+        // loads the agent, so launchd starts a second instance now; it finds this one and quits
+        // (leaveToOther), and launchd keeps the app running from its next start.
+        if usesAgent, !wanted || s.status != .notRegistered, [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) {
+            try? SMAppService.mainApp.unregister()
+        }
+    }
+
+    /// Asks launchd to start the agent's instance now: unregistering stops the job and registering it
+    /// again loads it, which runs it (SuccessfulExit implies RunAtLoad). For an instance the person opened,
+    /// which launchd wouldn't start again (KeepAlive.Launch.handOver).
+    static func startAgentNow() throws {
+        let a = agent
+        guard a.status == .enabled else { return }
+        try a.unregister()
+        try a.register()
     }
 }

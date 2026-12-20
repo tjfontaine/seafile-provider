@@ -112,13 +112,25 @@ extension SyncEngine {
 
     /// Whether this process should upload a write answered early now: not while the app holds it or runs
     /// uploads (its heartbeat is fresh); yes for one the app landed (recovery finishes it) or left.
-    func uploadsHere(_ opID: String) async -> Bool {
-        if let l = try? await store.uploadLease(opID), l.owner != leaseOwner {
-            if l.handoff == "landed" { return true }
-            if l.live(at: Date()) { return false }
-        }
-        return await !UploadAgent.appIsRunning(store)
+    func uploadsHere(_ opID: String) async -> Bool { await appDeferral(opID) == .none }
+
+    enum AppDeferral: Equatable {
+        case holds   // the app holds a live lease of it (or a handoff is pending)
+        case alive   // the app's heartbeat is fresh, and it hasn't taken this one yet
+        case none    // no app: this process uploads it
     }
+
+    func appDeferral(_ opID: String) async -> AppDeferral {
+        if let l = try? await store.uploadLease(opID), l.owner != leaseOwner {
+            if l.handoff == "landed" { return .none }
+            if l.handoff == "cancel" { return .holds } // being taken back: the delete or rename settles it
+            if l.live(at: Date()) { return .holds }
+        }
+        return await UploadAgent.appIsRunning(store) ? .alive : .none
+    }
+
+    static let appRecheck: Duration = .milliseconds(500)
+    func setAppTakeWait(_ d: Duration) { appTakeWait = d } // tests
 
     /// Runs `body` under this process's lease of the write, renewed every 10 s and released after; nil
     /// when someone else holds it (the app took it meanwhile).
@@ -126,7 +138,7 @@ extension SyncEngine {
         guard (try? await store.claimUpload(opID, owner: leaseOwner, until: Date().addingTimeInterval(UploadAgent.leaseFor))) == true else { return nil }
         let renew = Task { [store, leaseOwner] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(5)) // the lease is 15 s
                 if Task.isCancelled { return }
                 _ = try? await store.claimUpload(opID, owner: leaseOwner, until: Date().addingTimeInterval(UploadAgent.leaseFor))
             }
@@ -153,17 +165,23 @@ extension SyncEngine {
         }
     }
 
-    /// A delete, trash or rename of a write the app is uploading: the app is asked to stop and let go, and
-    /// this waits for it (at most `within`; after that the session's DELETE fails the app's next PUT anyway).
+    /// A delete, trash or rename of a write answered early: the write is held back from every uploader (a
+    /// `cancel` handoff, `holdUpload`), so the app neither keeps sending it nor starts it again; if the app
+    /// is sending it, this waits for it to let go (it checks every 250 ms; at most `within`, after which
+    /// the session's DELETE fails its next PUT anyway). Only this write: the app's other uploads go on.
+    /// The hold ends with the entry (`closed`), or when a rename hands the write back (`retargetEarly`).
     func takeBackFromApp(_ opID: String, within: Duration = .seconds(10)) async {
-        guard let l = try? await store.uploadLease(opID), l.owner != leaseOwner, l.live(at: Date()), l.handoff != "landed" else { return }
-        try? await store.requestUploadCancel(opID)
-        let end = ContinuousClock.now + within
+        let before = try? await store.uploadLease(opID)
+        if before?.handoff == "landed" { return }
+        try? await store.holdUpload(opID)
+        guard let l = before, l.owner != leaseOwner, l.live(at: Date()) else { return }
+        let start = ContinuousClock.now, end = start + within
         while ContinuousClock.now < end {
             guard let now = try? await store.uploadLease(opID), now.owner != leaseOwner, now.live(at: Date()), now.handoff != "landed" else { break }
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(20))
         }
-        await diagnostics.log(.info, "write", "the app let go of an upload", public: "write \(Self.opTag(opID)) taken back from the app")
+        let ms = (ContinuousClock.now - start).components.seconds * 1000 + (ContinuousClock.now - start).components.attoseconds / 1_000_000_000_000_000
+        await diagnostics.log(.info, "write", "the app let go of an upload", public: "write \(Self.opTag(opID)) taken back from the app in \(ms) ms")
     }
 
     /// Drops an upload session this write leaves on the server, durably (AbandonedSessions).
@@ -183,15 +201,35 @@ extension SyncEngine {
     /// the entry fails (a Needs a look row, Try Again). A cancellation leaves it pending, for recovery.
     func runEarly(_ opID: String, mtime: Date?, progress: (@Sendable (Int64) -> Void)?) async throws {
         var wait = backgroundRetry
+        var leftAt: ContinuousClock.Instant?, leftLogged = false
         while true {
             try Task.checkCancellation()
             // paused: left pending; Resume's recovery continues it from the server's offset
             guard !shutDown, !paused, let e = try await store.journalEntry(opID), [.pending, .sent].contains(e.state), !executing.contains(opID) else { return }
-            // the app runs it while it is running (UploadAgent); else this process, under its own lease
-            guard await uploadsHere(opID) else {
-                await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) left to the app",
-                                      public: "write \(Self.opTag(opID)) \(e.kind.rawValue) left to the app")
-                return
+            // the app runs it while it is running (UploadAgent); else this process, under its own lease.
+            // Left to the app only while it is seen to take it: an app that doesn't within appTakeWait
+            // (quit, killed, hung) is passed over, and this run keeps watching while the app uploads, so a
+            // lease the app lets lapse is taken over here.
+            // the app landed it: finished here, never sent again
+            if (try? await store.uploadLease(opID))?.handoff == "landed" { await adoptLanded(); return }
+            switch await appDeferral(opID) {
+            case .holds:
+                leftAt = .now
+                if !leftLogged {
+                    leftLogged = true
+                    await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) left to the app",
+                                          public: "write \(Self.opTag(opID)) \(e.kind.rawValue) left to the app")
+                }
+                try await Task.sleep(for: Self.appRecheck)
+                continue
+            case .alive where ContinuousClock.now - (leftAt ?? .now) < appTakeWait:
+                if leftAt == nil { leftAt = .now }
+                try await Task.sleep(for: Self.appRecheck)
+                continue
+            case .alive:
+                await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path): the app didn't take it; uploading here",
+                                      public: "write \(Self.opTag(opID)) \(e.kind.rawValue): the app didn't take it within \(appTakeWait); uploading here")
+            case .none: break
             }
             guard let result = await leased(opID, { try await self.run(e, mtime: mtime, progress: progress) }) else { return }
             do {
@@ -277,6 +315,7 @@ extension SyncEngine {
         onJournalChange?()
         let mtime = Date(timeIntervalSince1970: TimeInterval(w.mtime))
         early[id] = EarlyWrite(e, mtime: stagedFile == nil ? mtime : nil)
+        try? await store.dropUploadLease(e.opID) // the hold ends: the app takes it at its next tick
         await diagnostics.log(.info, "write", "\(from): changed while uploading; sent again as \(path)",
                               public: "write \(Self.opTag(e.opID)) createFile restarted: renamed, moved or changed while uploading")
         launchEarly(e.opID, mtime: stagedFile == nil ? mtime : nil, progress: nil)

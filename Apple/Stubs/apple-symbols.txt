@@ -199,3 +199,12 @@ swiftui/font/title2
 swiftui/color/accentcolor
 swiftui/color/primary
 swiftui/environmentvalues/accessibilityreducemotion
+servicemanagement/smappservice/agent(plistname:)
+appkit/nsrunningapplication/runningapplications(withbundleidentifier:)
+appkit/nsrunningapplication/current
+appkit/nsrunningapplication/processidentifier
+appkit/nsrunningapplication/activate(options:)
+appkit/nsapplication/activationoptions
+appkit/nsapplicationdelegate/applicationshouldterminate(_:)
+appkit/nsapplication/terminatereply
+appkit/nsapplication/reply(toapplicationshouldterminate:)

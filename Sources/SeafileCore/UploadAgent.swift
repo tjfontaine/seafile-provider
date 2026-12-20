@@ -16,17 +16,19 @@ import Foundation
 /// - Landed: the lease says `landed`, and the app signals the working set. The extension's next call
 ///   finishes the entry through its recovery: it asks the server, finds the write done, and reports the
 ///   item uploaded.
-/// - A delete, trash or rename in the extension asks for `cancel` and waits for the lease to go; the agent
-///   sees it at its next renewal (every 2 s while a run is open), stops the transfer and lets go.
-/// - The app quits or dies: its lease runs out after 30 s and its heartbeat goes stale (30 s); the extension
-///   finishes the write itself, as it did before (the fallback).
+/// - A delete, trash or rename in the extension holds that write back (a `cancel` handoff) and waits for
+///   the lease to go; the agent looks every 250 ms while a run is open, stops that transfer only, and lets
+///   go, leaving the row held (`yielded`) so no tick starts it again before the extension has settled it.
+/// - The app quits: its runs stop, the leases go and the heartbeat is removed at once. It dies: its lease
+///   runs out after 15 s and its heartbeat goes stale (10 s). The extension finishes the write itself (the
+///   fallback); it also passes over a fresh heartbeat whose app doesn't take a write within 6 s.
 public actor UploadAgent {
-    public static let leaseFor: TimeInterval = 30
+    public static let leaseFor: TimeInterval = 15
     public static let heartbeatKey = "upload_agent_heartbeat"
-    /// A heartbeat older than this means no app is running uploads (written at most every 8 s, from ticks
-    /// about every 2 s: one small write, not one per tick).
-    public static let heartbeatFresh: TimeInterval = 30
-    static let heartbeatEvery: TimeInterval = 8
+    /// A heartbeat older than this means no app is running uploads (written at most every 3 s, from ticks
+    /// about every 2 s: one small write per tick at most).
+    public static let heartbeatFresh: TimeInterval = 10
+    static let heartbeatEvery: TimeInterval = 3
     var heartbeatAt: Date?
 
     let store: StateStore
@@ -36,6 +38,8 @@ public actor UploadAgent {
     let diagnostics: Diagnostics
     let limit: Int
     var renewEvery: Duration = .seconds(2)
+    /// How often a running upload looks for a take-back or a closed entry.
+    var checkEvery: Duration = .milliseconds(250)
     var retryBase: Duration = .seconds(15)
     var featuresAt: ContinuousClock.Instant?
     var onLanded: (@Sendable () async -> Void)?
@@ -58,7 +62,7 @@ public actor UploadAgent {
 
     /// Called after each landing (the app signals the working set, so the extension finishes it).
     public func setOnLanded(_ f: (@Sendable () async -> Void)?) { onLanded = f }
-    func setTimings(renew: Duration, retry: Duration) { renewEvery = renew; retryBase = retry }
+    func setTimings(renew: Duration, retry: Duration) { renewEvery = renew; retryBase = retry; checkEvery = min(checkEvery, renew) }
     func setSweptAt(_ t: ContinuousClock.Instant?) { sweptAt = t }
 
     /// Whether an app agent is running uploads for this store (the extension leaves writes answered early to it).
@@ -191,15 +195,21 @@ public actor UploadAgent {
         }
         let executor = self.executor, entry = e, c = ctx
         let upload = Task { try await executor.execute(entry, c) }
-        let watch = Task { [owner, renewEvery] in
-            // renew the lease; stop the upload when the extension asks, or the entry is closed or the lease lost
+        let watch = Task { [owner, renewEvery, checkEvery] in
+            // stop this upload (only this one) when the extension asks, or the entry is closed or the lease
+            // lost: looked at every `checkEvery` (a take-back took 9-10 s on a trial Mac, 3a1786e); the lease
+            // is renewed every `renewEvery`
+            var renewed = ContinuousClock.now
             while !Task.isCancelled {
-                try? await Task.sleep(for: renewEvery)
+                try? await Task.sleep(for: checkEvery)
                 if Task.isCancelled { return }
                 let l = try? await store.uploadLease(id)
                 let open = (try? await store.journalEntry(id))?.map { [.pending, .sent].contains($0.state) } ?? false
                 if l?.owner != owner || l?.handoff == "cancel" || !open { upload.cancel(); return }
-                _ = try? await store.claimUpload(id, owner: owner, until: Date().addingTimeInterval(Self.leaseFor))
+                if ContinuousClock.now - renewed >= renewEvery {
+                    renewed = .now
+                    _ = try? await store.claimUpload(id, owner: owner, until: Date().addingTimeInterval(Self.leaseFor))
+                }
             }
         }
         defer { watch.cancel() }
@@ -218,7 +228,16 @@ public actor UploadAgent {
                 await onLanded?()
                 return
             }
-            if let row = try? await store.journalEntry(id) { e.uploadSession = row.uploadSession }
+            let row = try? await store.journalEntry(id)
+            if let row { e.uploadSession = row.uploadSession }
+            // the extension closed the write (a delete or trash) while this run had a session open: dropped
+            // on the server from here too, recorded first (AbandonedSessions), whatever the extension did;
+            // a second DELETE of a session already gone is answered 404 and settles the record
+            if let row, ![.pending, .sent].contains(row.state), let sid = row.uploadSession {
+                let (dir, _) = OperationExecutor.split(row.path)
+                await AbandonedSessions.abandon(sid, repo: row.repo, dir: dir, update: row.kind == .modify, client: client, store: store,
+                                                diagnostics: diagnostics)
+            }
             e.lastError = Redact.error(error); e.updated = Date()
             if cancelled {
                 e.attempts -= 1; e.state = .pending

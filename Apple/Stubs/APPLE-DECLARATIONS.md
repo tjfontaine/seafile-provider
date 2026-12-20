@@ -5757,3 +5757,121 @@ static let primary: Color
 ```swift
 var accessibilityReduceMotion: Bool { get }
 ```
+
+## agent(plistName:)
+
+`servicemanagement/smappservice/agent(plistname:)` · Mac Catalyst 16.0+, macOS 13.0+
+
+```swift
+class func agent(plistName: String) -> Self
+```
+
+## runningApplications(withBundleIdentifier:)
+
+`appkit/nsrunningapplication/runningapplications(withbundleidentifier:)` · macOS 10.6+
+
+```swift
+class func runningApplications(withBundleIdentifier bundleIdentifier: String) -> [NSRunningApplication]
+```
+
+## current
+
+`appkit/nsrunningapplication/current` · macOS 10.6+
+
+```swift
+class var current: NSRunningApplication { get }
+```
+
+## processIdentifier
+
+`appkit/nsrunningapplication/processidentifier` · macOS 10.6+
+
+```swift
+var processIdentifier: pid_t { get }
+```
+
+## activate(options:)
+
+`appkit/nsrunningapplication/activate(options:)` · macOS 10.6+
+
+```swift
+func activate(options: NSApplication.ActivationOptions = []) -> Bool
+```
+
+## NSApplication.ActivationOptions
+
+`appkit/nsapplication/activationoptions` · macOS ?+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, ExpressibleByArrayLiteral, OptionSet, RawRepresentable, Sendable, SendableMetatype, SetAlgebra
+
+```swift
+struct ActivationOptions
+```
+
+- macOS ?+ · `appkit/nsapplication/activationoptions/activateallwindows`
+
+  ```swift
+  static var activateAllWindows: NSApplication.ActivationOptions { get }
+  ```
+
+- macOS 10.6+ (deprecated 14.0) · `appkit/nsapplication/activationoptions/activateignoringotherapps`
+
+  ```swift
+  static var activateIgnoringOtherApps: NSApplication.ActivationOptions { get }
+  ```
+
+- macOS ?+ · `appkit/nsapplication/activationoptions/init(rawvalue:)`
+
+  ```swift
+  init(rawValue: UInt)
+  ```
+
+## applicationShouldTerminate(_:)
+
+`appkit/nsapplicationdelegate/applicationshouldterminate(_:)` · macOS ?+
+
+```swift
+@MainActor optional func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply
+```
+
+## NSApplication.TerminateReply
+
+`appkit/nsapplication/terminatereply` · macOS ?+
+
+Conforms to / inherits from: BitwiseCopyable, Equatable, Hashable, RawRepresentable, Sendable, SendableMetatype
+
+```swift
+enum TerminateReply
+```
+
+- macOS ?+ · `appkit/nsapplication/terminatereply/terminatenow`
+
+  ```swift
+  case terminateNow
+  ```
+
+- macOS ?+ · `appkit/nsapplication/terminatereply/terminatecancel`
+
+  ```swift
+  case terminateCancel
+  ```
+
+- macOS ?+ · `appkit/nsapplication/terminatereply/terminatelater`
+
+  ```swift
+  case terminateLater
+  ```
+
+- macOS ?+ · `appkit/nsapplication/terminatereply/init(rawvalue:)`
+
+  ```swift
+  init?(rawValue: UInt)
+  ```
+
+## reply(toApplicationShouldTerminate:)
+
+`appkit/nsapplication/reply(toapplicationshouldterminate:)` · macOS ?+
+
+```swift
+func reply(toApplicationShouldTerminate shouldTerminate: Bool)
+```

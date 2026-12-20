@@ -477,8 +477,26 @@ public actor StateStore {
     }
 
     /// Lets go of a lease `owner` holds (a `landed` handoff stays: it is the message to the extension).
+    /// Under a `cancel` handoff the row stays, held by no one (`yielded`, expired): neither process starts
+    /// the write again until the extension has settled it and removed the row. The app deleted the row
+    /// before, and its next tick started the deleted or renamed write again (a trial Mac, 3a1786e).
     public func releaseUpload(_ opID: String, owner: String) throws {
-        try db.query("DELETE FROM upload_leases WHERE op_id=? AND owner=? AND (handoff IS NULL OR handoff='cancel')", [.text(opID), .text(owner)])
+        try db.query("UPDATE upload_leases SET owner=?, until=0 WHERE op_id=? AND owner=? AND handoff='cancel'",
+                     [.text(Self.yieldedOwner), .text(opID), .text(owner)])
+        try db.query("DELETE FROM upload_leases WHERE op_id=? AND owner=? AND handoff IS NULL", [.text(opID), .text(owner)])
+    }
+
+    /// The owner of a lease let go under a cancel handoff.
+    public static let yieldedOwner = "yielded"
+
+    /// Holds the write back from every uploader (the extension, before a delete, trash or rename settles
+    /// it): a `cancel` handoff on the row, made if there is none, so no tick of the app starts it in the
+    /// meantime. The holder of a live lease sees it at its next check. Removed by `dropUploadLease`.
+    public func holdUpload(_ opID: String) throws {
+        try db.query("""
+            INSERT INTO upload_leases(op_id, owner, until, handoff) VALUES(?, ?, 0, 'cancel')
+            ON CONFLICT(op_id) DO UPDATE SET handoff='cancel' WHERE upload_leases.handoff IS NULL
+            """, [.text(opID), .text(Self.yieldedOwner)])
     }
 
     /// The holder committed the upload: the lease ends, and says `landed` until the extension finishes it.
