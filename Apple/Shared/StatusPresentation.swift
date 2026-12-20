@@ -66,7 +66,9 @@ public enum StatusPresentation {
     public static func headerDetail(_ statuses: [StatusSnapshot], now: Date = Date()) -> String? {
         let syncing = statuses.filter { $0.state == .syncing }
         if !syncing.isEmpty {
-            return syncingLine(syncing.reduce(0) { $0 + max($1.activeTransfers, $1.pendingUploads) })
+            // with no count the header's title already says Syncing; don't say it twice
+            let n = syncing.reduce(0) { $0 + max($1.activeTransfers, $1.pendingUploads) }
+            return n > 0 ? syncingLine(n) : nil
         }
         guard !statuses.isEmpty, statuses.allSatisfy({ $0.state == .upToDate }),
               let latest = statuses.compactMap(\.lastSync).max() else { return nil }

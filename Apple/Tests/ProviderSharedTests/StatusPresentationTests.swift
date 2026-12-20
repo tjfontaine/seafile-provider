@@ -67,7 +67,7 @@ import AppKit
         #expect(StatusPresentation.headerDetail([a, b, c]) == "Syncing 9 items")
     }
     @Test func headerDetail_syncingZero() {
-        #expect(StatusPresentation.headerDetail([StatusSnapshot(accountID: "a", state: .syncing)]) == "Syncing")
+        #expect(StatusPresentation.headerDetail([StatusSnapshot(accountID: "a", state: .syncing)]) == nil) // the title already says Syncing
     }
     @Test func headerDetail_lastSynced() {
         let now = Date(timeIntervalSince1970: 1_000_000)
