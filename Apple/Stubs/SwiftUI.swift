@@ -78,6 +78,7 @@ public struct Tab<Content: View>: View {
 }
 public struct Menu<Content: View>: View {
     public init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {}
+    public init<L: View>(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> L) {}
     public var body: Never { return stub() }
 }
 public struct DisclosureGroup<Content: View>: View {
@@ -163,14 +164,14 @@ public struct LabeledContent: View {
 public struct Font: Sendable {
     public enum TextStyle: Sendable { case largeTitle, title, headline, body, callout, caption, caption2, footnote }
     public enum Design: Sendable { case `default`, monospaced, rounded, serif }
-    public static let headline = Font(), body = Font(), callout = Font(), caption = Font(), caption2 = Font(), title = Font()
+    public static let headline = Font(), body = Font(), callout = Font(), caption = Font(), caption2 = Font(), title = Font(), title2 = Font()
     public static func system(_ style: TextStyle, design: Design? = nil) -> Font { Font() }
 }
 
 public protocol ShapeStyle: Sendable {}
 public struct HierarchicalShapeStyle: ShapeStyle { public static let primary = Self(), secondary = Self(), tertiary = Self() }
 public struct Color: ShapeStyle {
-    public static let red = Color(), green = Color(), orange = Color(), secondary = Color()
+    public static let red = Color(), green = Color(), orange = Color(), secondary = Color(), accentColor = Color()
 }
 extension ShapeStyle where Self == HierarchicalShapeStyle {
     public static var secondary: HierarchicalShapeStyle { .secondary }
@@ -223,6 +224,11 @@ public struct Edge: Sendable {
 public struct TextSelectability: Sendable { public static let enabled = TextSelectability() }
 public struct FormStyleConfiguration: Sendable { public static let grouped = FormStyleConfiguration() }
 public struct AccessibilityChildBehavior: Sendable { public static let ignore = AccessibilityChildBehavior(), contain = AccessibilityChildBehavior(), combine = AccessibilityChildBehavior() }
+public protocol SymbolEffect: Sendable {}
+public protocol IndefiniteSymbolEffect {}
+public struct RotateSymbolEffect: SymbolEffect, IndefiniteSymbolEffect { public init() {} }
+extension SymbolEffect where Self == RotateSymbolEffect { public static var rotate: RotateSymbolEffect { .init() } }
+public struct SymbolEffectOptions: Sendable { public static let `default` = SymbolEffectOptions() }
 public struct MenuBarExtraStyle: Sendable { public static let window = MenuBarExtraStyle(), menu = MenuBarExtraStyle() }
 
 extension View {
@@ -252,6 +258,15 @@ extension View {
     public func tag<V: Hashable>(_ tag: V) -> StubView { StubView() }
     public func accessibilityLabel<S: StringProtocol>(_ label: S) -> StubView { StubView() }
     public func accessibilityValue<S: StringProtocol>(_ value: S) -> StubView { StubView() }
+    public func accessibilityHint<S: StringProtocol>(_ hint: S) -> StubView { StubView() }
+    public func accessibilityHidden(_ hidden: Bool) -> StubView { StubView() }
+    public func contextMenu<M: View>(@ViewBuilder menuItems: () -> M) -> StubView { StubView() }
+    public func menuIndicator(_ visibility: Visibility) -> StubView { StubView() }
+    public func symbolEffect<T: IndefiniteSymbolEffect & SymbolEffect>(_ effect: T, options: SymbolEffectOptions = .default, isActive: Bool = true) -> StubView { StubView() }
+    public func background<V: View>(alignment: Alignment = .center, @ViewBuilder content: () -> V) -> StubView { StubView() }
+    public func focusable(_ isFocusable: Bool = true) -> StubView { StubView() }
+    public func allowsHitTesting(_ enabled: Bool) -> StubView { StubView() }
+    public func opacity(_ opacity: Double) -> StubView { StubView() }
     public func accessibilityActions<Content: View>(@ViewBuilder _ content: () -> Content) -> StubView { StubView() }
     public func labelsHidden() -> StubView { StubView() }
     public func toggleStyle<S: ToggleStyle>(_ style: S) -> StubView { StubView() }
@@ -333,6 +348,7 @@ public struct EnvironmentValues {
     public var openSettings: OpenSettingsAction { stub() }
     public var dismiss: DismissAction { stub() }
     public var colorSchemeContrast: ColorSchemeContrast { stub() }
+    public var accessibilityReduceMotion: Bool { stub() }
 }
 @MainActor public struct DismissAction { public func callAsFunction() { stub() } }
 public enum ColorSchemeContrast: Sendable, Hashable { case standard, increased }

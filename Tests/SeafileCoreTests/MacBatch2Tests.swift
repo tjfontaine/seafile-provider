@@ -169,8 +169,8 @@ import Testing
         let fresh = StatusSnapshot(accountID: "a", state: .signedOut, updated: t.addingTimeInterval(5))
         #expect(fresh.shown(serverUnreachable: false, signedInAt: t).state == .signedOut)
         #expect(try Self.src("Extension/ExtensionRuntime.swift").contains("lastSync = LastSyncSeed.seed(status: AppGroup.status(domainID.rawValue).read()?.lastSync"))
-        let menu = try Self.src("App/MenuView.swift")
-        let block = MacBatchTests.slice(menu, from: "struct AccountBlock", to: "/// Running:")
+        let rows = try Self.src("App/MenuRows.swift")
+        let block = MacBatchTests.slice(rows, from: "struct AccountRow", to: "/// Running:")
         #expect(block.contains(".accessibilityElement(children: .contain)\n        // heard without entering the group (finding 166)\n        .accessibilityLabel(AccountSpeech.summary("))
         let diag = try Self.src("App/DiagnosticsView.swift")
         #expect(!MacBatchTests.slice(diag, from: "Picker(\"Account\"", to: ".frame(maxWidth").contains(".accessibilityLabel("))
@@ -197,8 +197,13 @@ import Testing
         #expect(from.contains("dismiss()"))
         let d = from.range(of: "dismiss()"), o = from.range(of: "open()")
         #expect(d != nil && o != nil && d!.lowerBound < o!.lowerBound)
-        for title in ["Settings…", "Add Account…", "Import Folder…"] {
-            #expect(MacBatchTests.slice(menu, from: "Button(\"\(title)\")", to: ".keyboardShortcut").contains("fromMenu {"), "\(title)")
+        // the footer's windows go through it too, the "⋯" items and their hidden shortcuts alike
+        let rows = try Self.src("App/MenuRows.swift")
+        #expect(rows.contains("MenuView.fromMenu(dismiss: close, open)"))
+        #expect(rows.contains("Button { fromMenu { model.show(WindowID.settings) } }"))
+        for title in ["Add Account…", "Import Folder…"] {
+            let uses = rows.components(separatedBy: "Button(\"\(title)\") { fromMenu {").count - 1
+            #expect(uses == 2, "\(title)")
         }
         let app = try Self.src("App/SeafileProviderApp.swift")
         // the truth is logged (moved into ActivationPlan.logLine with finding 172)

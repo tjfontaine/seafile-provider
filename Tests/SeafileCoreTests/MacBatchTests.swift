@@ -48,18 +48,21 @@ import Testing
 
     // MARK: 147
 
-    /// Finding 147: at 320 pt the footer cut "Import Folde…" and "Add Accoun…". Two rows, each button at
-    /// its natural width.
+    /// Finding 147: at 320 pt the footer cut "Import Folde…" and "Add Accoun…". The status-first footer
+    /// has icons only; the text actions are items of its "⋯" menu, so none is cut, and the buttons with a
+    /// count or a menu keep their natural width.
     @Test func f147_footerButtonsKeepTheirWidth() throws {
-        let v = try Self.app("MenuView.swift")
-        let footer = Self.slice(v, from: "Button(\"Import Folder…\")", to: ".padding(14)")
-        for title in ["Import Folder…", "Add Account…", "Sync Now", "Settings…", "Quit Seafile"] {
-            let b = Self.slice(footer, from: "Button(\"\(title)\")", to: ".accessibilityIdentifier")
-            #expect(b.contains(".fixedSize()"), "\(title)")
+        let rows = try Self.app("MenuRows.swift")
+        let footer = Self.slice(rows, from: "struct MenuFooter", to: "private var shortcuts")
+        let more = Self.slice(footer, from: "            Menu {\n", to: "} label: {")
+        for title in ["Import Folder…", "Add Account…", "Quit Seafile"] {
+            #expect(more.contains("Button(\"\(title)\")"), "\(title)")
         }
-        // Import and Add Account on one row; Sync Now starts the next
-        let first = Self.slice(footer, from: "Button(\"Import Folder…\")", to: "HStack {")
-        #expect(first.contains("Add Account…") && !first.contains("Sync Now"))
+        for title in ["Sync Now", "Settings…"] {
+            #expect(footer.contains(".accessibilityLabel(\"\(title)\")") && footer.contains(".help(\"\(title)\")"), "\(title)")
+        }
+        #expect(Self.slice(footer, from: "if n > 0 {", to: ".accessibilityIdentifier").contains(".fixedSize()"))
+        #expect(Self.slice(footer, from: "Image(systemName: \"ellipsis.circle\")", to: ".accessibilityIdentifier(A11yID.Menu.more)").contains(".fixedSize()"))
     }
 
     // MARK: 148
@@ -88,7 +91,8 @@ import Testing
         for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".swift") {
             let s = try Self.app(name)
             #expect(!s.contains(".foregroundStyle(.secondary)"), "\(name)")
-            #expect(!s.contains(".opacity("), "\(name)")
+            // .opacity(0) only hides the zero-size shortcut buttons; no other fixed opacity
+            #expect(!s.replacingOccurrences(of: ".opacity(0)", with: "").contains(".opacity("), "\(name)")
         }
         let v = try Self.app("MenuView.swift")
         let m = Self.slice(v, from: "struct SecondaryText", to: "extension View")
@@ -102,9 +106,9 @@ import Testing
     /// Finding 150: keyboard navigation. Each account, the footer rows and the Settings panes are focus
     /// sections, and the panel is made key when it opens.
     @Test func f150_focusSectionsAndAKeyPanel() throws {
-        let v = try Self.app("MenuView.swift")
-        #expect(Self.slice(v, from: "struct AccountBlock", to: "/// Running:").contains(".focusSection()"))
-        #expect(v.components(separatedBy: ".focusSection()").count - 1 >= 3)
+        let v = try Self.app("MenuView.swift"), rows = try Self.app("MenuRows.swift")
+        #expect(Self.slice(rows, from: "struct AccountRow", to: "/// Running:").contains(".focusSection()"))
+        #expect(Self.slice(rows, from: "struct MenuFooter", to: "private var shortcuts").contains(".focusSection()"))
         #expect(v.contains(".onAppear { MenuPanelKey.makeKey() }"))
         #expect(MenuBarVisibility.isMenuPanel(typeName: "SwiftUI.MenuBarExtraWindow"))
         #expect(!MenuBarVisibility.isMenuPanel(typeName: "NSStatusBarWindow"))
@@ -159,7 +163,9 @@ import Testing
     @Test func f156_syncNowClosesThePanel() throws {
         let v = try Self.app("MenuView.swift")
         #expect(v.contains("@Environment(\\.dismiss) private var dismiss"))
-        #expect(Self.slice(v, from: "Button(\"Sync Now\")", to: ".disabled").contains("dismiss()"))
+        #expect(v.contains("MenuFooter(model: model, close: { dismiss() })"))
+        let rows = try Self.app("MenuRows.swift")
+        #expect(Self.slice(rows, from: "Button { model.syncNow()", to: ".disabled").contains("close()"))
     }
 
     // MARK: 157
@@ -201,10 +207,11 @@ import Testing
         #expect(AccountSpeech.itemAction("Try Again", file: item.speechSubject(accountName: "My Files")) == "Try Again: report.pdf")
         #expect(NeedsALookItem(id: "s", kind: .signInNeeded, library: "", path: "/", date: Date()).speechSubject(accountName: "My Files") == "My Files")
 
-        let menu = try Self.app("MenuView.swift")
-        let block = Self.slice(menu, from: "struct AccountBlock", to: "/// Running:")
-        #expect(block.contains(".accessibilityLabel(AccountSpeech.openInFinder(account.displayName))"))
-        #expect(block.contains(".accessibilityLabel(AccountSpeech.openWebsite(account.displayName))"))
+        let rows = try Self.app("MenuRows.swift")
+        let block = Self.slice(rows, from: "struct AccountRow", to: "/// Running:")
+        #expect(block.contains(".accessibilityLabel(AccountSpeech.openInFinder(name))"))
+        // Open Website moved to the footer's "⋯" menu, one item per account
+        #expect(Self.slice(rows, from: "struct MenuFooter", to: "private var shortcuts").contains(".accessibilityLabel(AccountSpeech.openWebsite(a.displayName))"))
         #expect(block.contains(".accessibilityElement(children: .combine)"))
         #expect(block.contains(".accessibilityLabel(AccountSpeech.summary("))
         #expect(block.contains(".accessibilityElement(children: .contain)"))

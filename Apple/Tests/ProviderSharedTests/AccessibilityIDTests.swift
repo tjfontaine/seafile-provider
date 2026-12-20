@@ -43,8 +43,12 @@ import Testing
             A11yID.Onboarding.connectAnyway,
             A11yID.NeedsALook.itemDetail("i1"), A11yID.NeedsALook.confirmDontUpload,
             A11yID.Import.tip, A11yID.Action.signIn,
+            // status-first menu: the footer's "⋯" button
+            A11yID.Menu.more,
         ]
     }
+
+    @Test func moreButtonID() { #expect(A11yID.Menu.more == "seafile.menu.more") }
 
     @Test func unique() {
         let ids = Self.all

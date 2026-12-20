@@ -24,6 +24,8 @@ public enum A11yID {
         public static let diagnostics = "\(prefix).diagnostics"
         public static let settings = "\(prefix).settings"
         public static let quit = "\(prefix).quit"
+        /// The footer's "⋯" menu: Import Folder…, Add Account…, Open Website, Quit Seafile.
+        public static let more = "\(prefix).more"
         public static let lastError = "\(prefix).lastError"
         public static let lastErrorAction = "\(prefix).lastError.action"
         public static let lastErrorClose = "\(prefix).lastError.close"
