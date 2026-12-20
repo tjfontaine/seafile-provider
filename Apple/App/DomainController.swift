@@ -231,9 +231,9 @@ enum DomainController {
         guard let m = await manager(account) else { log.error("free up space: no manager for the domain"); return out }
         for (i, lib) in libs.enumerated() {
             await progress(i, libs.count)
-            let outcome = await evictPlanned(lib.id.fileProviderIdentifier, m)
-            out.libraries.append(.init(lib.name, outcome))
-            log.notice("free up space: \(lib.id.raw, privacy: .public) \(String(describing: outcome), privacy: .public)")
+            let (outcome, pinned) = await evictPlanned(lib.id.fileProviderIdentifier, m)
+            out.libraries.append(.init(lib.name, outcome, pinned: pinned))
+            log.notice("free up space: \(lib.id.raw, privacy: .public) \(String(describing: outcome), privacy: .public), \(pinned, privacy: .public) pinned")
         }
         await progress(libs.count, libs.count)
         return out
@@ -242,18 +242,20 @@ enum DomainController {
     private static func evictOnce(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> EvictionSummary.Outcome {
         do { try await m.evictItem(identifier: id); return .freed }
         catch {
-            // the whole chain (domain and code at each level), never the description
-            log.notice("free up space: \(id.rawValue, privacy: .public) evictItem refused: \(Redact.code(error), privacy: .public)")
+            // the whole chain (domain and code at each level) and the names of the keys it carries, never
+            // the description (5ddf70f: a bare "NSCocoaErrorDomain 256" twice, no chain)
+            let keys = (error as NSError).userInfo.keys.sorted().joined(separator: ",")
+            log.notice("free up space: \(id.rawValue, privacy: .public) evictItem refused: \(Redact.code(error), privacy: .public) keys [\(keys, privacy: .public)]")
             return evictionOutcome(error)
         }
     }
 
-    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> EvictionSummary.Outcome {
+    private static func evictPlanned(_ id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager) async -> (EvictionSummary.Outcome, Int) {
         var outcome = await evictOnce(id, m)
         var attempt = 0
         while true {
             switch EvictionPlan.next(after: outcome, attempt: attempt) {
-            case .done: return outcome
+            case .done: return (outcome, 0)
             case .retry(let wait):
                 log.notice("free up space: \(id.rawValue, privacy: .public) again in \(wait, privacy: .public) s")
                 try? await Task.sleep(for: .seconds(wait))
@@ -263,11 +265,11 @@ enum DomainController {
                 let budget = Budget(EvictionPlan.maxItems)
                 guard let items = await childOutcomes(of: id, m, depth: 1, budget: budget) else {
                     log.notice("free up space: \(id.rawValue, privacy: .public) item by item: couldn't list it")
-                    return outcome
+                    return (outcome, 0)
                 }
-                let combined = EvictionSummary.Outcome.combine(items)
-                log.notice("free up space: \(id.rawValue, privacy: .public) item by item: \(items.count, privacy: .public) items, \(String(describing: combined), privacy: .public)")
-                return combined
+                let (combined, pinned) = EvictionSummary.Outcome.combine(items)
+                log.notice("free up space: \(id.rawValue, privacy: .public) item by item: \(items.count, privacy: .public) items, \(String(describing: combined), privacy: .public), \(pinned, privacy: .public) pinned")
+                return (combined, pinned)
             }
         }
     }
@@ -280,25 +282,32 @@ enum DomainController {
 
     /// Each child of a folder evicted on its own; a folder the system refuses is opened in turn, a few
     /// levels down. The listing is through the folder's user-visible URL (security-scoped, like the
-    /// root's); each child's identifier from NSFileProviderManager.identifierForUserVisibleFile(at:).
-    /// VERIFY-ON-MAC: the sandboxed app may list a library's folder this way.
+    /// root's), hidden files left out (local-only names the system never gave us); each child's
+    /// identifier from NSFileProviderManager.identifierForUserVisibleFile(at:). A child without one (Mac
+    /// results for 5ddf70f: one of 45; not yet known to the system, or a name it keeps local) is skipped
+    /// and counted as busy, never the library's whole reason; the log says what kind of item it was.
     private static func childOutcomes(of id: NSFileProviderItemIdentifier, _ m: NSFileProviderManager, depth: Int,
                                       budget: Budget) async -> [EvictionSummary.Outcome]? {
         guard let url = try? await m.getUserVisibleURL(for: id) else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey]) else { return nil }
+        guard let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+        else { return nil }
         var out: [EvictionSummary.Outcome] = []
         for child in children {
             guard budget.take() else { log.notice("free up space: item budget used up"); break }
-            guard let (cid, _) = try? await NSFileProviderManager.identifierForUserVisibleFile(at: child) else {
-                out.append(.failed("no identifier")); continue
+            let isFolder = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let cid: NSFileProviderItemIdentifier
+            do { cid = try await NSFileProviderManager.identifierForUserVisibleFile(at: child).0 }
+            catch {
+                // public: the kind of item and the error's codes, no name
+                log.notice("free up space: a child of \(id.rawValue, privacy: .public) has no identifier (\(isFolder ? "folder" : "file", privacy: .public), ext \(child.pathExtension.count <= 8 ? child.pathExtension : "long", privacy: .public)): \(Redact.code(error), privacy: .public); skipped as busy")
+                out.append(.busy); continue
             }
             var o = await evictOnce(cid, m)
-            let isFolder = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             if isFolder, depth < EvictionPlan.maxDepth, o != .freed, o != .keptChanges,
                let inner = await childOutcomes(of: cid, m, depth: depth + 1, budget: budget) {
-                o = EvictionSummary.Outcome.combine(inner)
+                o = EvictionSummary.Outcome.folded(inner)
             }
             out.append(o)
         }

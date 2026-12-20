@@ -24,6 +24,7 @@ extension SyncEngine {
     public func setPaused(_ on: Bool) async {
         guard on != paused else { return }
         paused = on
+        pausedRefusals = 0
         if on {
             recovery?.cancel()
             recovery = nil
@@ -35,6 +36,26 @@ extension SyncEngine {
             recovery = Task { await self.recoverJournal() }
         }
         onJournalChange?()
+    }
+
+    /// Before a move goes ahead of an edit held by Pause: the edit is ours (the app lets go of it), and an
+    /// upload session it started for the old path is dropped, so it starts afresh at the new one.
+    func prepareToFollow(_ opID: String) async throws {
+        await takeBackFromApp(opID)
+        guard var e = try await store.journalEntry(opID), Self.openStates.contains(e.state) else { return }
+        if let sid = e.uploadSession { await abandonSession(sid, e); e.uploadSession = nil; try await store.journalUpdate(e) }
+    }
+
+    /// After that move: the held edit is aimed at the item's new path, and still waits for Resume.
+    func followMove(_ opID: String, _ id: ItemID) async throws {
+        defer { Task { try? await self.store.dropUploadLease(opID) } } // the hold ends: the app may take it after Resume
+        guard var e = try await store.journalEntry(opID), Self.openStates.contains(e.state), let r = map.record(id) else { return }
+        e.repo = r.repo; e.path = r.path; e.updated = Date()
+        try await store.journalUpdate(e)
+        if early[id]?.opID == opID { early[id]?.path = r.path; early[id]?.repo = r.repo }
+        map.markDirty(id) // the move's close derived the mark before; the edit is still open
+        onJournalChange?()
+        await diagnostics.log(.info, "pause", "moved while paused; the edit follows", public: "paused: write \(Self.opTag(opID)) follows \(id.raw) to its new path, sent after Resume")
     }
 
     /// Whether a fetch may run while paused (true: let through; false: not paused). Throws `pausedFetch`
@@ -50,6 +71,8 @@ extension SyncEngine {
         guard ok else {
             await diagnostics.log(.info, "pause", "fetch refused while paused (\(asker.rawValue))",
                                   public: "paused: download refused (\(asker.rawValue), \(pausedFetchStarts.count) in the last \(Int(PausedFetches.window)) s, \(inFlight) running)")
+            pausedRefusals += 1
+            onJournalChange?() // the status file says so; the app notifies once per pause
             throw EngineError.pausedFetch
         }
         pausedFetchStarts.append(now)

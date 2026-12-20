@@ -106,7 +106,10 @@ public enum ProviderErrorMapping {
         let kind = ProviderErrors.classify(error)
         // every error we hand the system is logged once with its kind, domain, code and our case name in
         // the clear; the message (URLs, names, tokens) stays private (review finding 74)
-        if kind != .userCancelled {
+        if kind == .paused || kind == .pausedFetch {
+            // a fixed sentence, no names: public (Mac results for 5ddf70f showed "<private>")
+            AppGroup.log.notice("to system: \(kind.name, privacy: .public) \(Redact.code(error), privacy: .public): \(kind == .paused ? PermissionText.paused : PermissionText.pausedFetch, privacy: .public)")
+        } else if kind != .userCancelled {
             AppGroup.log.error("to system: \(kind.name, privacy: .public) \(Redact.code(error), privacy: .public): \(Redact.error(error), privacy: .private)")
         }
         return nsError(kind, underlying: error)
@@ -127,8 +130,12 @@ public enum ProviderErrorMapping {
         // paused: a bulk or system download refused at once. A plain Cocoa read error, not serverUnreachable,
         // which holds every read of the domain until signalErrorResolved (081c225: an open hung 9 s and
         // timed out); the system asks again after Resume's working-set signal
+        // Finder showed only "error -36" for it (5ddf70f); the reason and suggestion keys are set too in
+        // case a presenter reads them, and the app's once-per-pause notification says it in any case
         case .pausedFetch:
             info[NSLocalizedDescriptionKey] = PermissionText.pausedFetch
+            info[NSLocalizedFailureReasonErrorKey] = "Seafile is paused."
+            info[NSLocalizedRecoverySuggestionErrorKey] = "Choose Resume Syncing in the Seafile menu, or open the file again."
             return NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError, userInfo: info)
         // Apple: NSFileWriteOutOfSpaceError, "the write failed because of lack of disk space"
         case .outOfSpace:

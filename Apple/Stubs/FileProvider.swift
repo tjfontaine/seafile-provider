@@ -323,9 +323,10 @@ public struct NSFileProviderError: Error, Sendable {
         case excludedFromSync = -2012
         /// The person has not turned the domain on (or turned it off) in System Settings (finding 73).
         case domainDisabled = -2011
-        /// macOS 11.3: evictItem on an item without allowsEvicting, one with local changes, or one with such a
-        /// child. (Raw values not documented; nothing here depends on them.)
-        case nonEvictable = -2101, nonEvictableChildren = -2102, unsyncedEdits = -2103
+        /// macOS 11.3: evictItem on an item without allowsEvicting (a pinned file; -2008 as a trial Mac
+        /// logged it), one with local changes, or one with such a child. (The other two raw values aren't
+        /// documented; nothing here depends on them.)
+        case nonEvictable = -2008, nonEvictableChildren = -2102, unsyncedEdits = -2103
         public static var pageExpired: Code { .syncAnchorExpired }
     }
     public let code: Code

@@ -92,6 +92,36 @@ struct EngineScratchTests {
         }
     }
 
+    // Mac results for 5ddf70f: an edit while paused, then a rename and a move: nothing reached the server
+    // until Resume (the move waited for the edit). Now the move goes at once and the edit follows it.
+    @Test func pausedMoveGoesAheadOfAHeldEdit() async throws {
+        try await Self.withEngine("pausedmove") { env in
+            let e = env.engine
+            let folder = try await e.create(in: env.lib, name: "Sub", isDirectory: true, stagedFile: nil, mtime: nil)
+            let v1 = Data("first\n".utf8), v2 = Data("edited while paused\n".utf8)
+            let file = try await e.create(in: env.lib, name: "a.txt", isDirectory: false, stagedFile: try Self.stage(env, v1), mtime: nil)
+            await e.setPaused(true)
+            let edited = try await e.modifyContents(file.id, baseContentVersion: file.contentVersion, stagedFile: try Self.stage(env, v2),
+                                                    mtime: nil, background: true)
+            #expect(edited.hasLocalChanges)
+            let moved = try await e.move(file.id, toParent: folder.id, newName: "b.txt")
+            #expect(moved.path == "/Sub/b.txt")
+            // on the server now, still the old content: the edit waits for Resume
+            #expect(try await env.client.dirent(env.repo, path: "/Sub/b.txt") != nil)
+            #expect(try await env.client.dirent(env.repo, path: "/a.txt") == nil)
+            let open = try await e.store.journal(states: [.pending, .sent])
+            #expect(open.count == 1 && open[0].kind == .modify && open[0].path == "/Sub/b.txt")
+            await e.setPaused(false)
+            for _ in 0..<200 {
+                if try await e.store.journal(states: [.pending, .sent]).isEmpty { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(try await e.store.journal(states: [.pending, .sent, .failed]).isEmpty)
+            #expect(try await Self.fetch(env, file.id) == v2)
+            #expect(try await env.client.dirent(env.repo, path: "/Sub/b.txt")?.size == Int64(v2.count))
+        }
+    }
+
     @Test func editedOnBothKeepsBoth() async throws {
         try await Self.withEngine("conflict") { env in
             let e = env.engine

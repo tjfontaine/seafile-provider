@@ -168,7 +168,7 @@ extension NeedsALookItem {
 
 /// A notification worth sending. Never for routine sync.
 public struct UserNotice: Sendable, Equatable {
-    public enum Kind: String, Sendable { case signedOut, keptBoth, uploadFailed, importDone, importFailed, spaceFreed, spaceNotFreed }
+    public enum Kind: String, Sendable { case signedOut, keptBoth, uploadFailed, importDone, importFailed, spaceFreed, spaceNotFreed, pausedDownloads }
     public enum Action: Sendable, Equatable { case signIn, showInFinder(itemID: String?), retry(needsALookID: String), openApp }
     public let kind: Kind
     public let accountID: String
@@ -216,6 +216,7 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
     var waitingCopies: [String: [String]] = [:]    // account -> kept-copy file names not announced yet
     var waitingSince: [String: Date] = [:]
     var waitingItem: [String: String] = [:]        // account -> the first copy's item id
+    var pausedNotified: Set<String>? = nil         // accounts told downloads wait for Resume, this pause (nil in older files)
 
     public init() {}
 
@@ -244,6 +245,17 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
             }
         } else {
             signedOutNotified.remove(accountID)
+        }
+        // Finder shows only "error -36" for a download refused while paused (Mac results for 5ddf70f): once
+        // per pause, a notification says why
+        if s.state == .paused, (s.pausedRefusals ?? 0) > 0 {
+            if pausedNotified?.contains(accountID) != true {
+                pausedNotified = (pausedNotified ?? []).union([accountID])
+                out.append(UserNotice(kind: .pausedDownloads, accountID: accountID, id: "paused-\(accountID)",
+                                      title: "Seafile is paused", body: PauseText.downloadsWait, action: .openApp, button: nil))
+            }
+        } else if s.state != .paused {
+            pausedNotified?.remove(accountID)
         }
         for item in s.needsALook where !known.contains(Self.key(item)) {
             switch item.kind {
@@ -631,6 +643,8 @@ public enum PauseText {
     public static let resume = "Resume Syncing"
     /// What the system shows for the disconnected domain (NSFileProviderManager.disconnect).
     public static let freeUpSpace = "Free Up Space"
+    /// The once-per-pause notification when a download was refused (Finder shows only its error -36).
+    public static let downloadsWait = "Seafile is paused; some files will download after Resume."
 }
 
 public enum PermissionText {

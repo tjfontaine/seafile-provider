@@ -131,12 +131,29 @@ import Testing
             #expect(open.count == 1 && open[0].answeredEarly)
             let s = await e.statusSnapshot(accountID: "a", online: true, pushConnected: false, path: nil, lastSync: nil, active: 0)
             #expect(s.state == .paused)
+            #expect(s.pausedRefusals == 2, "the system's fetch and the fourth whole file")
             #expect(!env.server.with { $0.unhandled }.contains { $0.hasPrefix("POST") || $0.contains("upload") }, "nothing sent while paused")
             await e.setPaused(false)
             _ = try await e.fetchContents(env.id, to: env.out("d"))
             #expect(try Data(contentsOf: env.out("d")) == env.server.contents)
             await e.setPaused(true) // the upload isn't served by this fake: held again before it starts
         }
+    }
+
+    // Mac results for 5ddf70f: Finder showed only error -36; the person is told once per pause
+    @Test func pausedRefusalNotifiesOncePerPause() {
+        var p = NotificationPolicy()
+        func snap(_ state: StatusSnapshot.State, _ n: Int?) -> StatusSnapshot { StatusSnapshot(accountID: "a", state: state, pausedRefusals: n) }
+        _ = p.update(accountID: "a", accountName: "A", snapshot: snap(.upToDate, nil)) // baseline
+        #expect(p.update(accountID: "a", accountName: "A", snapshot: snap(.paused, nil)).isEmpty)
+        let n = p.update(accountID: "a", accountName: "A", snapshot: snap(.paused, 1))
+        #expect(n.count == 1 && n[0].kind == .pausedDownloads && n[0].body == "Seafile is paused; some files will download after Resume.")
+        #expect(p.update(accountID: "a", accountName: "A", snapshot: snap(.paused, 4)).isEmpty, "once per pause")
+        _ = p.update(accountID: "a", accountName: "A", snapshot: snap(.upToDate, nil))
+        #expect(p.update(accountID: "a", accountName: "A", snapshot: snap(.paused, 1)).count == 1, "the next pause tells again")
+        // an older saved policy still decodes
+        let old = #"{"seen":{},"signedOutNotified":[],"waitingCopies":{},"waitingSince":{},"waitingItem":{}}"#
+        #expect((try? JSONDecoder().decode(NotificationPolicy.self, from: Data(old.utf8))) != nil)
     }
 
     @Test func pausedFetchesAdmitASmallBurstOfPeople() {
@@ -310,12 +327,30 @@ import Testing
         #expect(EvictionPlan.next(after: .busy, attempt: 0) == .retry(afterSeconds: EvictionPlan.retryWait))
         #expect(EvictionPlan.next(after: .failed("x"), attempt: 1) == .itemByItem)
         #expect(EvictionPlan.next(after: .freedKeepingPinned(0), attempt: 0) == .itemByItem, "pinned children: free the rest")
-        // item by item: pinned items add up, the most actionable reason wins
-        #expect(O.combine([.freed, .freedKeepingPinned(1), .freedKeepingPinned(2)]) == .freedKeepingPinned(3))
-        #expect(O.combine([.freed, .freed]) == .freed)
-        #expect(O.combine([.freed, .failed("x"), .busy, .freedKeepingPinned(1)]) == .busy)
-        #expect(O.combine([.busy, .keptChanges]) == .keptChanges)
-        #expect(O.combine([]) == .freed)
+        // item by item: pinned items add up, the most actionable reason wins, and pins are kept beside it
+        #expect(O.combine([.freed, .freedKeepingPinned(1), .freedKeepingPinned(2)]) == (.freed, 3))
+        #expect(O.combine([.freed, .freed]) == (.freed, 0))
+        #expect(O.combine([.freed, .failed("x"), .busy, .freedKeepingPinned(1)]) == (.busy, 1))
+        #expect(O.combine([.busy, .keptChanges]) == (.keptChanges, 0))
+        #expect(O.combine([]) == (.freed, 0))
+        #expect(O.folded([.freedKeepingPinned(2), .freed]) == .freedKeepingPinned(2))
+        #expect(O.folded([.freedKeepingPinned(2), .busy]) == .busy)
+    }
+
+    // Mac results for 5ddf70f: 45 items, five pinned (-2008) and one without an identifier; the panel
+    // said "macOS didn't say why (no identifier)" and counted no pins
+    @Test func freeUpSpaceKeepsPinCountsBesideAnotherReason() {
+        typealias L = EvictionSummary.Library
+        // the child with no identifier is skipped as busy; the five pins are counted
+        let (o, pinned) = EvictionSummary.Outcome.combine(Array(repeating: .freed, count: 39) + Array(repeating: .freedKeepingPinned(1), count: 5) + [.busy])
+        let s = EvictionSummary([L("A", .freed), L("L144", o, pinned: pinned)])
+        #expect(s.freedCount == 2)
+        #expect(s.sentence == "Freed up space in 2 libraries. They stay on the server. Kept: L144: kept 5 items set to Keep Downloaded, busy syncing, try again in a minute.")
+        #expect(!s.sentence.contains("didn't say why"))
+        // only pins: one reason
+        #expect(L("P", .freed, pinned: 5).reason == "kept 5 items set to Keep Downloaded")
+        #expect(L("P", .freedKeepingPinned(0), pinned: 5).reason == "kept 5 items set to Keep Downloaded")
+        #expect(L("P", .freed).reason == nil)
     }
 
     @Test func errorCodesCarryTheWholeChain() {

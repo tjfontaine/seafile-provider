@@ -125,6 +125,7 @@ public struct EvictionSummary: Sendable, Equatable {
         public var freedSomething: Bool {
             switch self { case .freed, .freedKeepingPinned: true; default: false }
         }
+        var isPinnedOnly: Bool { if case .freedKeepingPinned = self { true } else { false } }
 
         /// Why a library kept files, in plain words; nil when it was freed whole.
         public var reason: String? {
@@ -137,21 +138,44 @@ public struct EvictionSummary: Sendable, Equatable {
             }
         }
 
-        /// What one item-by-item pass came to: freed when every item went or is pinned; otherwise the
-        /// reason that applied, the most actionable first (changes, then busy, then unknown).
-        public static func combine(_ items: [Outcome]) -> Outcome {
-            if let c = items.first(where: { $0 == .keptChanges }) { return c }
-            if let b = items.first(where: { $0 == .busy }) { return b }
-            if let f = items.first(where: { if case .failed = $0 { true } else { false } }) { return f }
+        /// What one item-by-item pass came to: the reason that applied, the most actionable first (changes,
+        /// then busy, then unknown; freed when none did), and, separately, how many items are pinned. Mac
+        /// results for 5ddf70f: five pinned files (-2008) went uncounted because another item's reason
+        /// replaced them.
+        public static func combine(_ items: [Outcome]) -> (outcome: Outcome, pinned: Int) {
             let pinned = items.reduce(0) { n, o in if case .freedKeepingPinned(let k) = o { n + k } else { n } }
-            return pinned > 0 ? .freedKeepingPinned(pinned) : .freed
+            if let c = items.first(where: { $0 == .keptChanges }) { return (c, pinned) }
+            if let b = items.first(where: { $0 == .busy }) { return (b, pinned) }
+            if let f = items.first(where: { if case .failed = $0 { true } else { false } }) { return (f, pinned) }
+            return (.freed, pinned)
+        }
+
+        /// One item-by-item pass as one outcome (a folder inside the pass): pinned counts carried.
+        public static func folded(_ items: [Outcome]) -> Outcome {
+            let (o, pinned) = combine(items)
+            return o == .freed && pinned > 0 ? .freedKeepingPinned(pinned) : o
         }
     }
 
     public struct Library: Sendable, Equatable {
         public var name: String
+        /// The reason that applied besides pins (or .freed / .freedKeepingPinned).
         public var outcome: Outcome
-        public init(_ name: String, _ outcome: Outcome) { self.name = name; self.outcome = outcome }
+        /// Items kept as Keep Downloaded, counted in an item-by-item pass, whatever else applied.
+        public var pinned: Int
+        public init(_ name: String, _ outcome: Outcome, pinned: Int = 0) { self.name = name; self.outcome = outcome; self.pinned = pinned }
+
+        /// Pins first ("kept 5 items set to Keep Downloaded"), then the other reason, if any.
+        public var reason: String? {
+            var parts: [String] = []
+            if pinned > 0 { parts.append("kept \(Wording.count(pinned, "item")) set to Keep Downloaded") }
+            if let r = outcome.reason, !(pinned > 0 && outcome.isPinnedOnly) { parts.append(r) }
+            return parts.isEmpty ? nil : parts.joined(separator: ", ")
+        }
+
+        /// Something was freed: the library went, or all but its pinned items, or an item-by-item pass
+        /// freed some items before one stayed.
+        public var freedSomething: Bool { outcome.freedSomething || pinned > 0 }
     }
 
     /// How the result is shown: success and info go in a result row and a notification; only a run
@@ -163,8 +187,8 @@ public struct EvictionSummary: Sendable, Equatable {
     public var bytesFreed: Int64?
     public init(_ libraries: [Library] = [], bytesFreed: Int64? = nil) { self.libraries = libraries; self.bytesFreed = bytesFreed }
 
-    public var freedCount: Int { libraries.filter { $0.outcome.freedSomething }.count }
-    public var kept: [Library] { libraries.filter { $0.outcome.reason != nil } }
+    public var freedCount: Int { libraries.filter(\.freedSomething).count }
+    public var kept: [Library] { libraries.filter { $0.reason != nil } }
 
     public var level: Level {
         if libraries.isEmpty { return .info }
@@ -175,7 +199,7 @@ public struct EvictionSummary: Sendable, Equatable {
     /// "Freed 3.2 GB in 23 libraries. They stay on the server. Kept: Photos: busy syncing, try again in a minute."
     public var sentence: String {
         if libraries.isEmpty { return "Nothing to free up." }
-        let keptText = kept.map { "\($0.name): \($0.outcome.reason!)" }.joined(separator: "; ")
+        let keptText = kept.map { "\($0.name): \($0.reason!)" }.joined(separator: "; ")
         if freedCount == 0 { return "Seafile couldn't free up space. \(keptText)." }
         let amount = bytesFreed.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil }
         var s = "Freed \(amount.map { "\($0) " } ?? "up space ")in \(Wording.count(freedCount, "library", "libraries")). They stay on the server."

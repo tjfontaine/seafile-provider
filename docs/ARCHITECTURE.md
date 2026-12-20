@@ -760,9 +760,17 @@ early. The extension keeps everything else:
     system was still reconciling). Which of these the system refused for isn't known: a pinned child
     should give `nonEvictableChildren`, not 256, so the replaced or reconciling item is the likelier
     cause, unproven. So Free Up Space no longer depends on knowing (`EvictionPlan`, tested):
-    - Pinned is never an error. `nonEvictable` counts as one item kept; `nonEvictableChildren` sends the
-      library item by item, so the rest is freed and the pinned items are counted ("kept 1 item set to
-      Keep Downloaded").
+    - Pinned is never an error. `nonEvictable` (-2008 on a trial Mac) counts as one item kept;
+      `nonEvictableChildren` sends the library item by item, so the rest is freed and the pinned items
+      are counted ("kept 5 items set to Keep Downloaded"). The pin count is kept beside any other reason
+      (Mac results for 5ddf70f: five pinned files went uncounted when another item's reason won).
+    - A child the item-by-item pass finds no identifier for (`identifierForUserVisibleFile(at:)`
+      throws: not yet known to the system, or a name it keeps local) is skipped and counted as busy,
+      never the library's whole reason; hidden files aren't listed at all. The log names its kind (file
+      or folder, extension) and the error's codes. In 5ddf70f one of 45 items had none, and the panel
+      said "macOS didn't say why (no identifier)".
+    - The library-level refusal stays a bare "NSCocoaErrorDomain 256" on a trial Mac, with no chain; the
+      log now lists the userInfo keys it carries too.
     - A busy (EBUSY) or unknown refusal is tried once more after 2 s (the system may still be
       reconciling a change), then item by item: the library's user-visible URL is listed (security-scoped,
       as for the root), each child's identifier comes from
@@ -799,6 +807,13 @@ early. The extension keeps everything else:
     - A whole-file fetch for a person or an app is admitted: at most 3 started in any 30 s and 2 at a
       time, so selecting a folder's files in Finder can't turn into the bulk download Pause is for. The
       next one is refused at once the same way, with the public line "paused: download refused (…)".
+    - What the person sees of a refusal: Finder showed only "error -36, The operation can't be
+      completed" for the Cocoa read error, not its text (Mac results for 5ddf70f). The error also
+      carries a failure reason and a recovery suggestion, in case a presenter reads them; no public
+      domain or code is documented to make Finder show a provider's text. So the status file counts the
+      refusals since Pause began (`pausedRefusals`), and the app sends one notification per pause per
+      account: "Seafile is paused; some files will download after Resume." The log line "to system:
+      pausedFetch …" now carries that fixed sentence publicly.
     - Partial fetches (a video or a large file read in parts) are always admitted; read-ahead still
       limits them to what is read.
     - A download already running when Pause comes stops at its next block with `pausedFetch`, and its
@@ -806,7 +821,16 @@ early. The extension keeps everything else:
     - Writes (create, modify) are journalled and answered early at once (no in-call upload), so the
       program that saved isn't kept waiting; they are sent after Resume. Renames, moves and deletes go
       ahead: they are metadata, and holding them would make Finder show an error for a change that
-      costs nothing. A write that can't be answered early (a package's tree, which goes up in the call)
+      costs nothing.
+    - A rename or move of a file whose edit is held by Pause goes ahead of the edit (Mac results for
+      5ddf70f: an edit, then a rename and a move, reached the server only at Resume, because the move
+      waited here for the edit: one write per item). The move is sent at once with the edit kept open
+      (`begin(keeping:)`), and the edit is then aimed at the file's new path (`followMove`; an upload
+      session it started for the old path is dropped). It is sent after Resume. A move into another
+      library, and a Put Back, still wait for the edit: the server's cross-library move refuses an item
+      with changes not yet uploaded. A create not yet sent was already retargeted (`retargetEarly`).
+      The scratch-server test `pausedMoveGoesAheadOfAHeldEdit` covers it. If a move still waits on a
+      Mac, it is fileproviderd's: there is no public way to make it send a change sooner. A write that can't be answered early (a package's tree, which goes up in the call)
       is refused with `EngineError.paused`, given to the system as `cannotSynchronize`: that item stays
       pending and is retried, and nothing else is held.
     - Background uploads are cancelled at once and left pending, with their upload session kept (no

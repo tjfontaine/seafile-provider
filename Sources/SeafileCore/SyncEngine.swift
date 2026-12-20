@@ -158,6 +158,8 @@ public actor SyncEngine {
     /// Downloads let through while paused, and when whole ones started (PausedFetches).
     var admittedWhilePaused: Set<UUID> = []
     var pausedFetchStarts: [Date] = []
+    /// Downloads refused since this Pause began (the app tells the person once per pause).
+    var pausedRefusals = 0
     /// The volume downloads go to (tests give a fake disk).
     var diskReading: @Sendable (URL) -> DiskReading? = { DiskReading.of($0) }
     /// How long a write answered early waits for a running app to take it before this process uploads it
@@ -1329,10 +1331,13 @@ public actor SyncEngine {
     /// Records a new write. Older open entries for the same item (or, for creates, the same path) are
     /// superseded first (review finding 4): one that may have landed is settled from the server, the
     /// rest are cancelled and their staged copies removed, so nothing stale replays later.
-    func begin(_ e: JournalEntry) async throws {
+    /// `keeping`: open entries of the item left as they are (an edit held by Pause that a move goes
+    /// ahead of; followMove aims it at the new path afterwards).
+    func begin(_ e: JournalEntry, keeping: Set<String> = []) async throws {
         let isCreate = e.kind == .createFile || e.kind == .createDirectory
         func related(_ old: JournalEntry) -> Bool {
-            old.itemID == e.itemID
+            guard !keeping.contains(old.opID) else { return false }
+            return old.itemID == e.itemID
                 || (isCreate && (old.kind == .createFile || old.kind == .createDirectory) && old.repo == e.repo && nfc(old.path) == nfc(e.path))
         }
         // One write per item at a time (finding 191): a write of the same item that is running now is
@@ -1774,6 +1779,7 @@ public actor SyncEngine {
     /// Rename and/or move within a library.
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
         // paused: renames, moves and deletes still go (no bulk data; an error here would hold every read, 081c225)
+        var heldEdit: String?
         if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
         // P0: an item with a local-only name is never moved or renamed on the server, nor is one renamed to
@@ -1791,9 +1797,20 @@ public actor SyncEngine {
                 if await stopEarly(id) == .notSent, w.kind == .createFile { throw EngineError.excludedFromSync }
             } else if let moved = try await retargetEarly(id, toParent: toParent, newName: newName) {
                 return moved // a create not landed yet: aimed at the new place, sent again from there
+            } else if paused, w.kind == .modify, !executing.contains(w.opID) {
+                // paused: the edit waits for Resume, the rename or move doesn't (Mac results for 5ddf70f:
+                // it waited here for the edit, so nothing reached the server until Resume). The move goes
+                // now; the edit is kept open and follows the file to its new path (followMove)
+                heldEdit = w.opID
             } else {
                 try await waitForEarly(id)
             }
+        }
+        // a move into another library refuses an item with changes not yet uploaded; Put Back is rare:
+        // both wait for the edit, as before
+        if let h = heldEdit, isTrashed(id) || (try? path(in: toParent, name: newName))?.0 != (try? record(id))?.repo {
+            _ = h; heldEdit = nil
+            try await waitForEarly(id)
         }
         // Finder's Trash (finding 151): into it is Move to Trash, out of it is Put Back
         if isTrashed(id) {
@@ -1848,8 +1865,10 @@ public actor SyncEngine {
         if target == r.path && target.unicodeScalars.elementsEqual(r.path.unicodeScalars) { return providerItem(r) }
         let base = r.entry.isDirectory ? nil : ObjectID(r.entry.id)
         let e = JournalEntry(kind: .move, itemID: id, repo: r.repo, path: r.path, targetPath: target, baseFileID: base)
-        try await begin(e)
+        if let h = heldEdit { try await prepareToFollow(h) }
+        try await begin(e, keeping: heldEdit.map { [$0] } ?? [])
         _ = try await run(e, mtime: nil)
+        if let h = heldEdit { try await followMove(h, id) }
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 

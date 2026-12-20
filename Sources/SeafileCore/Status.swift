@@ -116,15 +116,17 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
     public var downloads: DownloadProgress?
     /// Downloads were stopped for disk space (DiskGuard); nil in older files.
     public var lowDiskSpace: Bool?
+    /// Downloads refused since Pause began (PausedFetches); nil when none, and in older files.
+    public var pausedRefusals: Int?
 
     public init(accountID: String, state: State, pendingUploads: Int = 0, activeTransfers: Int = 0, lastSync: Date? = nil,
                 endpoint: String? = nil, path: PathReport? = nil, pushConnected: Bool = false, needsALook: [NeedsALookItem] = [],
                 message: String? = nil, updated: Date = Date(), journal: JournalSummary? = nil, downloads: DownloadProgress? = nil,
-                lowDiskSpace: Bool? = nil) {
+                lowDiskSpace: Bool? = nil, pausedRefusals: Int? = nil) {
         self.accountID = accountID; self.state = state; self.pendingUploads = pendingUploads; self.activeTransfers = activeTransfers
         self.lastSync = lastSync; self.endpoint = endpoint; self.path = path; self.pushConnected = pushConnected
         self.needsALook = needsALook; self.message = message; self.updated = updated; self.journal = journal
-        self.downloads = downloads; self.lowDiskSpace = lowDiskSpace
+        self.downloads = downloads; self.lowDiskSpace = lowDiskSpace; self.pausedRefusals = pausedRefusals
     }
 
     /// One line for the menu bar, in plain words (finding 106): no route jargon ("direct", "connected");
@@ -243,7 +245,8 @@ extension SyncEngine {
                               endpoint: await client.endpoints.current?.host, path: path, pushConnected: pushConnected, needsALook: look,
                               message: message,
                               journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)),
-                              downloads: downloadProgress(), lowDiskSpace: low == nil ? nil : true)
+                              downloads: downloadProgress(), lowDiskSpace: low == nil ? nil : true,
+                              pausedRefusals: paused && pausedRefusals > 0 ? pausedRefusals : nil)
     }
 
     /// "Can't upload N items (<reason>)" for the refused-here rows (252), nil when there are none.
