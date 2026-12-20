@@ -19,11 +19,14 @@ struct MenuHeader: View {
     let state: MenuBarState
     let title: String
     let detail: String?
+    /// "Starting…" or "Paused" when the state says up to date but an account isn't (StatusPresentation.header).
+    var override: (symbol: String, tint: StatusTint, title: String)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let title = override?.title ?? self.title
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: state.panelSymbol).font(.title2).foregroundStyle(state.tint.color)
+            Image(systemName: override?.symbol ?? state.panelSymbol).font(.title2).foregroundStyle((override?.tint ?? state.tint).color)
                 .frame(width: 28)
                 .symbolEffect(.rotate, isActive: state == .syncing && !reduceMotion)
             VStack(alignment: .leading, spacing: 2) {
@@ -52,7 +55,9 @@ struct AccountRow: View {
         let name = account.displayName
         HStack(alignment: .top, spacing: 8) {
             // one column for every shape, so the names line up
-            Image(systemName: state.panelSymbol).foregroundStyle(state.tint.color)
+            // a check only when synced: no status yet is a clock, paused a pause
+            Image(systemName: StatusPresentation.rowSymbol(snap, signedOut: signedOut))
+                .foregroundStyle(StatusPresentation.rowTint(snap, signedOut: signedOut).color)
                 .frame(width: 20)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {

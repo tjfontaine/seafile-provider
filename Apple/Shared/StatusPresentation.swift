@@ -23,6 +23,29 @@ public enum StatusPresentation {
         MenuBarState.derive(accounts: 1, signedOut: signedOut ? 1 : 0, needsALook: 0, states: [s?.state])
     }
 
+    /// An account row's symbol: a check only when synced. Signed out wins; no status yet and paused are quiet.
+    public static func rowSymbol(_ s: StatusSnapshot?, signedOut: Bool) -> String {
+        if signedOut { return accountState(s, signedOut: true).panelSymbol }
+        guard let s else { return "clock" }
+        return s.state == .paused ? "pause.circle.fill" : accountState(s, signedOut: false).panelSymbol
+    }
+
+    public static func rowTint(_ s: StatusSnapshot?, signedOut: Bool) -> StatusTint {
+        if signedOut { return accountState(s, signedOut: true).tint }
+        guard let s, s.state != .paused else { return .quiet }
+        return accountState(s, signedOut: false).tint
+    }
+
+    /// The panel header's override when `MenuBarState` says up to date but an account isn't: one with no
+    /// status yet reads "Starting…", all paused read "Paused". nil keeps the state's own symbol and title.
+    public static func header(_ state: MenuBarState, statuses: [String: StatusSnapshot],
+                              accountIDs: [String]) -> (symbol: String, tint: StatusTint, title: String)? {
+        guard state == .upToDate, !accountIDs.isEmpty else { return nil }
+        if accountIDs.contains(where: { statuses[$0] == nil }) { return ("clock", .quiet, "Starting…") }
+        if accountIDs.allSatisfy({ statuses[$0]?.state == .paused }) { return ("pause.circle.fill", .quiet, "Paused") }
+        return nil
+    }
+
     /// One short line for an account. The snapshot's `message` is for the tooltip, not this line.
     public static func shortLine(_ s: StatusSnapshot?, signedOut: Bool) -> String {
         if signedOut { return "Signed out" }
@@ -106,6 +129,6 @@ public enum StatusPresentation {
         let kinds: [NeedsALookItem.Kind] = [.keptBoth, .deleteRefused, .uploadFailed, .encryptedLibrary, .readOnlyEdit, .signInNeeded,
                                             .caseTwin, .refusedHere, .stuckFolder, .leftover, .deleteHeld]
         let libs = ["folder", "person.2", "person.3", "lock", "lock.shield"]
-        return MenuBarState.allCases.map(\.panelSymbol) + OnboardingStep.allCases.map { notice($0).symbol } + kinds.map(kindSymbol) + libs
+        return MenuBarState.allCases.map(\.panelSymbol) + ["clock", "pause.circle.fill"] + OnboardingStep.allCases.map { notice($0).symbol } + kinds.map(kindSymbol) + libs
     }
 }

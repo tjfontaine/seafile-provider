@@ -16,7 +16,9 @@ struct MenuView: View {
                     .accessibilityIdentifier(A11yID.Menu.setUp)
             } else {
                 MenuHeader(state: model.menuBarState, title: model.menuLabel,
-                           detail: StatusPresentation.headerDetail(Array(model.status.values)))
+                           detail: StatusPresentation.headerDetail(Array(model.status.values)),
+                           override: StatusPresentation.header(model.menuBarState, statuses: model.status,
+                                                               accountIDs: model.accounts.map(\.id)))
                 Divider()
                 ForEach(model.accounts) { account in
                     AccountRow(model: model, account: account)
@@ -145,6 +147,11 @@ struct ProblemRow: View {
             }
             MenuHeader(state: s, title: s.title(needsALook: 3), detail: snap.flatMap { StatusPresentation.headerDetail([$0]) })
         }
+        // up to date by MenuBarState, but an account has no status yet, or every account is paused
+        MenuHeader(state: .upToDate, title: "Up to date", detail: nil,
+                   override: StatusPresentation.header(.upToDate, statuses: [:], accountIDs: ["a"]))
+        MenuHeader(state: .upToDate, title: "Up to date", detail: nil,
+                   override: StatusPresentation.header(.upToDate, statuses: ["a": StatusSnapshot(accountID: "a", state: .paused)], accountIDs: ["a"]))
     }
     .padding(14)
     .frame(width: 360)
