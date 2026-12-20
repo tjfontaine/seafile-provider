@@ -7,6 +7,27 @@ struct OnboardingView: View {
     let model: AppModel
     @Environment(\.dismissWindow) private var dismissWindow
 
+    /// Starting state for previews: each field seeds the matching @State. The default changes nothing.
+    struct Seed {
+        var server = ""
+        var summary: SignInFlow.ServerSummary?
+        var problem: Problem?
+        var added: AccountConfig?
+        var busy = false
+        var isEmpty: Bool { server.isEmpty && summary == nil && problem == nil && added == nil && !busy }
+    }
+    private let seeded: Bool
+
+    init(model: AppModel, seed: Seed = .init()) {
+        self.model = model
+        seeded = !seed.isEmpty
+        _server = State(initialValue: seed.server)
+        _summary = State(initialValue: seed.summary)
+        _problem = State(initialValue: seed.problem)
+        _added = State(initialValue: seed.added)
+        _busy = State(initialValue: seed.busy)
+    }
+
     @State private var server = ""
     @State private var alternate = ""
     @State private var name = "" // empty: DomainNaming picks "<host>" (findings 89, 143)
@@ -175,7 +196,7 @@ struct OnboardingView: View {
         // Escape cancels even while a text field has focus (Mac re-test 113b: the Cancel button's
         // shortcut alone didn't close the window)
         .onExitCommand { if added == nil { cancel() } else { finish() } }
-        .onAppear { prefill(model.signInAccount) }
+        .onAppear { if !seeded { prefill(model.signInAccount) } }
         // at "Seafile is ready" no field holds focus, so Return and Escape reached nothing (finding 146)
         .onChange(of: added != nil) { _, ready in ready ? installDoneKeys() : removeDoneKeys() }
         .onDisappear { removeDoneKeys() }
@@ -338,6 +359,33 @@ struct OnboardingView: View {
 
 #if DEBUG && canImport(SwiftUI)
 #Preview("Set up – new account") { OnboardingView(model: PreviewData.empty()) }
+#Preview("Set up – server checked (password and SSO)") {
+    var seed = OnboardingView.Seed()
+    seed.server = "files.example.org"
+    seed.summary = .init(version: "11.0.5", method: .both, reachable: [URL(string: "https://files.example.org")!])
+    return OnboardingView(model: PreviewData.empty(), seed: seed)
+}
+#Preview("Set up – server problem") {
+    var seed = OnboardingView.Seed()
+    seed.server = "files.exmaple.org"
+    // the text the server check shows (OnboardingView.check): SignInProblem.message
+    seed.problem = .init(place: .server, message: SignInProblem.message(URLError(.cannotFindHost), host: "files.exmaple.org", mayBeLocal: false))
+    return OnboardingView(model: PreviewData.empty(), seed: seed)
+}
+#Preview("Set up – signing in") {
+    var seed = OnboardingView.Seed()
+    seed.server = "files.example.org"
+    seed.summary = .init(version: "11.0.5", method: .both, reachable: [URL(string: "https://files.example.org")!])
+    seed.busy = true
+    return OnboardingView(model: PreviewData.empty(), seed: seed)
+}
+#Preview("Set up – done") {
+    var seed = OnboardingView.Seed()
+    seed.server = "files.example.org"
+    seed.summary = .init(version: "11.0.5", method: .both, reachable: [URL(string: "https://files.example.org")!])
+    seed.added = PreviewData.home
+    return OnboardingView(model: PreviewData.needsSetup(), seed: seed)
+}
 #Preview("Set up – sign in again") {
     let model = PreviewData.trouble()
     model.signInAccount = PreviewData.lapsed

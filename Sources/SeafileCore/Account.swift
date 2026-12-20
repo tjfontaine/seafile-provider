@@ -185,6 +185,9 @@ public actor SignInFlow {
         public var version: String
         public var method: Method
         public var reachable: [URL]
+        public init(version: String, method: Method, reachable: [URL]) {
+            self.version = version; self.method = method; self.reachable = reachable
+        }
     }
 
     let transport: any HTTPTransport
