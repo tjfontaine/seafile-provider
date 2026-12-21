@@ -10,8 +10,17 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if model.accounts.isEmpty {
-                Text("Seafile isn't set up yet.").font(.headline)
+                HStack(spacing: 12) {
+                    BrandBadge(size: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Welcome to Seafile").font(.headline)
+                        Text("Add a server to sync libraries in Finder.")
+                            .font(.callout).secondaryText()
+                    }
+                }
+                .padding(.vertical, 2)
                 Button("Set Up Seafile…") { fromMenu { model.showSignIn(nil) } }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier(A11yID.Menu.setUp)
             } else {
@@ -113,14 +122,17 @@ struct MenuView: View {
 struct ResultRow: View {
     let result: AppModel.SpaceResult
     let close: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(alignment: .top) {
+        let tint: StatusTint = result.level == .success ? .ok : .active
+        let color = tint.color(contrast)
+        HStack(alignment: .top, spacing: 8) {
             Label {
                 Text(result.text).font(.callout).fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: result.level == .success ? "checkmark.circle.fill" : "info.circle.fill")
-                    .tinted(result.level == .success ? .ok : .active)
+                    .tinted(tint)
             }
             .accessibilityIdentifier(A11yID.Menu.spaceResult)
             Spacer()
@@ -129,6 +141,12 @@ struct ResultRow: View {
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier(A11yID.Menu.spaceResultClose)
         }
+        .padding(10)
+        .background(color.mix(with: .clear, by: contrast == .increased ? 0.82 : 0.90), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(color.mix(with: .clear, by: contrast == .increased ? 0.55 : 0.82), lineWidth: 1)
+        )
     }
 }
 
@@ -138,13 +156,19 @@ struct ProblemRow: View {
     let problem: AppProblem
     let act: (SetupAction) -> Void
     let close: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top) {
-                Label(problem.message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(A11yID.Menu.lastError)
+        let color = StatusTint.attention.color(contrast)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Label {
+                    Text(problem.message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .tinted(.attention)
+                }
+                .accessibilityIdentifier(A11yID.Menu.lastError)
                 Spacer()
                 Button { close() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
@@ -155,6 +179,12 @@ struct ProblemRow: View {
                 Button(title) { act(a) }.accessibilityIdentifier(A11yID.Menu.lastErrorAction)
             }
         }
+        .padding(10)
+        .background(color.mix(with: .clear, by: contrast == .increased ? 0.82 : 0.90), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(color.mix(with: .clear, by: contrast == .increased ? 0.55 : 0.82), lineWidth: 1)
+        )
     }
 }
 

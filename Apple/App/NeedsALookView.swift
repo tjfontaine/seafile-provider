@@ -60,20 +60,28 @@ struct NeedsALookRow: View {
             .accessibilityIdentifier(A11yID.NeedsALook.itemAction(item.id, action: a.rawValue))
     }
 
+    private func isProminent(_ a: NeedsALookItem.Action) -> Bool {
+        a == .retry || a == .signIn
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: StatusPresentation.kindSymbol(item.kind))
-                // quiet kinds turn primary under Increase Contrast, like `.secondaryText()` (finding 149)
-                .tinted(item.kind == .uploadFailed || item.kind == .deleteRefused ? .attention : .quiet)
-                .frame(width: 20) // symbols differ in width; keep the text column aligned
-                .accessibilityHidden(true) // the reason sentence says it in words
+        HStack(alignment: .top, spacing: 12) {
+            StatusIconBadge(
+                symbol: StatusPresentation.kindSymbol(item.kind),
+                tint: item.kind == .uploadFailed || item.kind == .deleteRefused ? .attention : .quiet,
+                size: 34
+            )
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
                 // library and parent folder; none when it would repeat the title. The full path is the tooltip.
                 if let location = StatusPresentation.lookLocation(item, accountName: accountName) {
-                    Text(location).font(.caption).secondaryText()
-                        .help(item.locationLine(accountName: accountName))
-                        .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder").font(.caption2).accessibilityHidden(true)
+                        Text(location).font(.caption)
+                            .accessibilityIdentifier(A11yID.NeedsALook.itemLocation(item.id))
+                    }
+                    .secondaryText()
+                    .help(item.locationLine(accountName: accountName))
                 }
                 Text(item.headline).font(.callout).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier(A11yID.NeedsALook.itemHeadline(item.id))
@@ -84,7 +92,11 @@ struct NeedsALookRow: View {
                 }
                 HStack {
                     if let first = item.actions.first {
-                        actionButton(first).buttonStyle(.bordered)
+                        if isProminent(first) {
+                            actionButton(first).buttonStyle(.borderedProminent)
+                        } else {
+                            actionButton(first).buttonStyle(.bordered)
+                        }
                     }
                     // one action: no empty "⋯" menu (Review Focus 4)
                     if item.actions.count > 1 {

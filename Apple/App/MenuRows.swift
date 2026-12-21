@@ -7,13 +7,10 @@ struct MenuHeader: View {
     let state: MenuBarState
     let title: String
     let detail: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: state.panelSymbol).font(.title2).tinted(state.tint)
-                .frame(width: 28)
-                .symbolEffect(.rotate, isActive: state == .syncing && !reduceMotion)
+        HStack(alignment: .center, spacing: 12) {
+            StatusIconBadge(symbol: state.panelSymbol, tint: state.tint, size: 34, rotating: state == .syncing)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
                 if let detail { Text(detail).font(.callout).secondaryText() }
@@ -38,13 +35,13 @@ struct AccountRow: View {
         let state = StatusPresentation.accountState(snap, signedOut: signedOut)
         let notices = model.notices[account.id] ?? []
         let name = account.displayName
-        HStack(alignment: .top, spacing: 8) {
-            // one column for every shape, so the names line up
-            // a check only when synced: no status yet is a clock, paused a pause
-            Image(systemName: StatusPresentation.rowSymbol(snap, signedOut: signedOut))
-                .tinted(StatusPresentation.rowTint(snap, signedOut: signedOut))
-                .frame(width: 20)
-                .accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 10) {
+            AccountAvatar(
+                name: name,
+                symbol: StatusPresentation.rowSymbol(snap, signedOut: signedOut),
+                tint: StatusPresentation.rowTint(snap, signedOut: signedOut),
+                size: 32
+            )
             VStack(alignment: .leading, spacing: 2) {
                 // name and status read as one element, "My Files, Up to date" (finding 158)
                 VStack(alignment: .leading, spacing: 2) {

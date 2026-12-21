@@ -77,9 +77,30 @@ struct OnboardingView: View {
 
     var body: some View {
         Form {
-            if let a = again {
-                Text("Sign in again to “\(a.displayName)”").font(.headline)
-                    .accessibilityIdentifier(A11yID.Onboarding.signInAgain(a.id))
+            if added == nil {
+                Section {
+                    HStack(spacing: 14) {
+                        #if os(iOS)
+                        BrandBadge(size: 52)
+                        #else
+                        BrandBadge(size: 40)
+                        #endif
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let a = again {
+                                Text("Sign in again to “\(a.displayName)”")
+                                    .font(.headline)
+                                    .accessibilityIdentifier(A11yID.Onboarding.signInAgain(a.id))
+                            } else {
+                                Text("Connect to Seafile")
+                                    .font(.title3.bold())
+                            }
+                            Text("Sync your libraries directly in \(HostPlatform.current.fileAppName).")
+                                .font(.callout)
+                                .secondaryText()
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
             }
             Section {
                 TextField("Server address", text: $server, prompt: Text("files.example.org"))
@@ -89,12 +110,28 @@ struct OnboardingView: View {
                     .disabled(again != nil || summary != nil) // signing in again is for this account only (finding 90)
                 if summary == nil {
                     HStack {
-                        Spacer()
                         if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
+                        Spacer()
+                        #if os(iOS)
+                        Button {
+                            run { await check() }
+                        } label: {
+                            Text("Continue")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(server.isEmpty || busy)
+                        .accessibilityIdentifier(A11yID.Onboarding.checkServer)
+                        #else
                         Button("Continue") { run { await check() } }
+                            .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                             .disabled(server.isEmpty || busy)
                             .accessibilityIdentifier(A11yID.Onboarding.checkServer)
+                        #endif
                     }
                 }
                 problemRow(.server)
@@ -161,16 +198,44 @@ struct OnboardingView: View {
                         Spacer()
                         if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
                         if s.method != .sso {
+                            #if os(iOS)
+                            Button {
+                                run { await signIn(sso: false) }
+                            } label: {
+                                Text("Sign In")
+                                    .fontWeight(.semibold)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(!canSignIn)
+                            .accessibilityIdentifier(A11yID.Onboarding.signIn)
+                            #else
                             Button("Sign In") { run { await signIn(sso: false) } }
+                                .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
                                 .disabled(!canSignIn)
                                 .accessibilityIdentifier(A11yID.Onboarding.signIn)
+                            #endif
                         }
                     }
                 }
             }
             if let a = added {
                 // after sign-in: the steps that are still the person's (findings 72, 73, 76)
+                Section {
+                    VStack(spacing: 10) {
+                        StatusIconBadge(symbol: "checkmark.circle.fill", tint: .ok, size: 52)
+                        Text("You’re all set")
+                            .font(.title3.bold())
+                        Text(a.displayName)
+                            .font(.callout)
+                            .secondaryText()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
                 Section("Finish Setting Up") {
                     #if os(macOS) || os(Linux)
                     VStack(alignment: .leading, spacing: 2) {
