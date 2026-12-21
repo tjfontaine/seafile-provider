@@ -164,6 +164,7 @@ struct AccountAvatar: View {
     let symbol: String
     let tint: StatusTint
     var size: CGFloat = 36
+    var selected: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     private static let palette: [Color] = [
@@ -190,6 +191,7 @@ struct AccountAvatar: View {
     }
 
     private var ringColor: Color {
+        if selected { return .accentColor }
         #if os(iOS)
         return Color(.secondarySystemGroupedBackground)
         #else
@@ -203,13 +205,18 @@ struct AccountAvatar: View {
         ZStack(alignment: .bottomTrailing) {
             ZStack {
                 Circle()
-                    .fill(accentColor.mix(with: .clear, by: contrast == .increased ? 0.74 : 0.84))
-                if contrast == .increased {
-                    Circle().strokeBorder(accentColor.mix(with: .clear, by: 0.45), lineWidth: 1)
+                    .fill(selected
+                          ? Color.white.mix(with: .clear, by: 0.76)
+                          : accentColor.mix(with: .clear, by: contrast == .increased ? 0.74 : 0.84))
+                if contrast == .increased || selected {
+                    Circle().strokeBorder(
+                        selected ? Color.white.mix(with: .clear, by: 0.55) : accentColor.mix(with: .clear, by: 0.45),
+                        lineWidth: 1
+                    )
                 }
                 Text(initial)
                     .font(.system(size: size * 0.44, weight: .bold, design: .rounded))
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(selected ? .white : accentColor)
             }
             .frame(width: size, height: size)
 
@@ -217,7 +224,7 @@ struct AccountAvatar: View {
                 Circle().fill(ringColor)
                 Image(systemName: symbol)
                     .font(.system(size: dotSize * 0.72, weight: .bold))
-                    .foregroundStyle(statusColor)
+                    .foregroundStyle(selected ? .white : statusColor)
             }
             .frame(width: dotSize, height: dotSize)
             .offset(x: 2, y: 2)

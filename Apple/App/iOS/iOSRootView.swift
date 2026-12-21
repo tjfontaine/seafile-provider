@@ -205,9 +205,13 @@ private struct iOSAccountsTab: View {
                 Section("Accounts") {
                     ForEach(model.accounts) { account in
                         Group {
-                            if selection != nil {
-                                iOSAccountRow(model: model, account: account)
-                                    .tag(account.id)
+                            if let selection {
+                                iOSAccountRow(
+                                    model: model,
+                                    account: account,
+                                    isSelected: selection.wrappedValue == account.id
+                                )
+                                .tag(account.id)
                             } else {
                                 NavigationLink {
                                     AccountDetail(model: model, account: account, remove: { accountToRemove = account })
@@ -311,8 +315,10 @@ private struct iOSWelcomeEmptyView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 12)
+        .frame(maxWidth: 460)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 20)
     }
 
     private func featureRow(symbol: String, tint: StatusTint, title: String, detail: String) -> some View {
@@ -392,6 +398,7 @@ private struct iOSStatusHeader: View {
 private struct iOSAccountRow: View {
     let model: AppModel
     let account: AccountConfig
+    var isSelected: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var snap: StatusSnapshot? { model.status[account.id] }
@@ -412,27 +419,42 @@ private struct iOSAccountRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 12) {
-                AccountAvatar(name: account.displayName, symbol: rowSymbol, tint: rowTint, size: 40)
+                AccountAvatar(name: account.displayName, symbol: rowSymbol, tint: rowTint, size: 40, selected: isSelected)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(account.displayName).font(.headline).lineLimit(1)
-                    Text(AccountRowText.caption(account)).font(.caption).secondaryText().lineLimit(1)
+                    Text(account.displayName)
+                        .font(.headline)
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .lineLimit(1)
+                    Text(AccountRowText.caption(account))
+                        .font(.caption)
+                        .foregroundStyle(isSelected ? Color.white.mix(with: .clear, by: 0.16) : (contrast == .increased ? Color.primary : Color.secondary))
+                        .lineLimit(1)
                     HStack(spacing: 5) {
                         if isBusy {
                             ProgressView()
                                 .controlSize(.mini)
+                                .tint(isSelected ? .white : nil)
                                 .accessibilityLabel("Syncing")
                         }
                         Text(statusBadgeText)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(rowTint.color(contrast))
+                            .foregroundStyle(isSelected ? .white : rowTint.color(contrast))
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(rowTint.color(contrast).opacity(contrast == .increased ? 0.22 : 0.12), in: Capsule())
+                    .background(
+                        isSelected
+                            ? Color.white.mix(with: .clear, by: 0.78)
+                            : rowTint.color(contrast).mix(with: .clear, by: contrast == .increased ? 0.78 : 0.88),
+                        in: Capsule()
+                    )
                     if let freeing = model.freeingSpace[account.id] {
-                        Text(freeing).font(.caption).secondaryText().lineLimit(2)
+                        Text(freeing)
+                            .font(.caption)
+                            .foregroundStyle(isSelected ? Color.white.mix(with: .clear, by: 0.16) : (contrast == .increased ? Color.primary : Color.secondary))
+                            .lineLimit(2)
                     }
                 }
                 Spacer(minLength: 0)
@@ -440,7 +462,7 @@ private struct iOSAccountRow: View {
             ForEach(model.notices[account.id] ?? [], id: \.message) { notice in
                 Label(notice.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isSelected ? .white : .orange)
             }
         }
         .padding(.vertical, 3)
