@@ -94,6 +94,7 @@ struct EncryptedLibraryUnlockView: View {
     }
 }
 
+#if DEBUG
 #Preview("Unlock Encrypted Library") {
     EncryptedLibraryUnlockView(
         model: PreviewData.typical(),
@@ -101,3 +102,4 @@ struct EncryptedLibraryUnlockView: View {
         library: Library(id: RepoID("6d0e9c3a-5fc3-4743-abba-b10ad6bbd97c")!, name: "Tax Records", type: "repo", permission: "rw", encrypted: true)
     )
 }
+#endif
