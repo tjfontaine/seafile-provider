@@ -29,7 +29,7 @@ final class AppModel {
     let imports: ImportController
     #endif
     #if os(iOS)
-    enum iOSTab: Hashable { case accounts, needsALook, settings }
+    enum iOSTab: Hashable { case accounts, activity, needsALook, settings }
     var selectedTab: iOSTab = .accounts
     var showOnboardingSheet = false
     var showDiagnosticsSheet = false

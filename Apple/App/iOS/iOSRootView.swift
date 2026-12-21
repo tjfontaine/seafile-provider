@@ -3,10 +3,20 @@ struct iOSRootView: View {
     @Bindable var model: AppModel
 
     var body: some View {
+        let activity = ActivityModel.build(
+            accounts: model.accounts,
+            status: model.status,
+            uploadLines: model.uploads.lines,
+            freeingSpace: model.freeingSpace
+        )
         TabView(selection: $model.selectedTab) {
             Tab("Accounts", systemImage: "externaldrive", value: AppModel.iOSTab.accounts) {
                 iOSAccountsTab(model: model)
             }
+            Tab("Activity", systemImage: "arrow.up.arrow.down.circle", value: AppModel.iOSTab.activity) {
+                iOSActivityView(model: model)
+            }
+            .badge(activity.activeCount)
             Tab("Needs a Look", systemImage: "exclamationmark.triangle", value: AppModel.iOSTab.needsALook) {
                 NavigationStack {
                     NeedsALookView(model: model)
