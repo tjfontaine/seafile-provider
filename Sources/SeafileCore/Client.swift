@@ -87,10 +87,7 @@ public struct Library: Sendable, Equatable {
         if let s = o["mtime"] as? String, let n = Int64(s), n > 0 { return n }
         for k in ["last_modified", "modified"] {
             guard let s = o[k] as? String else { continue }
-            let f = ISO8601DateFormatter()
-            if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970) }
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970) }
+            if let d = ISO8601DateFormatter.seafileParse(s) { return Int64(d.timeIntervalSince1970) }
         }
         return nil
     }

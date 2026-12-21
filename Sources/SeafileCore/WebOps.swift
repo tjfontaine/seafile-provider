@@ -209,7 +209,7 @@ extension SeafileClient {
         var fields = [("parent_dir", dir), ("file_name", name), ("file_size", String(hashed.size)),
                       ("blockids", String(decoding: try JSONSerialization.data(withJSONObject: hashed.blockIDs.map(\.hex)), as: UTF8.self)),
                       ("commitonly", "1"), ("replace", replace ? "1" : "0")]
-        if let mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: mtime))) }
+        if let mtime { fields.append(("last_modify", ISO8601DateFormatter.seafileFormat(mtime))) }
         let (body, ct) = Multipart.encode(fields: fields, file: nil)
         var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "ret-json", value: "1")]

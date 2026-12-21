@@ -154,12 +154,16 @@ extension SeafileClient {
 }
 
 extension ISO8601DateFormatter {
+    private static let parseWithFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let parsePlain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    /// Allocation-free, `Sendable` ISO-8601 parser accepting both fractional and whole seconds.
     static func seafileParse(_ string: String) -> Date? {
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFrac.date(from: string) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: string)
+        (try? parseWithFractional.parse(string)) ?? (try? parsePlain.parse(string))
+    }
+
+    /// Allocation-free, `Sendable` ISO-8601 formatter matching `ISO8601DateFormatter().string(from:)`.
+    static func seafileFormat(_ date: Date) -> String {
+        parsePlain.format(date)
     }
 }

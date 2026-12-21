@@ -111,7 +111,7 @@ extension SeafileClient {
         if view == nil {
             var o: [String: Any] = ["parent_dir": dir, "file_name": name, "size": source.size]
             if let expected { o["expected_file_id"] = expected.hex } else { o["replace"] = false }
-            if let m = options.mtime { o["last_modify"] = ISO8601DateFormatter().string(from: m) }
+            if let m = options.mtime { o["last_modify"] = ISO8601DateFormatter.seafileFormat(m) }
             let r = try await session("POST", url, id: nil, headers: ["Content-Type": "application/json"],
                                       body: try JSONSerialization.data(withJSONObject: o))
             guard let v = UploadSessionView(try json(r) as? [String: Any]) else { throw SeafileError.corrupt("no upload session id") }

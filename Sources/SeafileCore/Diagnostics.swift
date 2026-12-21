@@ -57,22 +57,16 @@ public enum Redact {
         "\"password\":\"", "\"password\": \"", "jwt_token\":\"", "jwt_token\": \"",
     ]
 
-    /// Link paths whose next component is a bearer token.
-    static let linkToken = try! NSRegularExpression(
-        pattern: #"/(?:seafhttp/(?:upload-api|update-api|upload-blks-api|upload-aj|update-aj|files|zip)|client-sso-link)/([^/?#\s"'&<>]+)"#)
-
     public static func text(_ s: String) -> String {
         var out = s
         // link tokens first (they contain no spaces, so the prefix pass would not see them)
-        let ns = out as NSString
-        var pieces: [(NSRange, String)] = []
-        for m in linkToken.matches(in: out, range: NSRange(location: 0, length: ns.length)) where m.range(at: 1).location != NSNotFound {
-            pieces.append((m.range(at: 1), marker))
-        }
-        if !pieces.isEmpty {
-            let mutable = NSMutableString(string: out)
-            for (r, rep) in pieces.reversed() { mutable.replaceCharacters(in: r, with: rep) }
-            out = mutable as String
+        // Compile-time checked regex literal (kept local because `Regex` is not `Sendable` in Swift 6).
+        let linkToken = /\/(?:seafhttp\/(?:upload-api|update-api|upload-blks-api|upload-aj|update-aj|files|zip)|client-sso-link)\/([^\/?#\s"'&<>]+)/
+        let matches = out.matches(of: linkToken)
+        if !matches.isEmpty {
+            for m in matches.reversed() {
+                out.replaceSubrange(m.output.1.startIndex..<m.output.1.endIndex, with: marker)
+            }
         }
         for prefix in prefixes {
             var from = out.startIndex

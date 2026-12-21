@@ -174,7 +174,7 @@ extension SeafileClient {
             // Read by the expected_file_id extension (409 on mismatch); a stock server ignores unknown form fields.
             fields.append(("expected_file_id", (options.probeExpectedFileID ?? expected).hex))
         }
-        if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
+        if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter.seafileFormat(m))) }
         // Encrypted libraries must never send plaintext to the server upload-api: always encrypt client-side
         // and upload through the block protocol.
         if let crypt = repoCrypt(repo) {

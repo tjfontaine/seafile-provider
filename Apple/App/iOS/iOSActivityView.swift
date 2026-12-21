@@ -114,11 +114,11 @@ struct iOSActivityView: View {
                                         }
                                         HStack(spacing: 5) {
                                             Circle()
-                                                .fill(summary.pushConnected ? Color.green : Color.secondary.opacity(0.6))
+                                                .fill(summary.pushConnected ? Color.green : Color.primary.mix(with: .clear, by: 0.4))
                                                 .frame(width: 6, height: 6)
                                             Text(summary.pushConnected ? "Live push" : "Periodic")
                                                 .font(.caption2.weight(.medium))
-                                                .foregroundStyle(summary.pushConnected ? Color.green : Color.secondary)
+                                                .foregroundStyle(summary.pushConnected ? Color.green : Color.primary.mix(with: .clear, by: 0.35))
                                         }
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)

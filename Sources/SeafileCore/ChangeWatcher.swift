@@ -78,8 +78,24 @@ public enum NotificationMessage: Equatable, Sendable {
     }
 
     public static func subscribe(_ repos: [(RepoID, String)]) -> String {
-        let content: [String: Any] = ["repos": repos.map { ["id": $0.0.value, "jwt_token": $0.1] }]
-        let d = try! JSONSerialization.data(withJSONObject: ["type": "subscribe", "content": content], options: [.sortedKeys])
+        struct Entry: Encodable {
+            let id: String
+            let jwt_token: String
+        }
+        struct Content: Encodable {
+            let repos: [Entry]
+        }
+        struct Payload: Encodable {
+            let type: String
+            let content: Content
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let payload = Payload(
+            type: "subscribe",
+            content: Content(repos: repos.map { Entry(id: $0.0.value, jwt_token: $0.1) })
+        )
+        guard let d = try? encoder.encode(payload) else { return "{}" }
         return String(decoding: d, as: UTF8.self)
     }
 }
@@ -129,7 +145,7 @@ public actor ChangeWatcher {
     /// The line for a poll wait: the wait, why, and when the next poll is.
     static func pollLine(_ delay: Duration, push: Bool, failures: Int, now: Date = Date()) -> String {
         let secs = Int(delay.components.seconds)
-        let next = ISO8601DateFormatter().string(from: now.addingTimeInterval(TimeInterval(secs)))
+        let next = ISO8601DateFormatter.seafileFormat(now.addingTimeInterval(TimeInterval(secs)))
         let why = push ? "push connected" : failures == 0 ? "polling" : "\(failures) failed poll(s) in a row"
         return "poll interval \(secs)s (\(why)); next poll \(next)"
     }
