@@ -216,3 +216,4 @@ usernotifications/unnotificationsettings
 usernotifications/unauthorizationstatus
 fileprovider/nsfileprovidermanager/evictitem(identifier:completionhandler:)
 fileprovider/nsfileprovidermanager/getidentifierforuservisiblefile(at:completionhandler:)
+swiftui/view/layoutpriority(_:)

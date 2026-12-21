@@ -364,6 +364,11 @@ import Testing
         #expect(t.reason == "kept 5 items set to Keep Downloaded, 1 item macOS wouldn't free")
         // tried again and gone now: freed
         #expect(EvictionSummary.folderItems(own: own, inner: inner, again: .freed) == inner + [.freed])
+        // Mac results for 6eac60c: the folder's 256 came with the five pinned items inside it; no second try,
+        // the folder counted by its items (freed: 50, pinned: 5 of 55)
+        let withPins: [O] = Array(repeating: .freedKeepingPinned(1), count: 5) + Array(repeating: .freed, count: 3)
+        #expect(!EvictionSummary.folderNeedsAgain(own: own, inner: withPins))
+        #expect(EvictionSummary.Tally.of(EvictionSummary.folderItems(own: own, inner: withPins, again: nil)) == EvictionSummary.Tally(freed: 3, pinned: 5))
         // its items explain the refusal: not counted twice
         #expect(!EvictionSummary.folderNeedsAgain(own: own, inner: [.freed, .busy]))
         #expect(EvictionSummary.folderItems(own: own, inner: [.freed, .busy], again: nil) == [.freed, .busy])

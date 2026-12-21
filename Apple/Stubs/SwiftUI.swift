@@ -242,6 +242,7 @@ extension View {
     public func frame(minWidth: CGFloat? = nil, idealWidth: CGFloat? = nil, maxWidth: CGFloat? = nil, minHeight: CGFloat? = nil,
                       idealHeight: CGFloat? = nil, maxHeight: CGFloat? = nil, alignment: Alignment = .center) -> StubView { StubView() }
     public func disabled(_ disabled: Bool) -> StubView { StubView() }
+    public func layoutPriority(_ value: Double) -> StubView { StubView() }
     public func onAppear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
     public func onDisappear(perform action: (() -> Void)? = nil) -> StubView { StubView() }
     public func fixedSize(horizontal: Bool, vertical: Bool) -> StubView { StubView() }

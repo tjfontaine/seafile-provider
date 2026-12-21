@@ -88,8 +88,11 @@ struct AccountRow: View {
                 // trailing button instead
                 ForEach(notices.filter { $0.step != .signIn }, id: \.message) { n in
                     let short = StatusPresentation.notice(n.step)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    // the words on their own line and the button under them: side by side, the words were
+                    // squeezed to two or three letters a line (a Mac check of 6eac60c: "Tu / rn / on")
+                    VStack(alignment: .leading, spacing: 4) {
                         Label(short.label, systemImage: short.symbol).font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .help(n.message)
                             .accessibilityHint(n.message)
@@ -105,6 +108,7 @@ struct AccountRow: View {
                     }
                 }
             }
+            .layoutPriority(1) // the words take the width before the trailing buttons do
             Spacer(minLength: 4)
             // the row's words already say "Syncing"
             if state == .syncing { ProgressView().controlSize(.small).accessibilityHidden(true) }

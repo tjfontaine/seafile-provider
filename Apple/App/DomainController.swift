@@ -327,6 +327,11 @@ enum DomainController {
                 let again = EvictionSummary.folderNeedsAgain(own: o, inner: inner) ? await evictOnce(cid, m) : nil
                 if let again {
                     log.notice("free up space: folder \(cid.rawValue, privacy: .public) \(again == .freed ? "freed on the second try" : "still refused on the second try", privacy: .public)")
+                } else if !o.freedSomething {
+                    // 6eac60c on a trial Mac: the folder's 256 came from the pinned items inside it; they
+                    // are counted, so the folder isn't again (and isn't tried again: they stay pinned)
+                    let t = EvictionSummary.Tally.of(inner)
+                    log.notice("free up space: folder \(cid.rawValue, privacy: .public) refused because of \(t.kept, privacy: .public) kept item(s) inside it (\(t.pinned, privacy: .public) pinned); counted by them, not tried again")
                 }
                 out += EvictionSummary.folderItems(own: o, inner: inner, again: again)
             } else {

@@ -1056,10 +1056,25 @@ the system (`ExtensionHealth`, tested):
   whatever its last status file said. The header shows the same line ("1 account not syncing: …" when only
   some accounts are off), ahead of "N items need a look", and the icon shows can't-sync. It clears at the
   next check after the extension is back, within 30 s.
+- **What the Mac check showed (6eac60c).** Turned off in System Settings, the domain list's
+  `userEnabled` went false and was seen within a minute. The root-folder probe never failed, so it
+  produced no "missing" line. The unregistered state couldn't be reproduced with `pluginkit -r` or
+  `lsregister -u`; it seems to come only from deleting the registered build's copy in the middle of an
+  install. Whether the probe sees it is unknown. Kept for it are the probe and Free Up Space's
+  -2001/-2014 handling.
 - **Free Up Space** stops at the first library refused that way. It shows the one sentence above as its
-  problem, with Open System Settings, instead of a reason per library.
+  problem, with Open System Settings, instead of a reason per library. With the extension only turned
+  off, it still works: `evictItem` goes through NSFileProviderManager, which doesn't need the domain
+  `userEnabled` (the app's `manager(_:)` doesn't check it), so it frees as usual.
 - A library or folder freed when it is evicted again logs "freed on the second try". A folder that is still
-  refused logs "still refused on the second try".
+  refused logs "still refused on the second try". A refused folder with kept items inside (pins) isn't
+  tried again: its refusal is counted through those items, and the log says "refused because of N kept
+  item(s) inside it". That was L144's top-level folder in 980115f and 6eac60c. Its 256 came with the five
+  pinned items under it, so the tally of 50 freed and 5 pinned was right, and no retry ran.
+- **Notice layout.** A notice's words sit on their own line with the button under them, and the
+  account's text column takes the width before the trailing buttons. Side by side, the words were squeezed
+  to two or three letters a line (6eac60c). There is no SwiftUI layout test on Linux; the Mac check covers
+  it.
 
 ## Updates
 

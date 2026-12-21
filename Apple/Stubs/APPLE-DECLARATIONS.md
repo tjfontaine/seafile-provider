@@ -6164,3 +6164,12 @@ func evictItem(identifier itemIdentifier: NSFileProviderItemIdentifier) async th
 class func getIdentifierForUserVisibleFile(at url: URL, completionHandler: @escaping @Sendable (NSFileProviderItemIdentifier?, NSFileProviderDomainIdentifier?, (any Error)?) -> Void)
 class func identifierForUserVisibleFile(at url: URL) async throws -> (NSFileProviderItemIdentifier, NSFileProviderDomainIdentifier)
 ```
+
+## layoutPriority(_:)
+
+`swiftui/view/layoutpriority(_:)` · Mac Catalyst 13.0+, macOS 10.15+
+
+```swift
+nonisolated func layoutPriority(_ value: Double) -> some View
+
+```
