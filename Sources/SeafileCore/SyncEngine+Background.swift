@@ -300,7 +300,7 @@ extension SyncEngine {
         let name = newName ?? oldName
         if NameRules.isJunk(name) { throw EngineError.notAllowed(NameRules.junkRenameRefusal) }
         let (repo, path) = try self.path(in: parent, name: name)
-        try checkWritable(repo)
+        try await checkWritable(repo)
         var expected: ObjectID?
         if let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
         await takeBackFromApp(w.opID)

@@ -156,7 +156,7 @@ extension SyncEngine {
     /// use again (the server's restore would overwrite it).
     public func putBack(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
         guard var t = trashedRecord(id) else { throw EngineError.noSuchItem(id) }
-        try checkWritable(t.repo)
+        try await checkWritable(t.repo)
         if try await client.dirent(t.repo, path: t.path) != nil { throw EngineError.nameTaken }
         if t.commitID == nil {
             let e = try await client.trash(t.repo, path: t.parentDir)

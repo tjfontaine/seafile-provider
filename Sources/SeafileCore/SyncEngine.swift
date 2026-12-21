@@ -367,7 +367,10 @@ public actor SyncEngine {
         if isTrashed(id) || trashKid(id) != nil { return try await trashedChildren(of: id) } // finding 171
         if let repo = id.libraryRepo {
             guard let l = libraries[repo] else { throw EngineError.noSuchItem(id) }
-            if l.encrypted && !unlockedEncryptedRepos.contains(repo) { throw EngineError.encryptedLibrary }
+            if l.encrypted {
+            let unlocked = await isEncryptedUnlocked(repo)
+            if !unlocked { throw EngineError.encryptedLibrary }
+        }
             if try await store.anchor(repo) == nil { try await listFirst(repo, path: "/") }
         } else if let r = map.record(id), r.entry.isDirectory, try await store.anchor(r.repo) == nil {
             try await listFirst(r.repo, path: r.path)
@@ -620,8 +623,19 @@ public actor SyncEngine {
         }
     }
 
+    /// Re-checks Keychain/client lock state live and updates `unlockedEncryptedRepos`.
+    private func isEncryptedUnlocked(_ repo: RepoID) async -> Bool {
+        let unlocked = await client.repoCrypt(repo) != nil
+        if unlocked { unlockedEncryptedRepos.insert(repo) } else { unlockedEncryptedRepos.remove(repo) }
+        return unlocked
+    }
+
     func runSync(_ repo: RepoID) async throws -> Int {
-        guard let lib = libraries[repo], !lib.encrypted || unlockedEncryptedRepos.contains(repo) else { return 0 }
+        guard let lib = libraries[repo] else { return 0 }
+        if lib.encrypted {
+            let unlocked = await isEncryptedUnlocked(repo)
+            guard unlocked else { return 0 }
+        }
         let known = try await store.anchor(repo)
         let started = Date()
         // where the first full sync starts from: what the quick listing showed, as it was before the head
@@ -1059,11 +1073,14 @@ public actor SyncEngine {
         return (p.repo, p.path + "/" + name)
     }
 
-    func checkWritable(_ repo: RepoID) throws {
+    func checkWritable(_ repo: RepoID) async throws {
         guard let l = libraries[repo] else { throw EngineError.noSuchItem(.library(repo)) }
         if l.isReadOnly { throw EngineError.notAllowed("\(l.name) is read-only") }
         if isReadOnly(l) { throw EngineError.notAllowed(Self.sharedReadOnly(l.name)) }
-        if l.encrypted && !unlockedEncryptedRepos.contains(repo) { throw EngineError.encryptedLibrary }
+        if l.encrypted {
+            let unlocked = await isEncryptedUnlocked(repo)
+            if !unlocked { throw EngineError.encryptedLibrary }
+        }
     }
 
     static let openStates: [JournalEntry.State] = [.pending, .sent, .failed]
@@ -1516,7 +1533,7 @@ public actor SyncEngine {
             throw EngineError.notAllowed(RootContainer.addRefusal)
         }
         let (repo, path) = try path(in: parent, name: name)
-        try checkWritable(repo)
+        try await checkWritable(repo)
         let id = ItemID.mint()
         var expected: ObjectID?
         if !isDirectory, let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
@@ -1775,7 +1792,7 @@ public actor SyncEngine {
         try await waitForEarly(id)
         if await junkWrite(id, "edit") { throw EngineError.excludedFromSync } // P0
         let r = try record(id)
-        try checkWritable(r.repo)
+        try await checkWritable(r.repo)
         if r.entry.isDirectory, PackageTree.isPackage(stagedFile) {
             // a package edited (TextEdit saving an .rtfd): its tree goes to the folder, what it no longer
             // has to the library trash (finding 250)
@@ -1901,7 +1918,7 @@ public actor SyncEngine {
             throw error
         }
         let r = try record(id)
-        try checkWritable(r.repo)
+        try await checkWritable(r.repo)
         if let twin = caseTwin(of: r), nfc(newName) != nfc(r.name) || toParent != r.parent,
            Self.looksLikeCollisionRename(newName, of: r.name, twin: twin.name) {
             // The Mac's disk ignores case, the server doesn't (finding 196). A rename that only makes room
@@ -1933,7 +1950,7 @@ public actor SyncEngine {
     /// name changed. The item and everything below it keep their ids (review finding 42). A lost answer is
     /// settled by looking: gone from the source and present at the target means it happened.
     func moveAcross(_ r: ItemRecord, toRepo: RepoID, target: String) async throws -> ProviderItem {
-        try checkWritable(toRepo)
+        try await checkWritable(toRepo)
         if r.dirty { throw EngineError.notAllowed("\(r.name) has changes not yet uploaded; try again when they are") }
         let (tdir, tname) = OperationExecutor.split(target)
         // the target library up to date first, so the commits our move makes can be recognised after
@@ -1999,7 +2016,7 @@ public actor SyncEngine {
                                   public: "delete of \(id.raw) inside a package not sent (the package is one document)")
             return true
         }
-        try checkWritable(r.repo)
+        try await checkWritable(r.repo)
         let base = r.entry.isDirectory ? nil : (base0.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? ObjectID(r.entry.id))
         if r.entry.isDirectory { try await settleInside(r) }
         let e = JournalEntry(kind: .delete, itemID: id, repo: r.repo, path: r.path, baseFileID: base)
