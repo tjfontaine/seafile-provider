@@ -12,6 +12,8 @@ final class ActionViewController: FPUIActionExtensionViewController {
     enum Action {
         static var openInBrowser: String { AppGroup.bundlePrefix + ".action.open-in-browser" }
         static var explainCopy: String { AppGroup.bundlePrefix + ".action.explain-copy" }
+        static var shareLink: String { AppGroup.bundlePrefix + ".action.share-link" }
+        static var versionHistory: String { AppGroup.bundlePrefix + ".action.version-history" }
     }
 
     nonisolated static let log = Logger(subsystem: AppGroup.bundlePrefix, category: "actions")
@@ -81,6 +83,24 @@ final class ActionViewController: FPUIActionExtensionViewController {
             Task { @MainActor in
                 let id = await Self.ourID(first, domain: accountID) ?? ids.first
                 self.explainCopy(accountID: accountID, id: id)
+            }
+        case Action.shareLink:
+            let first = itemIdentifiers.first
+            model.mode = .shareLink
+            model.show("Share Link", "", failed: false, working: true)
+            model.mode = .shareLink
+            Task { @MainActor in
+                let id = await Self.ourID(first, domain: accountID) ?? ids.first
+                await self.loadShareLinks(accountID: accountID, id: id)
+            }
+        case Action.versionHistory:
+            let first = itemIdentifiers.first
+            model.mode = .versionHistory
+            model.show("Version History", "", failed: false, working: true)
+            model.mode = .versionHistory
+            Task { @MainActor in
+                let id = await Self.ourID(first, domain: accountID) ?? ids.first
+                await self.loadVersionHistory(accountID: accountID, id: id)
             }
         default:
             Self.log.error("action: unknown action")
@@ -153,6 +173,111 @@ final class ActionViewController: FPUIActionExtensionViewController {
             model.show("Kept both versions", KeptCopies.explanation(copyName: (copy as NSString).lastPathComponent, originalName: look.fileName), failed: false)
         } else {
             model.show("Kept both versions", KeptCopies.unmatched, failed: false)
+        }
+    }
+
+    private func authenticatedClient(accountID: String) -> (AccountConfig, SeafileClient)? {
+        guard let account = try? AppGroup.extensionAccounts.account(accountID) else { return nil }
+        let credentials = KeychainCredentialStore()
+        guard let token = try? credentials.read(account.credentialKey), !token.isEmpty else { return nil }
+        return (account, account.makeClient(transport: URLSessionTransport(), token: token, credentials: credentials))
+    }
+
+    private func loadShareLinks(accountID: String, id: ItemID?) async {
+        let db = AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path
+        guard case .success(let target) = ActionLink.resolveTarget(stateDB: db, id: id) else {
+            model.show("Can't share this item", ActionSheetText.linkFailure(.notFound), failed: true)
+            return
+        }
+        guard let (_, client) = authenticatedClient(accountID: accountID) else {
+            model.show(ActionSheetText.signedOutTitle, ActionSheetText.signedOutMessage, failed: false,
+                       signInURL: ActionSheetText.signInURL(accountID: accountID))
+            return
+        }
+        model.mode = .shareLink
+        model.title = "Share “\(target.name)”"
+        model.itemName = target.name
+        model.message = ""
+        model.working = true
+        model.createShareLink = { [weak self] in
+            guard let self else { return }
+            self.model.working = true
+            self.model.message = ""
+            do {
+                let opts = ShareLinkOptions(
+                    password: self.model.useSharePassword ? self.model.sharePassword : nil,
+                    expireDays: self.model.expireDays,
+                    permissions: ShareLinkPermissions(canEdit: false, canDownload: self.model.allowDownload, canUpload: false)
+                )
+                let info = try await client.createShareLink(repo: target.repo, path: target.path, options: opts)
+                self.model.shareLinks = [info]
+                PlatformClipboard.copy(info.link.absoluteString)
+                self.model.copiedToken = info.token
+                self.model.message = "Share link created and copied to the clipboard."
+            } catch {
+                self.model.message = "Couldn't create share link: \(Redact.code(error))"
+            }
+            self.model.working = false
+        }
+        model.deleteShareLink = { [weak self] info in
+            guard let self else { return }
+            self.model.working = true
+            do {
+                try await client.deleteShareLink(token: info.token)
+                self.model.shareLinks.removeAll { $0.token == info.token }
+                self.model.message = "Share link deleted."
+            } catch {
+                self.model.message = "Couldn't delete share link: \(Redact.code(error))"
+            }
+            self.model.working = false
+        }
+        do {
+            model.shareLinks = try await client.listShareLinks(repo: target.repo, path: target.path)
+            model.working = false
+        } catch {
+            model.working = false
+            model.message = "Couldn't load share links: \(Redact.code(error))"
+        }
+    }
+
+    private func loadVersionHistory(accountID: String, id: ItemID?) async {
+        let db = AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path
+        guard case .success(let target) = ActionLink.resolveTarget(stateDB: db, id: id), !target.isDirectory else {
+            model.show("Can't view history", "Version history is available for synced files.", failed: true)
+            return
+        }
+        guard let (_, client) = authenticatedClient(accountID: accountID) else {
+            model.show(ActionSheetText.signedOutTitle, ActionSheetText.signedOutMessage, failed: false,
+                       signInURL: ActionSheetText.signInURL(accountID: accountID))
+            return
+        }
+        model.mode = .versionHistory
+        model.title = "Versions of “\(target.name)”"
+        model.itemName = target.name
+        model.message = ""
+        model.working = true
+        model.restoreRevision = { [weak self] rev in
+            guard let self else { return }
+            self.model.working = true
+            do {
+                try await client.revertFile(target.repo, path: target.path, commitID: rev.commitID)
+                self.model.restoredCommit = rev.commitID
+                self.model.message = "Restored. Sync will update the file shortly."
+                if let domain = (try? await NSFileProviderManager.domains())?.first(where: { $0.identifier.rawValue == accountID }),
+                   let mgr = NSFileProviderManager(for: domain) {
+                    try? await mgr.signalEnumerator(for: .workingSet)
+                }
+            } catch {
+                self.model.message = "Couldn't restore version: \(Redact.code(error))"
+            }
+            self.model.working = false
+        }
+        do {
+            model.revisions = try await client.fileRevisions(target.repo, path: target.path)
+            model.working = false
+        } catch {
+            model.working = false
+            model.message = "Couldn't load version history: \(Redact.code(error))"
         }
     }
 

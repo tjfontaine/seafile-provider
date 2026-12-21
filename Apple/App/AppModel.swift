@@ -515,7 +515,7 @@ final class AppModel {
     ///   kept only if its domain is added (NewAccount, finding 93).
     /// Returns the account as saved.
     @discardableResult
-    func finishSignIn(_ typed: AccountConfig, password: String?, again: AccountConfig? = nil) async throws -> AccountConfig {
+    func finishSignIn(_ typed: AccountConfig, password: String?, otpCode: String? = nil, trustDevice: Bool = false, again: AccountConfig? = nil) async throws -> AccountConfig {
         var account: AccountConfig
         let isNew: Bool
         if let again {
@@ -539,7 +539,7 @@ final class AppModel {
         let client: SeafileClient
         do {
             if let password {
-                client = try await flow.signIn(account, password: password)
+                client = try await flow.signIn(account, password: password, otpCode: otpCode, trustDevice: trustDevice)
             } else {
                 let sso = self.sso
                 defer { sso.close() } // also when sign-in fails or is cancelled (review finding 25)
@@ -822,6 +822,38 @@ final class AppModel {
         #endif
         guard !isSignedOut(account), let c = client(for: account.id) else { return nil }
         return try? await c.accountStorage()
+    }
+
+    /// Recent change events from the server's activity feed (empty if events are disabled or signed out).
+    func fetchActivities(for account: AccountConfig, limit: Int = 20) async -> [ServerActivityEvent] {
+        #if DEBUG
+        if isPreview { return [] }
+        #endif
+        guard !isSignedOut(account), let c = client(for: account.id) else { return [] }
+        return (try? await c.serverActivities(page: 1, perPage: limit)) ?? []
+    }
+
+    /// Searches files and folders across visible libraries of an account.
+    func searchAllLibraries(for account: AccountConfig, query: String) async -> [LibrarySearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSignedOut(account) else { return [] }
+        #if DEBUG
+        if isPreview { return [] }
+        #endif
+        guard let c = client(for: account.id) else { return [] }
+        let libs = (try? await c.libraries())?.filter { !account.hiddenLibraries.contains($0.id.value) && !$0.encrypted } ?? []
+        var hits: [LibrarySearchResult] = []
+        await withTaskGroup(of: [LibrarySearchResult].self) { group in
+            for lib in libs.prefix(12) {
+                group.addTask {
+                    (try? await c.searchFiles(in: lib, query: trimmed)) ?? []
+                }
+            }
+            for await batch in group {
+                hits.append(contentsOf: batch)
+            }
+        }
+        return hits.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
     }
 
     /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.

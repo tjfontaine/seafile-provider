@@ -41,6 +41,7 @@
 		<string>$(BUNDLE_PREFIX).refresh</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key><string>Seafile connects to your Seafile server on your local network.</string>
+	<key>NSCameraUsageDescription</key><string>Seafile uses the camera to scan documents directly into your libraries.</string>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>

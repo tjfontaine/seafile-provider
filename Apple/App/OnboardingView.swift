@@ -46,6 +46,9 @@ struct OnboardingView: View {
     @State private var name = "" // empty: DomainNaming picks "<host>" (findings 89, 143)
     @State private var username = ""
     @State private var password = ""
+    @State private var otpCode = ""
+    @State private var needsOTP = false
+    @State private var trustDevice = true
     @State private var deviceName = OnboardingView.defaultDeviceName()
     @State private var allowHTTP = false
     @State private var allowHTTPAlternate = false
@@ -184,6 +187,16 @@ struct OnboardingView: View {
                             .focused($passwordFocused)
                             .onSubmit { if canSignIn { run { await signIn(sso: false) } } }
                             .accessibilityIdentifier(A11yID.Onboarding.password)
+                    }
+                    if needsOTP {
+                        TextField("Two-factor code", text: $otpCode, prompt: Text("123456"))
+                            #if os(iOS)
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            #endif
+                            .onSubmit { if canSignIn { run { await signIn(sso: false) } } }
+                        Toggle("Trust this device", isOn: $trustDevice)
+                            .checkboxStyleIfMac()
                     }
                     problemRow(.signIn)
                     if let id = offerSignInAgain, let a = model.accounts.first(where: { $0.id == id }) {
@@ -330,7 +343,7 @@ struct OnboardingView: View {
     /// Starts the form over: empty for a new account, pre-filled for signing in again (findings 90, 138).
     func prefill(_ a: AccountConfig?) {
         again = a
-        summary = nil; added = nil; problem = nil; password = ""; offerSignInAgain = nil; busy = false
+        summary = nil; added = nil; problem = nil; password = ""; otpCode = ""; needsOTP = false; trustDevice = true; offerSignInAgain = nil; busy = false
         showOptions = false; offerPlainHTTP = false
         guard let a else {
             server = ""; alternate = ""; username = ""; name = ""; allowHTTP = false; allowHTTPAlternate = false
@@ -437,9 +450,20 @@ struct OnboardingView: View {
         defer { busy = false }
         do {
             let a = try account()
-            let saved = try await model.finishSignIn(a, password: sso ? nil : password, again: again)
+            let saved = try await model.finishSignIn(
+                a,
+                password: sso ? nil : password,
+                otpCode: needsOTP ? otpCode : nil,
+                trustDevice: needsOTP && trustDevice,
+                again: again
+            )
             password = ""
+            otpCode = ""
+            needsOTP = false
             added = saved // stay open: the domain starts off until it is turned on in System Settings (finding 73)
+        } catch SeafileError.twoFactorRequired {
+            needsOTP = true
+            problem = Problem(place: .signIn, message: "Enter the 6-digit verification code from your authenticator app.")
         } catch let p as AddAccount.Problem {
             // nothing was signed in or saved (findings 99, 93b); the form stays open
             problem = Problem(place: .signIn, message: p.description)

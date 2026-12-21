@@ -1,6 +1,8 @@
 /// Live transfers and per-account sync status for iPhone and iPad.
 struct iOSActivityView: View {
     @Bindable var model: AppModel
+    @State private var recentEvents: [(account: AccountConfig, event: ServerActivityEvent)] = []
+    @State private var loadingEvents = false
 
     private var activity: ActivityModel {
         ActivityModel.build(
@@ -137,10 +139,44 @@ struct iOSActivityView: View {
                                 .padding(.vertical, 2)
                             }
                         }
+
+                        if !recentEvents.isEmpty {
+                            Section("Recent Changes") {
+                                ForEach(recentEvents, id: \.event.id) { entry in
+                                    HStack(spacing: 12) {
+                                        StatusIconBadge(
+                                            symbol: entry.event.symbolName,
+                                            tint: entry.event.opType == "delete" || entry.event.opType == "clean-up-trash" ? .attention : .active,
+                                            size: 32
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.event.displayTitle)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                            Text("\(entry.event.displayAction) by \(entry.event.displayAuthor) · \(entry.event.repoName)")
+                                                .font(.caption)
+                                                .secondaryText()
+                                                .lineLimit(1)
+                                            if let t = entry.event.time {
+                                                Text(RelativeTime.ago(t))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
                     }
                     .refreshable {
                         model.syncNow()
                         await model.checkSetup()
+                        await loadRecentEvents()
+                    }
+                    .task(id: model.accounts.map(\.id)) {
+                        await loadRecentEvents()
                     }
                 }
             }
@@ -203,6 +239,18 @@ struct iOSActivityView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func loadRecentEvents() async {
+        guard !loadingEvents, !model.accounts.isEmpty else { return }
+        loadingEvents = true
+        defer { loadingEvents = false }
+        var combined: [(account: AccountConfig, event: ServerActivityEvent)] = []
+        for account in model.accounts where !model.isSignedOut(account) {
+            let events = await model.fetchActivities(for: account, limit: 15)
+            combined.append(contentsOf: events.map { (account, $0) })
+        }
+        recentEvents = combined.sorted { ($0.event.time ?? .distantPast) > ($1.event.time ?? .distantPast) }
     }
 
     private func symbol(for kind: ActivityModel.ActiveTransfer.Kind) -> String {

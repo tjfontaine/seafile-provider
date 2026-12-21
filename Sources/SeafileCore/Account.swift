@@ -215,11 +215,23 @@ public actor SignInFlow {
         return ServerSummary(version: info.version, method: info.supportsClientSSO ? .both : .password, reachable: reachable)
     }
 
-    public func signIn(_ account: AccountConfig, password: String) async throws -> SeafileClient {
+    public func signIn(_ account: AccountConfig, password: String, otpCode: String? = nil, trustDevice: Bool = false) async throws -> SeafileClient {
         let c = client(for: account)
-        let token = try await c.signIn(username: account.username, password: password, device: Self.device(account))
-        try credentials.write(account.credentialKey, token)
+        let s2faKey = "s2fa.\(account.id)"
+        let savedS2FA = try? credentials.read(s2faKey)
+        let res = try await c.signInWithOTP(
+            username: account.username,
+            password: password,
+            device: Self.device(account),
+            otpCode: otpCode,
+            trustDevice: trustDevice,
+            s2faToken: savedS2FA
+        )
+        try credentials.write(account.credentialKey, res.token)
         try credentials.write(Self.deviceTokenKey(account), "1")
+        if let remembered = res.s2faToken, !remembered.isEmpty {
+            try? credentials.write(s2faKey, remembered)
+        }
         return c
     }
 

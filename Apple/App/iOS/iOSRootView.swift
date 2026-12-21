@@ -49,6 +49,8 @@ private struct iOSAccountsTab: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var accountToRemove: AccountConfig?
     @State private var selectedAccountID: String?
+    @State private var showSearch = false
+    @State private var showScanner = false
 
     var body: some View {
         Group {
@@ -57,6 +59,21 @@ private struct iOSAccountsTab: View {
             } else {
                 compactLayout
             }
+        }
+        .sheet(isPresented: $showSearch) {
+            NavigationStack {
+                SearchView(model: model)
+                    .navigationTitle("Search")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showSearch = false }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showScanner) {
+            DocumentScannerSheet(model: model)
         }
         .confirmationDialog(
             RemoveAccountText.title(accountToRemove?.displayName ?? ""),
@@ -115,7 +132,21 @@ private struct iOSAccountsTab: View {
     }
 
     private var addAccountToolbarItem: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItemGroup(placement: .primaryAction) {
+            if !model.accounts.isEmpty {
+                Button {
+                    showSearch = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Search")
+                Button {
+                    showScanner = true
+                } label: {
+                    Image(systemName: "doc.viewfinder")
+                }
+                .accessibilityLabel("Scan Document")
+            }
             Button {
                 model.showSignIn(nil)
             } label: {
