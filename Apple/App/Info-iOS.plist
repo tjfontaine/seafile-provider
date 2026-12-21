@@ -41,6 +41,11 @@
 		<string>$(BUNDLE_PREFIX).refresh</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key><string>Seafile connects to your Seafile server on your local network.</string>
+	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key><true/>
+	</dict>
 	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
 	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
 	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>

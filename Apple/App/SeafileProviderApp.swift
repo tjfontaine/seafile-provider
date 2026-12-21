@@ -128,9 +128,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.syncNow()
         }
         defaults.set(BuildInfo.current.build, forKey: UpdateRecord.key)
+        #if !APP_STORE
         let u = Updater(gate: { model.updateGate() })
         Updater.current = u // holds it: Sparkle keeps its delegate weakly
         u.start()
+        #endif
 
         let s = ServicesProvider(model: model)
         services = s

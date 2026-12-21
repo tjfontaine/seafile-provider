@@ -15,6 +15,10 @@
 	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
 	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
 	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key><true/>
+	</dict>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-actionsui</string>

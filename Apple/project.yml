@@ -57,6 +57,8 @@ targets:
     sources:
       - path: Extension
         excludes: [Info.plist, Info-iOS.plist, Extension.entitlements, Extension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared
         embed: false
@@ -80,6 +82,8 @@ targets:
     sources:
       - path: FileProviderUI
         excludes: [Info.plist, Info-iOS.plist, FileProviderUI.entitlements, FileProviderUI-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared
         embed: false
@@ -101,9 +105,11 @@ targets:
     platform: macOS
     sources:
       - path: App
-        excludes: [Info.plist, Info-iOS.plist, App.entitlements, App-iOS.entitlements, "LaunchAgents/**", "iOS/**"]
+        excludes: [Info.plist, Info-iOS.plist, Info-MacAppStore.plist, App.entitlements, App-iOS.entitlements, App-MacAppStore.entitlements, "LaunchAgents/**", "iOS/**"]
       # previews only: Xcode can't host previews inside the actions extension
       - path: FileProviderUI/SheetView.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared
         embed: true
@@ -130,6 +136,48 @@ targets:
     # the launch agent that keeps the app running (KeepAlive in SeafileCore; "Keeping the app running" in
     # ARCHITECTURE.md): the template with this build's bundle id, so two builds on one Mac don't share a
     # label. Runs before Xcode signs the bundle. VERIFY-ON-MAC: the file is in Contents/Library/LaunchAgents.
+    postBuildScripts:
+      - name: Launch agent
+        inputFiles:
+          - $(SRCROOT)/App/LaunchAgents/keepalive.plist
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/keepalive.plist
+        script: |
+          set -eu
+          out="${SCRIPT_OUTPUT_FILE_0}"
+          mkdir -p "$(dirname "$out")"
+          sed "s/__BUNDLE_ID__/${PRODUCT_BUNDLE_IDENTIFIER}/g" "${SCRIPT_INPUT_FILE_0}" > "$out"
+          plutil -lint "$out"
+
+  # Mac App Store / TestFlight build: sandboxed without Sparkle or its Mach lookup exception.
+  SeafileProvider-MacAppStore:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes: [Info.plist, Info-iOS.plist, Info-MacAppStore.plist, App.entitlements, App-iOS.entitlements, App-MacAppStore.entitlements, "LaunchAgents/**", "iOS/**", Updater.swift]
+      - path: FileProviderUI/SheetView.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared
+        embed: true
+      - target: SeafileProviderExtension
+        embed: true
+      - target: SeafileProviderUI
+        embed: true
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX)
+        PRODUCT_NAME: Seafile
+        INFOPLIST_FILE: App/Info-MacAppStore.plist
+        CODE_SIGN_ENTITLEMENTS: App/App-MacAppStore.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APP_STORE"
     postBuildScripts:
       - name: Launch agent
         inputFiles:
@@ -186,6 +234,8 @@ targets:
     sources:
       - path: Extension
         excludes: [Info.plist, Info-iOS.plist, Extension.entitlements, Extension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared-iOS
         embed: false
@@ -209,6 +259,8 @@ targets:
     sources:
       - path: FileProviderUI
         excludes: [Info.plist, Info-iOS.plist, FileProviderUI.entitlements, FileProviderUI-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared-iOS
         embed: false
@@ -234,8 +286,10 @@ targets:
         excludes:
           - Info.plist
           - Info-iOS.plist
+          - Info-MacAppStore.plist
           - App.entitlements
           - App-iOS.entitlements
+          - App-MacAppStore.entitlements
           - "LaunchAgents/**"
           - SeafileProviderApp.swift
           - MenuView.swift
@@ -247,6 +301,8 @@ targets:
           - ImportController.swift
           - ImportView.swift
       - path: FileProviderUI/SheetView.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared-iOS
         embed: true
@@ -275,6 +331,8 @@ targets:
     sources:
       - path: ShareExtension
         excludes: [Info-iOS.plist, ShareExtension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared-iOS
         embed: false
@@ -313,6 +371,19 @@ schemes:
     build:
       targets:
         SeafileProvider: all
+        ProviderSharedTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - ProviderSharedTests
+    archive:
+      config: Release
+  SeafileProvider-MacAppStore:
+    build:
+      targets:
+        SeafileProvider-MacAppStore: all
         ProviderSharedTests: [test]
     run:
       config: Debug

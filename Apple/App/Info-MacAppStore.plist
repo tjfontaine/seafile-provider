@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleName</key><string>Seafile</string>
+	<key>CFBundleDisplayName</key><string>Seafile</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<!-- menu bar app: no Dock icon -->
+	<key>LSUIElement</key><true/>
+	<!-- seafile-provider://sign-in/<account>: the Finder action sheet's Sign In… (finding 132) -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key><array><string>seafile-provider</string></array>
+		</dict>
+	</array>
+	<!-- macOS Local Network privacy (finding 270, TN3179): a server on the LAN needs it; the extension shares
+	     the app's permission, and the key goes in the app's Info.plist, not the extension's -->
+	<key>NSLocalNetworkUsageDescription</key><string>Seafile connects to your Seafile server on your local network.</string>
+	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key><true/>
+	</dict>
+	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
+	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
+	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
+	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
+	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
+	<!-- Finder: Services > Import into Seafile (folders). VERIFY-ON-MAC: NSSendFileTypes on macOS 27. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key><dict><key>default</key><string>Import into Seafile</string></dict>
+			<key>NSMessage</key><string>importIntoSeafile</string>
+			<key>NSPortName</key><string>Seafile</string>
+			<key>NSSendFileTypes</key><array><string>public.folder</string></array>
+			<key>NSRequiredContext</key><dict/>
+		</dict>
+	</array>
+</dict>
+</plist>

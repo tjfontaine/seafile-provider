@@ -839,7 +839,7 @@ final class AppModel {
     func diagnosticsReport() -> String {
         var lines = ["seafile-provider diagnostics", "generated: \(Date())",
                      "app: \(BuildInfo.current.line)  user agent: \(BuildInfo.current.userAgent)"]
-        #if os(macOS) || os(Linux)
+        #if (os(macOS) || os(Linux)) && !APP_STORE
         lines.append(Updater.diagnosticsLine(self)) // Updater.swift
         #endif
         lines.append("\(HostPlatform.current.osName): \(ProcessInfo.processInfo.operatingSystemVersionString)")
