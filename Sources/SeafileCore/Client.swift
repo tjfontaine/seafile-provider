@@ -217,6 +217,12 @@ public actor SeafileClient {
         // Redirects are never followed (review finding 18). A few api2 writes (mkdir, rename) answer
         // success with a 301 to the new item; those callers say so.
         case 301...303 where redirectMeansDone: return r
+        case 400:
+            if r.headers.first(where: { $0.key.lowercased() == "x-seafile-otp" })?.value
+                .trimmingCharacters(in: .whitespaces).lowercased() == "required" {
+                throw SeafileError.twoFactorRequired
+            }
+            throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
         case 401: throw SeafileError.unauthorized
         case 403:
             if case .sync(let repo) = auth { syncTokens[repo] = nil; credentials?.setSyncToken(repo, nil) }
@@ -257,15 +263,37 @@ public actor SeafileClient {
                           fileIDVersion: (o["file_id_version"] as? NSNumber)?.intValue)
     }
 
-    /// Username/password sign-in (scratch tests; accounts without SSO). Returns and keeps the token.
+    /// Username/password sign-in (with optional TOTP/2FA code and trusted-device session token).
     @discardableResult
     public func signIn(username: String, password: String, device: DeviceInfo? = nil) async throws -> String {
+        try await signInWithOTP(username: username, password: password, device: device).token
+    }
+
+    /// Sign in with optional `X-Seafile-OTP` code, `X-SEAFILE-2FA-TRUST-DEVICE`, or saved `X-SEAFILE-S2FA` token.
+    public func signInWithOTP(
+        username: String,
+        password: String,
+        device: DeviceInfo? = nil,
+        otpCode: String? = nil,
+        trustDevice: Bool = false,
+        s2faToken: String? = nil
+    ) async throws -> (token: String, s2faToken: String?) {
+        var headers = ["Content-Type": "application/x-www-form-urlencoded"]
+        if let otp = otpCode?.trimmingCharacters(in: .whitespacesAndNewlines), !otp.isEmpty {
+            headers["X-Seafile-OTP"] = otp
+        }
+        if trustDevice {
+            headers["X-SEAFILE-2FA-TRUST-DEVICE"] = "1"
+        }
+        if let s2fa = s2faToken?.trimmingCharacters(in: .whitespacesAndNewlines), !s2fa.isEmpty {
+            headers["X-SEAFILE-S2FA"] = s2fa
+        }
         let body = FormEncoding.body([("username", username), ("password", password)] + (device?.formFields ?? []))
-        let r = try await send("api2/auth-token/", method: "POST", auth: .none,
-                               headers: ["Content-Type": "application/x-www-form-urlencoded"], body: body)
+        let r = try await send("api2/auth-token/", method: "POST", auth: .none, headers: headers, body: body)
         guard let token = (try json(r) as? [String: Any])?["token"] as? String else { throw SeafileError.unauthorized }
+        let remembered = r.headers.first(where: { $0.key.lowercased() == "x-seafile-s2fa" })?.value
         setAccountToken(token)
-        return token
+        return (token, remembered)
     }
 
     /// Revokes the account token on the server (`api2/logout-device/`) and forgets it here.

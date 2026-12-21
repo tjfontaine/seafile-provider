@@ -46,7 +46,7 @@ public enum ProviderErrors {
         case let e as SeafileError:
             switch e {
             case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: return .serverUnreachable
-            case .unauthorized: return .notAuthenticated
+            case .unauthorized, .twoFactorRequired: return .notAuthenticated
             case .forbidden: return .readOnly
             case .notFound, .libraryDeleted: return .noSuchItem
             case .conflict: return .versionMismatch
