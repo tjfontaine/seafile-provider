@@ -30,16 +30,31 @@ struct iOSActivityView: View {
                     }
                 } else {
                     List {
+                        Section {
+                            if data.totalNeedsALook > 0 && data.activeTransfers.isEmpty {
+                                Button {
+                                    model.selectedTab = .needsALook
+                                } label: {
+                                    activityHero(data, showChevron: true)
+                                }
+                                .tint(.primary)
+                                .accessibilityHint("Opens Needs a Look")
+                            } else {
+                                activityHero(data, showChevron: false)
+                            }
+                        }
+
                         if !data.activeTransfers.isEmpty {
                             Section("In Progress") {
                                 ForEach(data.activeTransfers) { item in
                                     HStack(spacing: 12) {
-                                        Image(systemName: symbol(for: item.kind))
-                                            .foregroundStyle(tint(for: item.kind))
-                                            .frame(width: 24)
-                                            .accessibilityHidden(true)
+                                        StatusIconBadge(
+                                            symbol: symbol(for: item.kind),
+                                            tint: item.kind == .freeingSpace ? .attention : .active,
+                                            size: 34
+                                        )
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.title).font(.headline)
+                                            Text(item.title).font(.subheadline.weight(.semibold))
                                             Text(item.detail).font(.caption).secondaryText()
                                             Text(item.accountName).font(.caption2).foregroundStyle(.tertiary)
                                         }
@@ -51,21 +66,22 @@ struct iOSActivityView: View {
                             }
                         }
 
-                        if data.totalNeedsALook > 0 {
+                        if data.totalNeedsALook > 0 && !data.activeTransfers.isEmpty {
                             Section("Needs Attention") {
                                 Button {
                                     model.selectedTab = .needsALook
                                 } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .tinted(.attention)
+                                    HStack(spacing: 12) {
+                                        StatusIconBadge(symbol: "exclamationmark.triangle.fill", tint: .attention, size: 34)
                                         Text(Wording.needsALook(data.totalNeedsALook))
+                                            .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
                                         Spacer()
                                         Image(systemName: "chevron.right")
                                             .font(.footnote.weight(.semibold))
                                             .foregroundStyle(.tertiary)
                                     }
+                                    .padding(.vertical, 2)
                                 }
                             }
                         }
@@ -79,12 +95,14 @@ struct iOSActivityView: View {
                                         needsALook: summary.needsALookCount,
                                         states: [summary.state]
                                     )
-                                    Image(systemName: rowState.panelSymbol)
-                                        .tinted(rowState.tint)
-                                        .frame(width: 24)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(summary.accountName).font(.headline)
+                                    AccountAvatar(
+                                        name: summary.accountName,
+                                        symbol: rowState.panelSymbol,
+                                        tint: rowState.tint,
+                                        size: 36
+                                    )
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(summary.accountName).font(.headline).lineLimit(1)
                                         if let last = summary.lastSync {
                                             Text("Last synced \(RelativeTime.ago(last))")
                                                 .font(.caption).secondaryText()
@@ -92,16 +110,27 @@ struct iOSActivityView: View {
                                             Text(rowState.title(needsALook: summary.needsALookCount))
                                                 .font(.caption).secondaryText()
                                         }
-                                        Text(summary.pushConnected ? "Live push connected" : "Periodic sync")
-                                            .font(.caption2)
-                                            .foregroundStyle(summary.pushConnected ? Color.green : Color.secondary)
+                                        HStack(spacing: 5) {
+                                            Circle()
+                                                .fill(summary.pushConnected ? Color.green : Color.secondary.opacity(0.6))
+                                                .frame(width: 6, height: 6)
+                                            Text(summary.pushConnected ? "Live push" : "Periodic")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(summary.pushConnected ? Color.green : Color.secondary)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            (summary.pushConnected ? Color.green : Color.secondary).opacity(0.12),
+                                            in: Capsule()
+                                        )
                                     }
                                     Spacer()
                                     if summary.pendingCount > 0 {
                                         Text("\(summary.pendingCount)")
-                                            .font(.caption.monospacedDigit())
+                                            .font(.caption.monospacedDigit().weight(.semibold))
                                             .padding(.horizontal, 8)
-                                            .padding(.vertical, 2)
+                                            .padding(.vertical, 3)
                                             .background(.quaternary, in: Capsule())
                                     }
                                 }
@@ -137,19 +166,51 @@ struct iOSActivityView: View {
         }
     }
 
+    @ViewBuilder
+    private func activityHero(_ data: ActivityModel, showChevron: Bool) -> some View {
+        let totalPending = data.accountSummaries.reduce(0) { $0 + $1.pendingCount }
+        let anySyncing = data.accountSummaries.contains { $0.state == .syncing }
+        let hero: (symbol: String, tint: StatusTint, title: String, subtitle: String, rotating: Bool) = {
+            if data.totalNeedsALook > 0 && data.activeTransfers.isEmpty {
+                return ("exclamationmark.triangle.fill", .attention, Wording.needsALook(data.totalNeedsALook),
+                        "Tap to review conflicts or uploads that need your input.", false)
+            } else if !data.activeTransfers.isEmpty {
+                let count = data.activeTransfers.count
+                return ("arrow.triangle.2.circlepath", .active, "Syncing",
+                        "\(count) active \(count == 1 ? "item" : "items") across your accounts.", true)
+            } else if anySyncing || totalPending > 0 {
+                let detail = totalPending > 0
+                    ? "\(totalPending) \(totalPending == 1 ? "item" : "items") waiting to finish syncing."
+                    : "Keeping your connected accounts up to date."
+                return ("arrow.triangle.2.circlepath", .active, "Syncing", detail, true)
+            } else {
+                return ("checkmark.circle.fill", .ok, "All Caught Up",
+                        "Everything across your connected accounts is up to date.", false)
+            }
+        }()
+        HStack(spacing: 14) {
+            StatusIconBadge(symbol: hero.symbol, tint: hero.tint, size: 42, rotating: hero.rotating)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(hero.title).font(.headline)
+                Text(hero.subtitle).font(.subheadline).secondaryText()
+            }
+            Spacer(minLength: 0)
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     private func symbol(for kind: ActivityModel.ActiveTransfer.Kind) -> String {
         switch kind {
         case .upload: "arrow.up.circle.fill"
         case .download: "arrow.down.circle.fill"
         case .freeingSpace: "externaldrive.badge.minus"
         case .operation: "arrow.triangle.2.circlepath.circle.fill"
-        }
-    }
-
-    private func tint(for kind: ActivityModel.ActiveTransfer.Kind) -> Color {
-        switch kind {
-        case .upload, .download, .operation: .accentColor
-        case .freeingSpace: .orange
         }
     }
 }

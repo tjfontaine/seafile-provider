@@ -104,14 +104,7 @@ private struct iOSAccountsTab: View {
                         }
                 }
             } else {
-                ContentUnavailableView {
-                    Label("No Accounts", systemImage: "person.crop.circle")
-                } description: {
-                    Text("Add a Seafile server to browse and sync your libraries in the Files app.")
-                } actions: {
-                    Button("Add Account") { model.showSignIn(nil) }
-                        .buttonStyle(.borderedProminent)
-                }
+                iOSWelcomeEmptyView { model.showSignIn(nil) }
             }
         }
         .task(id: model.accounts.map(\.id)) {
@@ -157,14 +150,11 @@ private struct iOSAccountsTab: View {
                 }
             }
             if model.accounts.isEmpty {
-                ContentUnavailableView {
-                    Label("No Accounts", systemImage: "person.crop.circle")
-                } description: {
-                    Text("Add a Seafile server to browse and sync your libraries in the Files app.")
-                } actions: {
-                    Button("Add Account") { model.showSignIn(nil) }
-                        .buttonStyle(.borderedProminent)
+                Section {
+                    iOSWelcomeEmptyView { model.showSignIn(nil) }
                 }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             } else {
                 Section {
                     let header = iOSStatusHeader(
@@ -186,22 +176,31 @@ private struct iOSAccountsTab: View {
                     }
                 }
                 Section {
-                    Button {
-                        model.setPaused(!model.paused)
-                    } label: {
-                        Label(model.paused ? "Resume Syncing" : "Pause Syncing",
-                              systemImage: model.paused ? "play.circle" : "pause.circle")
+                    HStack(spacing: 10) {
+                        iOSQuickActionTile(
+                            title: "Open Files",
+                            systemImage: "folder.fill",
+                            prominent: true
+                        ) {
+                            PlatformOpen.filesApp()
+                        }
+                        iOSQuickActionTile(
+                            title: "Sync Now",
+                            systemImage: "arrow.triangle.2.circlepath",
+                            prominent: false
+                        ) {
+                            model.syncNow()
+                        }
+                        iOSQuickActionTile(
+                            title: model.paused ? "Resume" : "Pause",
+                            systemImage: model.paused ? "play.fill" : "pause.fill",
+                            prominent: false
+                        ) {
+                            model.setPaused(!model.paused)
+                        }
                     }
-                    Button {
-                        model.syncNow()
-                    } label: {
-                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    Button {
-                        PlatformOpen.filesApp()
-                    } label: {
-                        Label("Open in Files", systemImage: "folder")
-                    }
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                    .listRowBackground(Color.clear)
                 }
                 Section("Accounts") {
                     ForEach(model.accounts) { account in
@@ -265,6 +264,100 @@ private struct iOSAccountsTab: View {
     }
 }
 
+private struct iOSWelcomeEmptyView: View {
+    let addAccount: () -> Void
+
+    var body: some View {
+        VStack(spacing: 22) {
+            VStack(spacing: 12) {
+                BrandBadge(size: 68)
+                Text("Welcome to Seafile")
+                    .font(.title2.bold())
+                Text("Keep your self-hosted libraries synced natively across iPhone, iPad, and Mac.")
+                    .font(.subheadline)
+                    .secondaryText()
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                featureRow(
+                    symbol: "folder.fill",
+                    tint: .active,
+                    title: "Native Files Integration",
+                    detail: "Browse, edit, and pin files right inside the Files app."
+                )
+                featureRow(
+                    symbol: "square.and.arrow.up",
+                    tint: .ok,
+                    title: "Save from Anywhere",
+                    detail: "Send photos, PDFs, and links straight to any library."
+                )
+                featureRow(
+                    symbol: "arrow.triangle.2.circlepath",
+                    tint: .active,
+                    title: "Live Background Sync",
+                    detail: "See active transfers and stay up to date automatically."
+                )
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            Button(action: addAccount) {
+                Text("Add Account")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 12)
+    }
+
+    private func featureRow(symbol: String, tint: StatusTint, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            StatusIconBadge(symbol: symbol, tint: tint, size: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).secondaryText().fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct iOSQuickActionTile: View {
+    let title: String
+    let systemImage: String
+    let prominent: Bool
+    let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(prominent ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(prominent ? Color.clear : Color.primary.opacity(contrast == .increased ? 0.25 : 0.06), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct iOSStatusHeader: View {
     let state: MenuBarState
     let needsALook: Int
@@ -272,29 +365,26 @@ private struct iOSStatusHeader: View {
     var showChevron = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: state.panelSymbol)
-                .font(.title2)
-                .tinted(state.tint)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 14) {
+            StatusIconBadge(symbol: state.panelSymbol, tint: state.tint, size: 42, rotating: state == .syncing)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(state.title(needsALook: needsALook))
                     .font(.headline)
                 if let detail {
                     Text(detail)
-                        .font(.caption)
+                        .font(.subheadline)
                         .secondaryText()
                 }
             }
+            Spacer(minLength: 0)
             if showChevron {
-                Spacer()
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 }
@@ -302,38 +392,58 @@ private struct iOSStatusHeader: View {
 private struct iOSAccountRow: View {
     let model: AppModel
     let account: AccountConfig
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var snap: StatusSnapshot? { model.status[account.id] }
+    private var signedOut: Bool { model.isSignedOut(account) }
+    private var rowTint: StatusTint { StatusPresentation.rowTint(snap, signedOut: signedOut) }
+    private var rowSymbol: String { StatusPresentation.rowSymbol(snap, signedOut: signedOut) }
 
     private var isBusy: Bool {
-        StatusPresentation.accountState(model.status[account.id], signedOut: model.isSignedOut(account)) == .syncing
+        StatusPresentation.accountState(snap, signedOut: signedOut) == .syncing
             || model.freeingSpace[account.id] != nil
     }
 
+    private var statusBadgeText: String {
+        if model.freeingSpace[account.id] != nil { return "Freeing…" }
+        return StatusPresentation.shortLine(snap, signedOut: signedOut)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: StatusPresentation.rowSymbol(model.status[account.id], signedOut: model.isSignedOut(account)))
-                    .tinted(StatusPresentation.rowTint(model.status[account.id], signedOut: model.isSignedOut(account)))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 12) {
+                AccountAvatar(name: account.displayName, symbol: rowSymbol, tint: rowTint, size: 40)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(account.displayName).font(.headline).lineLimit(1)
                     Text(AccountRowText.caption(account)).font(.caption).secondaryText().lineLimit(1)
-                    Text(model.freeingSpace[account.id] ?? model.line(account))
-                        .font(.caption).secondaryText().lineLimit(2)
+                    HStack(spacing: 5) {
+                        if isBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .accessibilityLabel("Syncing")
+                        }
+                        Text(statusBadgeText)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(rowTint.color(contrast))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(rowTint.color(contrast).opacity(contrast == .increased ? 0.22 : 0.12), in: Capsule())
+                    if let freeing = model.freeingSpace[account.id] {
+                        Text(freeing).font(.caption).secondaryText().lineLimit(2)
+                    }
                 }
-                if isBusy {
-                    Spacer(minLength: 4)
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Syncing")
-                }
+                Spacer(minLength: 0)
             }
             ForEach(model.notices[account.id] ?? [], id: \.message) { notice in
-                Text(notice.message)
+                Label(notice.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
