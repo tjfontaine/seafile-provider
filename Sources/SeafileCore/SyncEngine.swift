@@ -517,8 +517,6 @@ public actor SyncEngine {
 
     // MARK: sync
 
-    /// Refreshes the library list; returns whether it changed.
-    @discardableResult
     /// Sets or clears the decryption key for an encrypted library (also updating the underlying client).
     public func setRepoCrypt(_ repo: RepoID, _ crypt: SeafileCrypt?) async {
         await client.setRepoCrypt(repo, crypt)
@@ -529,6 +527,8 @@ public actor SyncEngine {
         }
     }
 
+    /// Refreshes the library list; returns whether it changed.
+    @discardableResult
     public func refreshLibraries() async throws -> Bool {
         var fresh = try await client.libraries()
         let old = libraries

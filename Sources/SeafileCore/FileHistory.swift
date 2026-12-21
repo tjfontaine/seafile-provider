@@ -73,12 +73,12 @@ extension SeafileClient {
         return (o?["data"] as? [[String: Any]] ?? []).compactMap(FileRevision.parse)
     }
 
-    /// Reverts a file on the server to an earlier commit (`POST api2/repos/<repo>/file/?p=...`).
+    /// Reverts a file on the server to an earlier commit (`POST api/v2.1/repos/<repo>/file/?p=...`).
     public func revertFile(_ repo: RepoID, path: String, commitID: String) async throws {
         guard !commitID.isEmpty else { throw SeafileError.corrupt("empty commit_id") }
         let body = FormEncoding.body([("operation", "revert"), ("commit_id", commitID)])
         _ = try await send(
-            "api2/repos/\(repo.value)/file/",
+            "api/v2.1/repos/\(repo.value)/file/",
             method: "POST",
             query: [.init(name: "p", value: path)],
             headers: ["Content-Type": "application/x-www-form-urlencoded"],

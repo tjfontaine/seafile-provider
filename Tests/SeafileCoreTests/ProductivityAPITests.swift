@@ -102,7 +102,7 @@ struct ProductivityAPITests {
                 """
                 return HTTPResponse(status: 200, body: Data(json.utf8))
             }
-            if req.method == "POST", req.url.path.contains("/api2/repos/") {
+            if req.method == "POST", req.url.path.contains("/api/v2.1/repos/") {
                 let body = String(decoding: req.body ?? Data(), as: UTF8.self)
                 #expect(body.contains("operation=revert"))
                 #expect(body.contains("commit_id=commit-42"))
