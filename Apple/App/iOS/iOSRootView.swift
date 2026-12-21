@@ -42,7 +42,7 @@ private struct iOSAccountsTab: View {
 
     var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
+            if horizontalSizeClass == .regular && !model.accounts.isEmpty {
                 splitLayout
             } else {
                 compactLayout
@@ -157,11 +157,23 @@ private struct iOSAccountsTab: View {
                 }
             } else {
                 Section {
-                    iOSStatusHeader(
+                    let header = iOSStatusHeader(
                         state: model.menuBarState,
                         needsALook: model.needsALookCount,
-                        detail: StatusPresentation.headerDetail(Array(model.status.values))
+                        detail: StatusPresentation.headerDetail(Array(model.status.values)),
+                        showChevron: model.needsALookCount > 0
                     )
+                    if model.needsALookCount > 0 {
+                        Button {
+                            model.selectedTab = .needsALook
+                        } label: {
+                            header
+                        }
+                        .tint(.primary)
+                        .accessibilityHint("Opens Needs a Look")
+                    } else {
+                        header
+                    }
                 }
                 Section {
                     Button {
@@ -183,26 +195,54 @@ private struct iOSAccountsTab: View {
                 }
                 Section("Accounts") {
                     ForEach(model.accounts) { account in
-                        if selection != nil {
-                            iOSAccountRow(model: model, account: account)
-                                .tag(account.id)
-                        } else {
-                            NavigationLink {
-                                AccountDetail(model: model, account: account, remove: { accountToRemove = account })
-                                    .navigationTitle(account.displayName)
-                                    .navigationBarTitleDisplayMode(.inline)
-                                    .toolbar(.hidden, for: .tabBar)
-                                    .toolbar {
-                                        ToolbarItemGroup(placement: .bottomBar) {
-                                            Button("Free Up Space") { model.freeUpSpace(account) }
-                                                .disabled(model.freeingSpace[account.id] != nil)
-                                            Spacer()
-                                            Button("Open in Files") { model.openInFinder(account) }
-                                        }
-                                    }
-                            } label: {
+                        Group {
+                            if selection != nil {
                                 iOSAccountRow(model: model, account: account)
+                                    .tag(account.id)
+                            } else {
+                                NavigationLink {
+                                    AccountDetail(model: model, account: account, remove: { accountToRemove = account })
+                                        .navigationTitle(account.displayName)
+                                        .navigationBarTitleDisplayMode(.inline)
+                                        .toolbar(.hidden, for: .tabBar)
+                                        .toolbar {
+                                            ToolbarItemGroup(placement: .bottomBar) {
+                                                Button("Free Up Space") { model.freeUpSpace(account) }
+                                                    .disabled(model.freeingSpace[account.id] != nil)
+                                                Spacer()
+                                                Button("Open in Files") { model.openInFinder(account) }
+                                            }
+                                        }
+                                } label: {
+                                    iOSAccountRow(model: model, account: account)
+                                }
                             }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button {
+                                model.post(.syncNow, to: account)
+                            } label: {
+                                Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .tint(.accentColor)
+                        }
+                        .contextMenu {
+                            Button {
+                                model.post(.syncNow, to: account)
+                            } label: {
+                                Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            Button {
+                                model.openInFinder(account)
+                            } label: {
+                                Label("Open in Files", systemImage: "folder")
+                            }
+                            Button {
+                                model.freeUpSpace(account)
+                            } label: {
+                                Label("Free Up Space", systemImage: "externaldrive.badge.minus")
+                            }
+                            .disabled(model.freeingSpace[account.id] != nil)
                         }
                     }
                 }
@@ -219,6 +259,7 @@ private struct iOSStatusHeader: View {
     let state: MenuBarState
     let needsALook: Int
     let detail: String?
+    var showChevron = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -235,6 +276,13 @@ private struct iOSStatusHeader: View {
                         .secondaryText()
                 }
             }
+            if showChevron {
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -244,6 +292,11 @@ private struct iOSStatusHeader: View {
 private struct iOSAccountRow: View {
     let model: AppModel
     let account: AccountConfig
+
+    private var isBusy: Bool {
+        StatusPresentation.accountState(model.status[account.id], signedOut: model.isSignedOut(account)) == .syncing
+            || model.freeingSpace[account.id] != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -256,6 +309,12 @@ private struct iOSAccountRow: View {
                     Text(AccountRowText.caption(account)).font(.caption).secondaryText().lineLimit(1)
                     Text(model.freeingSpace[account.id] ?? model.line(account))
                         .font(.caption).secondaryText().lineLimit(2)
+                }
+                if isBusy {
+                    Spacer(minLength: 4)
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Syncing")
                 }
             }
             ForEach(model.notices[account.id] ?? [], id: \.message) { notice in

@@ -28,7 +28,10 @@ struct SheetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.title).font(.headline).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(A11yID.Action.title)
+            HStack(spacing: 8) {
+                if model.working { ProgressView().controlSize(.small) }
+                Text(model.title).font(.headline).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(A11yID.Action.title)
+            }
             if !model.message.isEmpty {
                 // wraps onto as many lines as it needs (finding 95: "…wait fo…")
                 Text(model.message).foregroundStyle(.secondary).textSelection(.enabled)
@@ -45,30 +48,43 @@ struct SheetView: View {
                             if opened { Task { @MainActor in close() } }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     #endif
                 }
                 if let u = model.signInURL {
+                    #if os(macOS) || os(Linux)
                     Button(ActionSheetText.signInButton) {
-                        #if os(macOS) || os(Linux)
                         // public, so a press that does nothing can be told apart from one Finder's banner
                         // never passed on (Mac VERIFY 147: the first AX press did nothing)
                         let opened = NSWorkspace.shared.open(u)
                         SheetView.log.info("action: sign in pressed, app \(opened ? "opened" : "did not open", privacy: .public)")
                         close()
-                        #elseif os(iOS)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier(A11yID.Action.signIn)
+                    #elseif os(iOS)
+                    Button(ActionSheetText.signInButton) {
                         openURL(u) { opened in
                             SheetView.log.info("action: sign in pressed, app \(opened ? "opened" : "did not open", privacy: .public)")
                             Task { @MainActor in close() }
                         }
-                        #endif
                     }
-                        .keyboardShortcut(.defaultAction)
-                        .accessibilityIdentifier(A11yID.Action.signIn)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier(A11yID.Action.signIn)
+                    #endif
                 }
                 // Escape closes it too: the sheet can never trap the person (finding 88)
+                #if os(iOS)
+                Button("Close", action: close)
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(A11yID.Action.close)
+                #else
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier(A11yID.Action.close)
+                #endif
             }
         }
         .padding(20)

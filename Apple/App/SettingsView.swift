@@ -172,6 +172,26 @@ struct AccountDetail: View {
 
     var body: some View {
         Form {
+            #if os(iOS)
+            if let freeing = model.freeingSpace[account.id] {
+                Section {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(freeing).font(.callout)
+                    }
+                }
+            } else if let r = model.spaceResult, r.accountID == account.id {
+                Section {
+                    Label {
+                        Text(r.text).font(.callout)
+                    } icon: {
+                        Image(systemName: r.level == .success ? "checkmark.circle.fill" : "info.circle.fill")
+                            .tinted(r.level == .success ? .ok : .active)
+                    }
+                    Button("Dismiss") { model.spaceResult = nil }
+                }
+            }
+            #endif
             Section {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.displayName).font(.headline)
@@ -199,6 +219,7 @@ struct AccountDetail: View {
             Section {
                 // applied on Return or on leaving the field; an invalid entry keeps the old address (finding 118)
                 TextField("Other address", text: $alternate, prompt: Text("Optional"))
+                    .urlInputIfIOS()
                     .focused($alternateFocused)
                     .onSubmit { applyAlternate() }
                     .onChange(of: alternateFocused) { _, focused in if !focused { applyAlternate() } }
@@ -207,6 +228,10 @@ struct AccountDetail: View {
                     Label(p.description, systemImage: "exclamationmark.triangle.fill").font(.callout)
                         .accessibilityIdentifier(A11yID.Settings.alternateProblem(account.id))
                 }
+            } header: {
+                #if os(iOS)
+                Text("Other address")
+                #endif
             } footer: {
                 Text(AlternateAddress.footer).font(.callout).secondaryText()
             }
