@@ -91,6 +91,7 @@ public actor SyncEngine {
     public var executor: OperationExecutor
     var map: IdentityMap
     public private(set) var libraries: [RepoID: Library] = [:]
+    private var unlockedEncryptedRepos: Set<RepoID> = []
     private var pins: Set<ItemID> = []
     private var syncing: [RepoID: Task<Int, any Error>] = [:]
     /// Journal entries being executed right now (never run twice at once).
@@ -366,7 +367,7 @@ public actor SyncEngine {
         if isTrashed(id) || trashKid(id) != nil { return try await trashedChildren(of: id) } // finding 171
         if let repo = id.libraryRepo {
             guard let l = libraries[repo] else { throw EngineError.noSuchItem(id) }
-            if l.encrypted { throw EngineError.encryptedLibrary }
+            if l.encrypted && !unlockedEncryptedRepos.contains(repo) { throw EngineError.encryptedLibrary }
             if try await store.anchor(repo) == nil { try await listFirst(repo, path: "/") }
         } else if let r = map.record(id), r.entry.isDirectory, try await store.anchor(r.repo) == nil {
             try await listFirst(r.repo, path: r.path)
@@ -475,7 +476,9 @@ public actor SyncEngine {
         onChange?()
     }
 
-    func isVisible(_ repo: RepoID) -> Bool { !hiddenLibraries.contains(repo) && libraries[repo]?.encrypted != true }
+    func isVisible(_ repo: RepoID) -> Bool {
+        !hiddenLibraries.contains(repo) && (libraries[repo]?.encrypted != true || unlockedEncryptedRepos.contains(repo))
+    }
     var visibleLibraries: [Library] { libraries.values.filter { isVisible($0.id) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
 
     /// The anchor the system keeps (ChangeAnchor bytes: the change log's epoch and generation).
@@ -516,6 +519,16 @@ public actor SyncEngine {
 
     /// Refreshes the library list; returns whether it changed.
     @discardableResult
+    /// Sets or clears the decryption key for an encrypted library (also updating the underlying client).
+    public func setRepoCrypt(_ repo: RepoID, _ crypt: SeafileCrypt?) async {
+        await client.setRepoCrypt(repo, crypt)
+        if crypt != nil {
+            unlockedEncryptedRepos.insert(repo)
+        } else {
+            unlockedEncryptedRepos.remove(repo)
+        }
+    }
+
     public func refreshLibraries() async throws -> Bool {
         var fresh = try await client.libraries()
         let old = libraries
@@ -536,6 +549,11 @@ public actor SyncEngine {
         let freshIDs = Set(fresh.map(\.id))
         missingSince = Dictionary(old.keys.filter { !freshIDs.contains($0) }.map { ($0, missingSince[$0] ?? at) }, uniquingKeysWith: { a, _ in a })
         libraries = now
+        var unlocked: Set<RepoID> = []
+        for l in now.values where l.encrypted {
+            if await client.repoCrypt(l.id) != nil { unlocked.insert(l.id) }
+        }
+        unlockedEncryptedRepos = unlocked
         // a library going away stays in the stored list until its items are removed below (finding 219: a
         // crash in between left item rows for a library no list held, never cleaned up)
         try await store.saveLibraries(Array(now.values) + gone.compactMap { old[$0] })
@@ -603,7 +621,7 @@ public actor SyncEngine {
     }
 
     func runSync(_ repo: RepoID) async throws -> Int {
-        guard let lib = libraries[repo], !lib.encrypted else { return 0 }
+        guard let lib = libraries[repo], !lib.encrypted || unlockedEncryptedRepos.contains(repo) else { return 0 }
         let known = try await store.anchor(repo)
         let started = Date()
         // where the first full sync starts from: what the quick listing showed, as it was before the head
@@ -848,14 +866,31 @@ public actor SyncEngine {
         do {
             let h = try FileHandle(forWritingTo: url)
             defer { try? h.close() }
-            try h.truncate(atOffset: UInt64(layout.size))
+            try h.truncate(atOffset: UInt64(layout.plaintextSize))
             let writer = BlockFileWriter(handle: h)
+            let isEncrypted = await client.repoCrypt(repo) != nil
             // refused while paused or when the disk would get too full; stopped mid-way by either (DiskGuard)
             try await guardedDownload(size: layout.size, to: url, admitted: admitted) { written in
-                try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
-                    try await writer.write(d, at: layout.start(ofBlock: i))
-                    progress?(Int64(d.count))
-                    try await written(Int64(d.count))
+                if isEncrypted {
+                    // For encrypted libraries, block-map reports ciphertext sizes (with PKCS7 padding),
+                    // so plaintext offsets are only known after decrypting blocks in index order.
+                    let ordered = OrderedBlockWriter(handle: h)
+                    try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
+                        try await ordered.put(i, d)
+                        progress?(Int64(d.count))
+                        try await written(Int64(d.count))
+                    }
+                    let finalSize = await ordered.bytesWritten
+                    guard finalSize == layout.plaintextSize else {
+                        throw SeafileError.corrupt("decrypted file is \(finalSize) bytes, expected \(layout.plaintextSize)")
+                    }
+                    try h.truncate(atOffset: UInt64(finalSize))
+                } else {
+                    try await BlockReader(client: client, repo: repo, maxInFlight: maxInFlight).fetch(layout, blocks: 0..<layout.blockIDs.count) { i, d in
+                        try await writer.write(d, at: layout.start(ofBlock: i))
+                        progress?(Int64(d.count))
+                        try await written(Int64(d.count))
+                    }
                 }
             }
         } catch {
@@ -899,6 +934,28 @@ public actor SyncEngine {
         do {
             let h = try FileHandle(forWritingTo: url)
             defer { try? h.close() }
+            if await client.repoCrypt(r.repo) != nil {
+                // Encrypted block-map holds ciphertext sizes, so decrypt sequentially from block 0 until
+                // covering the requested plaintext range.
+                let ordered = OrderedBlockWriter(handle: h)
+                var servedEnd: Int64 = 0
+                try await guardedDownload(size: layout.plaintextSize, to: url, item: id, admitted: admitted) { written in
+                    for i in 0..<layout.blockIDs.count {
+                        try await reader.fetch(layout, blocks: i..<(i + 1)) { idx, d in
+                            try await ordered.put(idx, d)
+                            try await written(Int64(d.count))
+                        }
+                        servedEnd = await ordered.bytesWritten
+                        if servedEnd >= range.upperBound { break }
+                    }
+                }
+                let served = 0..<servedEnd
+                try h.truncate(atOffset: UInt64(servedEnd))
+                try h.synchronize()
+                readAhead.served(id, version: layoutVersion, range: served, size: layout.plaintextSize)
+                onJournalChange?()
+                return (item, served)
+            }
             // report what was written (whole blocks), aligned; never an empty range for a non-empty file (78)
             // a read that follows this item's last one gets more than it asked (ReadAhead)
             let planned = readAhead.plan(id, version: layoutVersion, asked: range, size: layout.size)
@@ -1006,7 +1063,7 @@ public actor SyncEngine {
         guard let l = libraries[repo] else { throw EngineError.noSuchItem(.library(repo)) }
         if l.isReadOnly { throw EngineError.notAllowed("\(l.name) is read-only") }
         if isReadOnly(l) { throw EngineError.notAllowed(Self.sharedReadOnly(l.name)) }
-        if l.encrypted { throw EngineError.encryptedLibrary }
+        if l.encrypted && !unlockedEncryptedRepos.contains(repo) { throw EngineError.encryptedLibrary }
     }
 
     static let openStates: [JournalEntry.State] = [.pending, .sent, .failed]
@@ -2087,6 +2144,27 @@ actor BlockFileWriter {
     func write(_ d: Data, at off: Int64) throws {
         try handle.seek(toOffset: UInt64(off))
         try handle.write(contentsOf: d)
+    }
+}
+
+/// Writes decrypted blocks strictly in index order so plaintext offsets are exact
+/// even when blocks arrive out of order and `block-map` holds ciphertext sizes.
+actor OrderedBlockWriter {
+    let handle: FileHandle
+    private var nextIndex = 0
+    private var pending: [Int: Data] = [:]
+    private(set) var bytesWritten: Int64 = 0
+
+    init(handle: FileHandle) { self.handle = handle }
+
+    func put(_ index: Int, _ data: Data) throws {
+        pending[index] = data
+        while let d = pending.removeValue(forKey: nextIndex) {
+            try handle.seek(toOffset: UInt64(bytesWritten))
+            try handle.write(contentsOf: d)
+            bytesWritten += Int64(d.count)
+            nextIndex += 1
+        }
     }
 }
 

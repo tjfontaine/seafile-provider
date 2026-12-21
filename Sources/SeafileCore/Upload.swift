@@ -175,6 +175,13 @@ extension SeafileClient {
             fields.append(("expected_file_id", (options.probeExpectedFileID ?? expected).hex))
         }
         if let m = options.mtime { fields.append(("last_modify", ISO8601DateFormatter().string(from: m))) }
+        // Encrypted libraries must never send plaintext to the server upload-api: always encrypt client-side
+        // and upload through the block protocol.
+        if let crypt = repoCrypt(repo) {
+            try await options.beforePost?()
+            return try await uploadByBlocks(repo, parentDir: dir, name: name, source: source, mtime: options.mtime,
+                                            replace: isUpdate, crypt: crypt, progress: options.progress)
+        }
         let chunkSize = min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize)
         if let resume = options.session, source.size > Int64(chunkSize), options.probeExpectedFileID == nil {
             switch precondition {

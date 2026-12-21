@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SeafileCore
 
@@ -141,6 +142,193 @@ struct SeafileCryptTests {
         #expect(info?.randomKey == String(repeating: "ef", count: 48))
         #expect(info?.pwdHash == "hashval")
         #expect(info?.pwdHashAlgo == "argon2id")
+    }
+
+    @Test func fileLayoutEncryptedChecksBlockAlignmentAndOverhead() throws {
+        let b1 = ObjectID(String(repeating: "1", count: 40))!
+        let f = FileObject(version: 1, size: 100, blockIDs: [b1])
+        // Valid: 112 is multiple of 16 and 100 <= 112 <= 116
+        let layout = try FileLayout(file: f, blockSizes: [112], encrypted: true)
+        #expect(layout.plaintextSize == 100)
+        #expect(layout.size == 112)
+        // Invalid: not multiple of 16
+        #expect(throws: FileLayout.LayoutError.badBlockSize(105)) {
+            _ = try FileLayout(file: f, blockSizes: [105], encrypted: true)
+        }
+        // Invalid: overhead > 16 bytes for 1 block
+        #expect(throws: FileLayout.LayoutError.sizeMismatch(expected: 100, actual: 128)) {
+            _ = try FileLayout(file: f, blockSizes: [128], encrypted: true)
+        }
+        // Unencrypted still requires exact match
+        #expect(throws: FileLayout.LayoutError.sizeMismatch(expected: 100, actual: 112)) {
+            _ = try FileLayout(file: f, blockSizes: [112], encrypted: false)
+        }
+    }
+
+    @Test func blockReaderDecryptsVerifiedCiphertextBlocks() async throws {
+        struct BlockStub: HTTPTransport {
+            let cipher: Data
+            let blockID: ObjectID
+            func send(_ req: HTTPRequest) async throws -> HTTPResponse {
+                if req.url.path.contains("api2/ping") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data("\"pong\"".utf8))
+                }
+                if req.url.path.contains("download-info") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data(#"{"token":"st"}"#.utf8))
+                }
+                if req.url.path.contains("/block/\(blockID.hex)") {
+                    return HTTPResponse(status: 200, headers: [:], body: cipher)
+                }
+                return HTTPResponse(status: 404, headers: [:], body: Data())
+            }
+        }
+        let repo = try #require(RepoID(Self.repoID))
+        let home = try #require(URL(string: "http://127.0.0.1:8092"))
+        let (key, iv) = try SeafileCrypt.deriveKey(data: Data("vault-pw".utf8), version: 4, repoSalt: Self.salt32)
+        let crypt = SeafileCrypt(version: 4, key: key, iv: iv)
+        let plain = Data("Hello encrypted BlockReader!".utf8)
+        let cipher = try crypt.encrypt(plain)
+        let bid = SHA1.objectID(cipher)
+        let file = FileObject(version: 1, size: Int64(plain.count), blockIDs: [bid])
+        let layout = try FileLayout(file: file, blockSizes: [Int64(cipher.count)], encrypted: true)
+
+        let t = BlockStub(cipher: cipher, blockID: bid)
+        let client = SeafileClient(
+            endpoints: EndpointSelector(candidates: [home], transport: t),
+            transport: t,
+            accountToken: "api-tok",
+            retry: .none
+        )
+        await client.setRepoCrypt(repo, crypt)
+
+        actor Sink {
+            var data = Data()
+            func set(_ d: Data) { data = d }
+        }
+        let sink = Sink()
+        try await BlockReader(client: client, repo: repo).fetch(layout, blocks: 0..<1) { _, d in
+            await sink.set(d)
+        }
+        #expect(await sink.data == plain)
+    }
+
+    @Test func uploadEncryptsBlocksClientSideNeverSendsPlaintext() async throws {
+        final class UploadCapture: HTTPTransport, @unchecked Sendable {
+            struct State: Sendable {
+                var uploadedBlock: Data?
+                var commitBody: Data?
+                var hitPlainUploadAPI = false
+            }
+            let state = Mutex(State())
+            func send(_ req: HTTPRequest) async throws -> HTTPResponse {
+                let path = req.url.path
+                if path.contains("api2/ping") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data("\"pong\"".utf8))
+                }
+                if path.contains("download-info") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data(#"{"token":"st"}"#.utf8))
+                }
+                if path.contains("/file/detail/") || path.contains("api/v2.1/repos/\(SeafileCryptTests.repoID)/file/detail") {
+                    return HTTPResponse(status: 404, headers: [:], body: Data())
+                }
+                if path.contains("/upload-link") {
+                    state.withLock { $0.hitPlainUploadAPI = true }
+                    return HTTPResponse(status: 200, headers: [:], body: Data(#""http://127.0.0.1:8092/seafhttp/upload-api/x""#.utf8))
+                }
+                if path.contains("/upload-blks-link") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data(#""http://127.0.0.1:8092/seafhttp/upload-blks-api/x""#.utf8))
+                }
+                if path.contains("/check-blocks") {
+                    // Server says all requested blocks are missing
+                    return HTTPResponse(status: 200, headers: [:], body: req.body ?? Data("[]".utf8))
+                }
+                if path.contains("/block/") && req.method == "PUT" {
+                    let body = req.body
+                    state.withLock { $0.uploadedBlock = body }
+                    return HTTPResponse(status: 200, headers: [:], body: Data())
+                }
+                if path.contains("/upload-blks-api") {
+                    let body = req.body ?? Data()
+                    state.withLock { $0.commitBody = body }
+                    // Echo back computed file id from blockids + file_size
+                    let text = String(decoding: body, as: UTF8.self)
+                    let blockHex = text.split(separator: "\"").first { $0.count == 40 && Hex.decode(String($0)) != nil }.map(String.init) ?? ""
+                    let sizeMatch = text.components(separatedBy: "name=\"file_size\"\r\n\r\n").dropFirst().first?.components(separatedBy: "\r\n").first ?? "0"
+                    let f = FSObject.file(FileObject(version: 1, size: Int64(sizeMatch) ?? 0, blockIDs: [ObjectID(blockHex)!]))
+                    let resp = try JSONSerialization.data(withJSONObject: [["id": f.computedID.hex, "name": "secret.txt"]])
+                    return HTTPResponse(status: 200, headers: [:], body: resp)
+                }
+                if path.contains("/dir") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data(#"{"dirent_list":[]}"#.utf8))
+                }
+                return HTTPResponse(status: 404, headers: [:], body: Data())
+            }
+        }
+        let repo = try #require(RepoID(Self.repoID))
+        let home = try #require(URL(string: "http://127.0.0.1:8092"))
+        let (key, iv) = try SeafileCrypt.deriveKey(data: Data("vault-pw".utf8), version: 4, repoSalt: Self.salt32)
+        let crypt = SeafileCrypt(version: 4, key: key, iv: iv)
+        let plain = Data("TOP-SECRET-PLAINTEXT-MUST-NEVER-LEAVE-DEVICE".utf8)
+        let capture = UploadCapture()
+        let client = SeafileClient(
+            endpoints: EndpointSelector(candidates: [home], transport: capture),
+            transport: capture,
+            accountToken: "api-tok",
+            retry: .none
+        )
+        await client.setRepoCrypt(repo, crypt)
+
+        struct MemSource: UploadSource {
+            let data: Data
+            var size: Int64 { Int64(data.count) }
+            func read(offset: Int64, count: Int) throws -> Data {
+                let lo = Int(offset)
+                let hi = min(data.count, lo + count)
+                return data[lo..<hi]
+            }
+        }
+        let result = try await client.upload(repo, parentDir: "/", name: "secret.txt", source: MemSource(data: plain), precondition: .mustNotExist)
+        let snap = capture.state.withLock { $0 }
+        #expect(!snap.hitPlainUploadAPI)
+        let uploadedCipher = try #require(snap.uploadedBlock)
+        #expect(uploadedCipher != plain)
+        #expect(try crypt.decrypt(uploadedCipher) == plain)
+        #expect(result.size == Int64(plain.count))
+    }
+
+    @Test func syncEngineShowsEncryptedLibraryOnlyWhenUnlocked() async throws {
+        struct RepoListStub: HTTPTransport {
+            func send(_ req: HTTPRequest) async throws -> HTTPResponse {
+                if req.url.path.contains("api2/ping") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data("\"pong\"".utf8))
+                }
+                if req.url.path.contains("api2/repos") {
+                    let list = [["id": SeafileCryptTests.repoID, "name": "Vault", "type": "repo", "permission": "rw", "encrypted": true]]
+                    return HTTPResponse(status: 200, headers: [:], body: try JSONSerialization.data(withJSONObject: list))
+                }
+                return HTTPResponse(status: 404, headers: [:], body: Data())
+            }
+        }
+        let repo = try #require(RepoID(Self.repoID))
+        let home = try #require(URL(string: "http://127.0.0.1:8092"))
+        let t = RepoListStub()
+        let client = SeafileClient(
+            endpoints: EndpointSelector(candidates: [home], transport: t),
+            transport: t,
+            accountToken: "api-tok",
+            retry: .none
+        )
+        let engine = try await SyncEngine(client: client, store: try StateStore(path: nil), deviceName: "Test")
+        _ = try await engine.refreshLibraries()
+        #expect(await engine.isVisible(repo) == false)
+
+        let (key, iv) = try SeafileCrypt.deriveKey(data: Data("vault-pw".utf8), version: 4, repoSalt: Self.salt32)
+        await engine.setRepoCrypt(repo, SeafileCrypt(version: 4, key: key, iv: iv))
+        #expect(await engine.isVisible(repo) == true)
+
+        await engine.setRepoCrypt(repo, nil)
+        #expect(await engine.isVisible(repo) == false)
+        await engine.shutdown()
     }
     #endif
 }

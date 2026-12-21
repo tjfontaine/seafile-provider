@@ -122,6 +122,11 @@ public struct ClientCredentials: Sendable {
         if all.isEmpty { try? store.delete(syncKey); return }
         if let d = try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys]) { try? store.write(syncKey, String(decoding: d, as: UTF8.self)) }
     }
+    func repoCrypt(_ repo: RepoID) -> SeafileCrypt? {
+        guard let s = try? store.read(SeafileCrypt.keychainKey(repoID: repo)),
+              let d = s.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(SeafileCrypt.self, from: d)
+    }
 }
 
 /// Seafile's web API (`/api2`, `/api/v2.1`) with the account token, plus the sync protocol (`/seafhttp`)
@@ -133,6 +138,7 @@ public actor SeafileClient {
     let retry: RetryPolicy
     private var accountToken: String?
     private var syncTokens: [RepoID: String] = [:]
+    private var repoCrypts: [RepoID: SeafileCrypt] = [:]
     let credentials: ClientCredentials?
     /// `seafile-provider/<marketing> (<build>; <sha>)` from the bundle (BuildInfo), so the server log names the build.
     public nonisolated let userAgent = BuildInfo.current.userAgent
@@ -148,6 +154,17 @@ public actor SeafileClient {
     }
 
     public func setAccountToken(_ token: String?) { accountToken = token; syncTokens.removeAll() }
+
+    /// Sets or clears the in-memory decryption key for an encrypted library.
+    public func setRepoCrypt(_ repo: RepoID, _ crypt: SeafileCrypt?) {
+        repoCrypts[repo] = crypt
+    }
+
+    /// Returns the decryption key for an encrypted library (in-memory first, then shared Keychain).
+    public func repoCrypt(_ repo: RepoID) -> SeafileCrypt? {
+        if let c = repoCrypts[repo] { return c }
+        return credentials?.repoCrypt(repo)
+    }
 
     // MARK: plumbing
 

@@ -226,6 +226,7 @@ extension SeafileClient {
 
     /// Sends the blocks of `hashed` the server lacks (several in flight).
     func pushBlocks(_ repo: RepoID, hashed: ContentHasher.Result, source: any UploadSource, maxInFlight: Int = 4,
+                    crypt: SeafileCrypt? = nil, sourceOffsets: [ObjectID: (offset: Int64, length: Int)]? = nil,
                     progress: (@Sendable (Int64) -> Void)? = nil) async throws {
         let missing = try await missingBlocks(repo, hashed.blockIDs)
         var offsets: [ObjectID: Int64] = [:]
@@ -237,10 +238,19 @@ extension SeafileClient {
             var next = 0
             func launch() {
                 let id = todo[next]; next += 1
-                let o = offsets[id]!, n = sizes[id]!
-                g.addTask {
-                    try await self.putBlock(repo, id, try source.read(offset: o, count: n))
-                    return Int64(n)
+                if let crypt, let srcRange = sourceOffsets?[id] {
+                    g.addTask {
+                        let plain = try source.read(offset: srcRange.offset, count: srcRange.length)
+                        let cipher = try crypt.encrypt(plain)
+                        try await self.putBlock(repo, id, cipher)
+                        return Int64(srcRange.length)
+                    }
+                } else {
+                    let o = offsets[id]!, n = sizes[id]!
+                    g.addTask {
+                        try await self.putBlock(repo, id, try source.read(offset: o, count: n))
+                        return Int64(n)
+                    }
                 }
             }
             while next < todo.count && next < maxInFlight { launch() }
@@ -253,13 +263,40 @@ extension SeafileClient {
 
     /// Uploads a file block by block: hash locally, send only the blocks the server lacks (several in
     /// flight), then commit. A re-import or a resumed upload sends nothing it already has.
+    /// When `crypt` is provided (encrypted library), each 8 MiB block is encrypted client-side before
+    /// hashing/uploading; `file_size` remains the plaintext size.
     /// Creates only (`replace=0`): the server keeps both on a name clash. Updates use `upload(...)` with a
     /// version precondition (or this path on a server with the expected_file_id extension).
     public func uploadByBlocks(_ repo: RepoID, parentDir: String, name: String, source: any UploadSource,
                                mtime: Date? = nil, maxInFlight: Int = 4, replace: Bool = false,
+                               crypt: SeafileCrypt? = nil,
                                progress: (@Sendable (Int64) -> Void)? = nil) async throws -> UploadResult {
-        let hashed = try await ContentHasher().hashInBackground(source) // not on the client actor (finding 29)
-        try await pushBlocks(repo, hashed: hashed, source: source, maxInFlight: maxInFlight, progress: progress)
+        let activeCrypt = if let crypt { crypt } else { self.repoCrypt(repo) }
+        let hashed: ContentHasher.Result
+        var sourceOffsets: [ObjectID: (offset: Int64, length: Int)]?
+        if let activeCrypt {
+            let blockSize = ContentHasher().blockSize
+            var ids: [ObjectID] = [], cipherSizes: [Int] = []
+            var map: [ObjectID: (offset: Int64, length: Int)] = [:]
+            var off: Int64 = 0
+            while off < source.size {
+                try Task.checkCancellation()
+                let plain = try source.read(offset: off, count: blockSize)
+                guard !plain.isEmpty else { throw SeafileError.corrupt("short read at \(off)") }
+                let cipher = try activeCrypt.encrypt(plain)
+                let id = SHA1.objectID(cipher)
+                ids.append(id); cipherSizes.append(cipher.count)
+                if map[id] == nil { map[id] = (off, plain.count) }
+                off += Int64(plain.count)
+            }
+            let f = FSObject.file(FileObject(version: 1, size: source.size, blockIDs: ids))
+            hashed = ContentHasher.Result(size: source.size, blockIDs: ids, fileID: f.computedID, blockSizes: cipherSizes)
+            sourceOffsets = map
+        } else {
+            hashed = try await ContentHasher().hashInBackground(source) // not on the client actor (finding 29)
+        }
+        try await pushBlocks(repo, hashed: hashed, source: source, maxInFlight: maxInFlight,
+                             crypt: activeCrypt, sourceOffsets: sourceOffsets, progress: progress)
         let dir = parentDir.hasSuffix("/") && parentDir != "/" ? String(parentDir.dropLast()) : parentDir
         let (fid, stored) = try await commitBlocks(repo, dir: dir, name: name, hashed: hashed, replace: replace, mtime: mtime)
         guard fid == hashed.fileID else { throw SeafileError.corrupt("server file id \(fid) differs from local \(hashed.fileID)") }

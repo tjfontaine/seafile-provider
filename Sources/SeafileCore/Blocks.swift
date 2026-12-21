@@ -23,7 +23,8 @@ public struct BlockReader: Sendable {
     public func layout(file: ObjectID) async throws -> FileLayout {
         if file.isEmpty { return try FileLayout(file: FileObject(size: 0, blockIDs: []), blockSizes: []) }
         guard case .file(let f)? = try await client.fsObjects(repo, [file])[file] else { throw SeafileError.corrupt("\(file) is not a file") }
-        return try FileLayout(file: f, blockSizes: try await client.blockMap(repo, file: file))
+        let isEncrypted = await client.repoCrypt(repo) != nil
+        return try FileLayout(file: f, blockSizes: try await client.blockMap(repo, file: file), encrypted: isEncrypted)
     }
 
     /// Fetches the given blocks with at most `maxInFlight` requests at a time. `onBlock` gets each
@@ -31,15 +32,17 @@ public struct BlockReader: Sendable {
     public func fetch(_ layout: FileLayout, blocks: Range<Int>,
                       onBlock: @Sendable (Int, Data) async throws -> Void) async throws {
         let c = client, r = repo
+        let crypt = await c.repoCrypt(r)
         try await withThrowingTaskGroup(of: (Int, Data).self) { group in
             var next = blocks.lowerBound
             func launch() {
                 let i = next, id = layout.blockIDs[i]
                 next += 1
                 group.addTask {
-                    let d = try await c.block(r, id)
+                    let raw = try await c.block(r, id)
                     let want = layout.ends[i] - layout.start(ofBlock: i)
-                    guard d.count == want else { throw SeafileError.corrupt("block \(i) is \(d.count) bytes, expected \(want)") }
+                    guard raw.count == want else { throw SeafileError.corrupt("block \(i) is \(raw.count) bytes, expected \(want)") }
+                    let d = if let crypt { try crypt.decrypt(raw) } else { raw }
                     return (i, d)
                 }
             }
