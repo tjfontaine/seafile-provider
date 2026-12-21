@@ -82,12 +82,18 @@ enum PreviewData {
     /// Nothing set up yet: the first launch.
     static func empty() -> AppModel { AppModel(preview: []) }
 
+    static let previewStorage: [String: SeafileClient.AccountStorageInfo] = [
+        home.id: SeafileClient.AccountStorageInfo(usage: 42_500_000_000, total: 100_000_000_000),
+        work.id: SeafileClient.AccountStorageInfo(usage: 184_000_000_000, total: 200_000_000_000),
+    ]
+
     /// Two accounts doing well: one up to date, one uploading.
     static func typical() -> AppModel {
         AppModel(preview: [home, work],
                  status: [home.id: StatusSnapshot(accountID: home.id, state: .upToDate, lastSync: .now.addingTimeInterval(-180)),
                           work.id: StatusSnapshot(accountID: work.id, state: .syncing, pendingUploads: 6, activeTransfers: 2)],
-                 libraries: [home.id: libraries, work.id: Array(libraries.prefix(4))])
+                 libraries: [home.id: libraries, work.id: Array(libraries.prefix(4))],
+                 storage: previewStorage)
     }
 
     /// One account syncing with nothing counted yet: plain "Syncing", never "Syncing 0 items".

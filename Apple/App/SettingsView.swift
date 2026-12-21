@@ -159,6 +159,8 @@ struct AccountDetail: View {
     @State private var naming = false
     @State private var newName = ""
     @State private var newProblem: String?
+    @State private var storageInfo: SeafileClient.AccountStorageInfo?
+    @State private var deviceDisk: DiskReading?
 
     enum LoadState: Equatable { case loading, loaded, signedOut, failed }
 
@@ -193,15 +195,28 @@ struct AccountDetail: View {
             }
             #endif
             Section {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(account.displayName).font(.headline)
-                    // the host, with the full address in the tooltip (finding 121)
-                    Text(account.serverHost).help(account.primaryURL.absoluteString)
-                        .accessibilityIdentifier(A11yID.Settings.server(account.id))
-                    Text(model.isSignedOut(account) ? "Signed out" : account.signedInAs).font(.callout).secondaryText()
+                let snap = model.status[account.id]
+                let signedOut = model.isSignedOut(account)
+                HStack(spacing: 12) {
+                    AccountAvatar(
+                        name: account.displayName,
+                        symbol: StatusPresentation.rowSymbol(snap, signedOut: signedOut),
+                        tint: StatusPresentation.rowTint(snap, signedOut: signedOut),
+                        size: 44
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.displayName).font(.headline)
+                        // the host, with the full address in the tooltip (finding 121)
+                        Text(account.serverHost).font(.subheadline).secondaryText()
+                            .help(account.primaryURL.absoluteString)
+                            .accessibilityIdentifier(A11yID.Settings.server(account.id))
+                        Text(signedOut ? "Signed out" : account.signedInAs).font(.caption).secondaryText()
+                    }
+                    Spacer(minLength: 0)
                 }
+                .padding(.vertical, 2)
                 HStack {
-                    if model.isSignedOut(account) {
+                    if signedOut {
                         Button("Sign In…") { model.showSignIn(account) } // pre-filled for this account (finding 90)
                             .accessibilityLabel(AccountSpeech.signIn(account.displayName)) // finding 158
                             .accessibilityIdentifier(A11yID.Settings.signIn(account.id))
@@ -214,6 +229,55 @@ struct AccountDetail: View {
                     Button("Remove Account…", role: .destructive) { remove() }
                         .accessibilityLabel(AccountSpeech.remove(account.displayName))
                         .accessibilityIdentifier(A11yID.Settings.remove(account.id))
+                }
+            }
+            if storageInfo != nil || deviceDisk != nil {
+                Section("Storage") {
+                    if let s = storageInfo {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "externaldrive.fill")
+                                    .foregroundStyle(s.isCritical ? Color.red : (s.isNearFull ? Color.orange : Color.accentColor))
+                                    .accessibilityHidden(true)
+                                Text(s.summaryLine)
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                if let avail = s.available {
+                                    Text("\(ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)) free")
+                                        .font(.caption)
+                                        .secondaryText()
+                                } else {
+                                    Text("Unlimited")
+                                        .font(.caption)
+                                        .secondaryText()
+                                }
+                            }
+                            if let fraction = s.fractionUsed {
+                                ProgressView(value: fraction)
+                                    .tint(s.isCritical ? .red : (s.isNearFull ? .orange : .accentColor))
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    if let disk = deviceDisk {
+                        HStack(spacing: 8) {
+                            Image(systemName: "internaldrive")
+                                .secondaryText()
+                                .accessibilityHidden(true)
+                            Text("\(ByteCountFormatter.string(fromByteCount: disk.available, countStyle: .file)) free on \(HostPlatform.current.devicePhrase)")
+                                .font(.callout)
+                                .secondaryText()
+                            #if os(macOS) || os(Linux)
+                            Spacer()
+                            if model.freeingSpace[account.id] != nil {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Button("Free Up Space") { model.freeUpSpace(account) }
+                                    .buttonStyle(.bordered)
+                            }
+                            #endif
+                        }
+                    }
                 }
             }
             Section {
@@ -362,6 +426,16 @@ struct AccountDetail: View {
 
     func reload() async {
         load = .loading
+        #if DEBUG
+        if model.isPreview {
+            deviceDisk = DiskReading(available: 128_500_000_000, total: 512_000_000_000)
+        } else {
+            deviceDisk = DiskReading.of(AppGroup.container)
+        }
+        #else
+        deviceDisk = DiskReading.of(AppGroup.container)
+        #endif
+        async let storage = model.fetchStorage(for: account)
         do {
             libraries = try await model.loadLibraries(for: account, writableOnly: false)
             load = .loaded
@@ -370,6 +444,7 @@ struct AccountDetail: View {
         } catch {
             load = model.isSignedOut(account) ? .signedOut : .failed
         }
+        storageInfo = await storage
     }
 }
 

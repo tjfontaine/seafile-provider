@@ -142,6 +142,8 @@ final class AppModel {
     #if DEBUG
     /// Libraries each preview account lists (by account id), in place of the server's answer.
     @ObservationIgnored var previewLibraries: [String: [Library]] = [:]
+    /// Server storage quota/usage shown for preview accounts (by account id).
+    @ObservationIgnored var previewStorage: [String: SeafileClient.AccountStorageInfo] = [:]
     /// Preview accounts whose library list fails with a plain error (Settings' "couldn't load" state).
     @ObservationIgnored var previewLibraryFailure: Set<String> = []
     /// Preview accounts whose library list never arrives (Settings' loading state).
@@ -151,6 +153,7 @@ final class AppModel {
     /// timers; tokens live in memory, so `signedIn` decides which accounts read as signed in.
     init(preview accounts: [AccountConfig], status: [String: StatusSnapshot] = [:], signedIn: Set<String>? = nil,
          notices: [String: [SetupNotice]] = [:], problem: AppProblem? = nil, libraries: [String: [Library]] = [:],
+         storage: [String: SeafileClient.AccountStorageInfo] = [:],
          imports: [ImportJob] = []) {
         let store = InMemoryCredentialStore()
         for a in accounts where signedIn?.contains(a.id) ?? true { try? store.write(a.credentialKey, "preview") }
@@ -161,6 +164,7 @@ final class AppModel {
         isPreview = true
         self.accounts = accounts; self.status = status; self.notices = notices; self.problem = problem
         previewLibraries = libraries
+        previewStorage = storage
     }
     #endif
 
@@ -806,6 +810,18 @@ final class AppModel {
         #endif
         guard let c = client(for: account.id) else { throw NotSignedIn() }
         return Library.choices(try await c.libraries(), writableOnly: writableOnly)
+    }
+
+    /// Server storage usage and quota for an account; nil when signed out or unavailable.
+    func fetchStorage(for account: AccountConfig) async -> SeafileClient.AccountStorageInfo? {
+        #if DEBUG
+        if isPreview {
+            guard !isSignedOut(account) else { return nil }
+            return previewStorage[account.id]
+        }
+        #endif
+        guard !isSignedOut(account), let c = client(for: account.id) else { return nil }
+        return try? await c.accountStorage()
     }
 
     /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.

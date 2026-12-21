@@ -312,12 +312,54 @@ public actor SeafileClient {
         return t
     }
 
-    /// Bytes the account may still store (`api2/account/info/`); nil when it has no quota (total < 0).
-    public func spaceLeft() async throws -> Int64? {
+    /// Server-side storage quota and usage for an account (`api2/account/info/`).
+    public struct AccountStorageInfo: Sendable, Equatable {
+        public var usage: Int64
+        /// `nil` when the server reports no quota limit (`total < 0`).
+        public var total: Int64?
+
+        public init(usage: Int64, total: Int64?) {
+            self.usage = max(0, usage)
+            if let total, total >= 0 {
+                self.total = total
+            } else {
+                self.total = nil
+            }
+        }
+
+        public var fractionUsed: Double? {
+            guard let total, total > 0 else { return nil }
+            return min(1.0, max(0.0, Double(usage) / Double(total)))
+        }
+
+        public var available: Int64? {
+            total.map { max(0, $0 - usage) }
+        }
+
+        public var isNearFull: Bool { (fractionUsed ?? 0) >= 0.85 }
+        public var isCritical: Bool { (fractionUsed ?? 0) >= 0.95 }
+
+        public var summaryLine: String {
+            let used = ByteCountFormatter.string(fromByteCount: usage, countStyle: .file)
+            if let total {
+                let cap = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                return "\(used) of \(cap) used"
+            }
+            return "\(used) used on server"
+        }
+    }
+
+    /// Storage quota and current usage (`api2/account/info/`).
+    public func accountStorage() async throws -> AccountStorageInfo {
         let o = try json(try await send("api2/account/info/")) as? [String: Any] ?? [:]
         let total = (o["total"] as? NSNumber)?.int64Value ?? -2
         let usage = (o["usage"] as? NSNumber)?.int64Value ?? 0
-        return total < 0 ? nil : max(0, total - usage)
+        return AccountStorageInfo(usage: usage, total: total < 0 ? nil : total)
+    }
+
+    /// Bytes the account may still store (`api2/account/info/`); nil when it has no quota (total < 0).
+    public func spaceLeft() async throws -> Int64? {
+        try await accountStorage().available
     }
 
     public func libraries() async throws -> [Library] {
