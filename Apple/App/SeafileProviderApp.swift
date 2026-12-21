@@ -31,6 +31,13 @@ struct SeafileProviderApp: App {
         Window("Diagnostics", id: WindowID.diagnostics) {
             DiagnosticsView(model: model)
         }
+        Window("Search Seafile", id: WindowID.search) {
+            SearchView(model: model)
+                .frame(minWidth: 460, idealWidth: 560, minHeight: 360, idealHeight: 480)
+        }
+        Window("Recent Activity", id: WindowID.activity) {
+            RecentChangesView(model: model)
+        }
         Settings {
             SettingsView(model: model)
         }

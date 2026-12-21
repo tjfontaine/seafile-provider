@@ -170,6 +170,20 @@ enum DomainController {
         return NSFileProviderManager(for: account.domain)
     }
 
+    /// Signals the domain root container (e.g. after unlocking or locking an encrypted library).
+    @discardableResult
+    static func signalRoot(_ account: AccountConfig) async -> Bool {
+        guard let m = await manager(account) else { log.error("signal root: no manager for the domain"); return false }
+        do {
+            try await m.signalEnumerator(for: .rootContainer)
+            log.info("signal: root container signalled")
+            return true
+        } catch {
+            log.error("signal root failed: \(Redact.code(error), privacy: .public)")
+            return false
+        }
+    }
+
     /// Signals the working set; the result is logged publicly (finding 84: failures were swallowed).
     @discardableResult
     static func signal(_ account: AccountConfig) async -> Bool {

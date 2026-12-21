@@ -4,6 +4,11 @@
 final class AppModel {
     var accounts: [AccountConfig] = []
     var status: [String: StatusSnapshot] = [:]
+    /// Peak active download bytes / file count for Live Activity progress bars (reset when idle).
+    #if os(iOS)
+    private var peakTransferBytes: Int64 = 0
+    private var peakTransferFiles: Int = 0
+    #endif
     /// A problem shown in the menu until the next success or until closed (finding 107).
     var problem: AppProblem?
     /// Free Up Space while it runs, per account: the progress line (Mac results for 081c225: 6 s with
@@ -445,7 +450,20 @@ final class AppModel {
             let active = accounts.compactMap { s[$0.id] }
             let uploading = active.reduce(0) { $0 + $1.pendingUploads }
             let downloading = active.reduce(0) { $0 + ($1.downloads?.files ?? 0) }
+            let bytesLeft = active.reduce(Int64(0)) { $0 + ($1.downloads?.bytesLeft ?? 0) }
             let totalActive = uploading + downloading
+            let progress: Double
+            if totalActive == 0 {
+                peakTransferBytes = 0
+                peakTransferFiles = 0
+                progress = 1.0
+            } else if bytesLeft > 0 {
+                peakTransferBytes = max(peakTransferBytes, bytesLeft)
+                progress = peakTransferBytes > 0 ? Double(peakTransferBytes - bytesLeft) / Double(peakTransferBytes) : 0.0
+            } else {
+                peakTransferFiles = max(peakTransferFiles, totalActive)
+                progress = peakTransferFiles > 0 ? Double(peakTransferFiles - totalActive) / Double(peakTransferFiles) : 0.0
+            }
             let firstAccount = accounts.first?.displayName ?? "Seafile"
             let title = uploading > 0 && downloading > 0 ? "Syncing files" : uploading > 0 ? "Uploading" : "Downloading"
             let detail = active.compactMap { $0.downloads?.line }.first ?? (Wording.count(totalActive, "file") + " remaining")
@@ -454,7 +472,7 @@ final class AppModel {
                 activeCount: totalActive,
                 title: title,
                 detail: detail,
-                progress: totalActive > 0 ? 0.5 : 1.0
+                progress: progress
             )
             #endif
             #if os(iOS) && canImport(WidgetKit)
@@ -875,11 +893,15 @@ final class AppModel {
             throw SeafileCryptError.invalidHex
         }
         try credentials.write(SeafileCrypt.keychainKey(repoID: library.id), json)
+        Task { _ = await DomainController.signalRoot(account) }
     }
 
     /// Removes the saved decryption key for an encrypted library from Keychain.
-    func lockEncryptedLibrary(_ repoID: RepoID) {
+    func lockEncryptedLibrary(_ repoID: RepoID, account: AccountConfig? = nil) {
         try? credentials.delete(SeafileCrypt.keychainKey(repoID: repoID))
+        if let account {
+            Task { _ = await DomainController.signalRoot(account) }
+        }
     }
 
     /// Server storage usage and quota for an account; nil when signed out or unavailable.

@@ -330,5 +330,95 @@ struct SeafileCryptTests {
         #expect(await engine.isVisible(repo) == false)
         await engine.shutdown()
     }
+
+    @Test(.enabled(if: Scratch.enabled))
+    func scratchEncryptedLibraryEndToEnd() async throws {
+        let client = try await Scratch.client()
+        let password = "scratch-vault-password-123!"
+        let repoName = "enc-e2e-\(UUID().uuidString.prefix(8))"
+        let createResp = try await client.send(
+            "api2/repos/",
+            method: "POST",
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data("name=\(repoName)&passwd=\(password)".utf8),
+            idempotent: false
+        )
+        let createJSON = try #require(try JSONSerialization.jsonObject(with: createResp.body) as? [String: Any])
+        let repo = try #require((createJSON["repo_id"] as? String).flatMap(RepoID.init))
+        do {
+            // 1. Fetch real encryption metadata from server
+            let info = try #require(try await client.encryptedRepoInfo(repo))
+            #expect(info.repoID == repo)
+            #expect(info.encVersion >= 2)
+            #expect(!info.magic.isEmpty)
+
+            // 2. Verify magic against real server (right & wrong password)
+            #expect(try SeafileCrypt.verifyPassword(password, repoID: repo.value, magic: info.magic, version: info.encVersion, repoSalt: info.salt))
+            #expect(!(try SeafileCrypt.verifyPassword("wrong-pw", repoID: repo.value, magic: info.magic, version: info.encVersion, repoSalt: info.salt)))
+
+            // 3. Derive real repo key (random_key -> secret_key -> re-derive)
+            let crypt: SeafileCrypt
+            if !info.randomKey.isEmpty {
+                crypt = try SeafileCrypt.decryptRepoKey(password: password, randomKey: info.randomKey, version: info.encVersion, repoSalt: info.salt)
+            } else {
+                let (k, iv) = try SeafileCrypt.deriveKey(data: Data(password.utf8), version: info.encVersion, repoSalt: info.salt)
+                crypt = SeafileCrypt(version: info.encVersion, key: k, iv: iv)
+            }
+
+            // 4. SyncEngine hides while locked, reveals when unlocked
+            let engine = try await SyncEngine(client: client, store: try StateStore(path: nil), deviceName: "EncE2E")
+            _ = try await engine.refreshLibraries()
+            #expect(await engine.isVisible(repo) == false)
+
+            await engine.setRepoCrypt(repo, crypt)
+            _ = try await engine.refreshLibraries()
+            #expect(await engine.isVisible(repo) == true)
+
+            // 5. Upload plaintext through client.upload (must encrypt client-side via uploadByBlocks)
+            struct MemSource: UploadSource {
+                let data: Data
+                var size: Int64 { Int64(data.count) }
+                func read(offset: Int64, count: Int) throws -> Data {
+                    let lo = Int(offset)
+                    return data[lo..<min(data.count, lo + count)]
+                }
+            }
+            let plain = Data("Live encrypted Seafile E2E payload — \(UUID().uuidString)".utf8)
+            let up = try await client.upload(repo, parentDir: "/", name: "hello-vault.txt", source: MemSource(data: plain), precondition: .mustNotExist)
+            #expect(up.size == Int64(plain.count))
+
+            // 6. Confirm server actually stored ciphertext (not plaintext)
+            let layout = try await BlockReader(client: client, repo: repo).layout(file: up.fileID)
+            #expect(layout.plaintextSize == Int64(plain.count))
+            let rawBlock = try await client.block(repo, layout.blockIDs[0])
+            #expect(rawBlock != plain)
+            #expect(try crypt.decrypt(rawBlock) == plain)
+
+            // 7. Sync and verify SyncEngine.fetchContents & fetchPartial return exact plaintext
+            _ = try await engine.sync(repo)
+            let kids = try await engine.children(of: .library(repo))
+            let item = try #require(kids.first { $0.filename == "hello-vault.txt" })
+            let tmpWhole = FileManager.default.temporaryDirectory.appendingPathComponent("enc-whole-\(UUID().uuidString)")
+            let tmpPart = FileManager.default.temporaryDirectory.appendingPathComponent("enc-part-\(UUID().uuidString)")
+            defer {
+                try? FileManager.default.removeItem(at: tmpWhole)
+                try? FileManager.default.removeItem(at: tmpPart)
+            }
+            _ = try await engine.fetchContents(item.id, to: tmpWhole)
+            let fetchedWhole = try Data(contentsOf: tmpWhole)
+            #expect(fetchedWhole == plain)
+
+            let (_, served) = try await engine.fetchPartial(item.id, range: 0..<16, alignment: 1, to: tmpPart)
+            let fetchedPart = try Data(contentsOf: tmpPart)
+            #expect(served.upperBound >= 16)
+            #expect(fetchedPart.prefix(16) == plain.prefix(16))
+
+            await engine.shutdown()
+        } catch {
+            try? await client.deleteLibrary(repo)
+            throw error
+        }
+        try? await client.deleteLibrary(repo)
+    }
     #endif
 }

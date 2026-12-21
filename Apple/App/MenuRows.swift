@@ -219,6 +219,10 @@ struct MenuFooter: View {
                 Button("Import Folder…") { fromMenu { model.beginImport() } }
                     .disabled(model.accounts.isEmpty)
                     .accessibilityIdentifier(A11yID.Menu.importFolder)
+                Button("Search Files…") { fromMenu { model.show(WindowID.search) } }
+                    .disabled(model.accounts.isEmpty)
+                Button("Recent Activity…") { fromMenu { model.show(WindowID.activity) } }
+                    .disabled(model.accounts.isEmpty)
                 if !model.accounts.isEmpty { // finding 89
                     Button("Add Account…") { fromMenu { model.showSignIn(nil) } }
                         .accessibilityIdentifier(A11yID.Menu.addAccount)

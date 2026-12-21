@@ -363,7 +363,7 @@ struct AccountDetail: View {
                                 Spacer()
                                 if isUnlocked {
                                     Button("Lock") {
-                                        model.lockEncryptedLibrary(l.id)
+                                        model.lockEncryptedLibrary(l.id, account: account)
                                         unlockedRepoIDs.remove(l.id.value)
                                     }
                                     .font(.caption)

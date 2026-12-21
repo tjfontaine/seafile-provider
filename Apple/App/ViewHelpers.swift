@@ -35,6 +35,8 @@ enum WindowID {
     static let importFolder = "import"
     static let diagnostics = "diagnostics"
     static let settings = "settings"
+    static let search = "search"
+    static let activity = "activity"
 }
 
 /// Secondary text that turns primary under Increase Contrast (finding 149), read live from the
