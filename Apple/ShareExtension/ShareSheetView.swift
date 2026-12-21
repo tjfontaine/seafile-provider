@@ -223,7 +223,9 @@ struct ShareSheetView: View {
                 }
             }
             .navigationTitle("Save to Seafile")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(model.accounts.isEmpty ? "Close" : "Cancel", action: cancel)
@@ -295,7 +297,9 @@ private struct ShareFolderPickerView: View {
             }
         }
         .navigationTitle(title)
+        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {

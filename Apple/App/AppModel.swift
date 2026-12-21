@@ -441,6 +441,25 @@ final class AppModel {
                 }
             }
             status = s
+            #if os(iOS) && canImport(ActivityKit)
+            let active = accounts.compactMap { s[$0.id] }
+            let uploading = active.reduce(0) { $0 + $1.pendingUploads }
+            let downloading = active.reduce(0) { $0 + ($1.downloads?.files ?? 0) }
+            let totalActive = uploading + downloading
+            let firstAccount = accounts.first?.displayName ?? "Seafile"
+            let title = uploading > 0 && downloading > 0 ? "Syncing files" : uploading > 0 ? "Uploading" : "Downloading"
+            let detail = active.compactMap { $0.downloads?.line }.first ?? (Wording.count(totalActive, "file") + " remaining")
+            SeafileTransferActivity.sync(
+                accountName: firstAccount,
+                activeCount: totalActive,
+                title: title,
+                detail: detail,
+                progress: totalActive > 0 ? 0.5 : 1.0
+            )
+            #endif
+            #if os(iOS) && canImport(WidgetKit)
+            WidgetCenter.shared.reloadAllTimelines()
+            #endif
         }
     }
 

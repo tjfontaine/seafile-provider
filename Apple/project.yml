@@ -117,6 +117,8 @@ targets:
         embed: true
       - target: SeafileProviderUI
         embed: true
+      - target: SeafileShareExtension
+        embed: true
       - package: SeafileCore
         product: SeafileCore
         link: false
@@ -166,6 +168,8 @@ targets:
         embed: true
       - target: SeafileProviderUI
         embed: true
+      - target: SeafileShareExtension
+        embed: true
       - package: SeafileCore
         product: SeafileCore
         link: false
@@ -190,6 +194,30 @@ targets:
           mkdir -p "$(dirname "$out")"
           sed "s/__BUNDLE_ID__/${PRODUCT_BUNDLE_IDENTIFIER}/g" "${SCRIPT_INPUT_FILE_0}" > "$out"
           plutil -lint "$out"
+
+  SeafileShareExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: ShareExtension
+        excludes: [Info.plist, Info-iOS.plist, ShareExtension.entitlements, ShareExtension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: FileProvider.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).share
+        PRODUCT_NAME: SeafileShare
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
 
   ProviderSharedTests:
     type: bundle.unit-test
@@ -312,6 +340,8 @@ targets:
         embed: true
       - target: SeafileShareExtension-iOS
         embed: true
+      - target: SeafileWidgets-iOS
+        embed: true
       - package: SeafileCore
         product: SeafileCore
         link: false
@@ -330,7 +360,7 @@ targets:
     platform: iOS
     sources:
       - path: ShareExtension
-        excludes: [Info-iOS.plist, ShareExtension-iOS.entitlements]
+        excludes: [Info.plist, Info-iOS.plist, ShareExtension.entitlements, ShareExtension-iOS.entitlements]
       - path: PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:
@@ -347,6 +377,33 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: ShareExtension/Info-iOS.plist
         CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension-iOS.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  SeafileWidgets-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes: [Info-iOS.plist, Widgets-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared-iOS
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).widgets
+        PRODUCT_NAME: SeafileWidgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Widgets/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/Widgets-iOS.entitlements
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
         APPLICATION_EXTENSION_API_ONLY: YES
 

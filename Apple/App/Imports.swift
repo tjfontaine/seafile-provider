@@ -10,6 +10,8 @@
 #elseif os(iOS)
 @_exported import UIKit
 @_exported import BackgroundTasks
+@_exported import ActivityKit
+@_exported import WidgetKit
 #endif
 @_exported import SwiftUI
 @_exported import FileProvider

@@ -1,14 +1,21 @@
 import Foundation
 import SwiftUI
+#if os(iOS)
 import UIKit
+typealias SharePlatformViewController = UIViewController
+#else
+import AppKit
+typealias SharePlatformViewController = NSViewController
+#endif
 import UniformTypeIdentifiers
 
 @MainActor
-final class ShareViewController: UIViewController {
+final class ShareViewController: SharePlatformViewController {
     private let stagingDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("seafile-share-\(UUID().uuidString)", isDirectory: true)
     private let model = ShareModel()
 
+    #if os(iOS)
     override func viewDidLoad() {
         super.viewDidLoad()
         let root = ShareSheetView(
@@ -27,7 +34,24 @@ final class ShareViewController: UIViewController {
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         host.didMove(toParent: self)
+        beginStaging()
+    }
+    #else
+    override func loadView() {
+        let root = ShareSheetView(
+            model: model,
+            finish: { [weak self] in self?.complete() },
+            cancel: { [weak self] in self?.cancelRequest() }
+        )
+        .frame(minWidth: 380, idealWidth: 420, minHeight: 360, idealHeight: 460)
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = [.preferredContentSize]
+        view = host
+        beginStaging()
+    }
+    #endif
 
+    private func beginStaging() {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
             .map(UncheckedProvider.init)
