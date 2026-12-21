@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One write, recorded before it is sent (ARCHITECTURE.md, D3). After a crash, a dropped connection or a killed
 /// extension, `OperationExecutor.recover` asks the server what actually happened; nothing is retried blind.
@@ -91,22 +92,20 @@ public enum WriteOutcome: Sendable, Equatable {
 
 /// Whether the server enforces expected_file_id at commit time (fileserver patch 0008). Found out by the
 /// first small update (a probe that never writes on a server with the extension); nil until then.
-public final class PreconditionSupport: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Bool?
-    public init(_ v: Bool? = nil) { value = v }
-    public var known: Bool? { lock.lock(); defer { lock.unlock() }; return value }
-    func set(_ v: Bool) { lock.lock(); value = v; lock.unlock() }
+public final class PreconditionSupport: Sendable {
+    private let value: Mutex<Bool?>
+    public init(_ v: Bool? = nil) { value = Mutex(v) }
+    public var known: Bool? { value.withLock { $0 } }
+    func set(_ v: Bool) { value.withLock { $0 = v } }
 }
 
 /// What the server's fork offers beyond expected_file_id (server-info `features`, finding 245): read by
 /// the executor on each write, refreshed by the engine with the file-id check (every 10 minutes).
-public final class ForkFeatures: @unchecked Sendable {
-    private let lock = NSLock()
-    private var info: ServerInfo?
-    public init(_ info: ServerInfo? = nil) { self.info = info }
-    func set(_ i: ServerInfo) { lock.lock(); info = i; lock.unlock() }
-    private func has(_ f: (ServerInfo) -> Bool) -> Bool { lock.lock(); defer { lock.unlock() }; return info.map(f) ?? false }
+public final class ForkFeatures: Sendable {
+    private let info: Mutex<ServerInfo?>
+    public init(_ info: ServerInfo? = nil) { self.info = Mutex(info) }
+    func set(_ i: ServerInfo) { info.withLock { $0 = i } }
+    private func has(_ f: (ServerInfo) -> Bool) -> Bool { info.withLock { $0.map(f) ?? false } }
     public var conditionalOps: Bool { has(\.supportsConditionalOps) }
     public var uploadSessions: Bool { has(\.supportsUploadSessions) }
     public var nonBMPNames: Bool { has(\.supportsNonBMPNames) }

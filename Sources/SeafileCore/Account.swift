@@ -169,13 +169,12 @@ public protocol CredentialStore: Sendable {
     func delete(_ key: String) throws
 }
 
-public final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [String: String] = [:]
+public final class InMemoryCredentialStore: CredentialStore, Sendable {
+    private let items = Mutex<[String: String]>([:])
     public init() {}
-    public func read(_ key: String) throws -> String? { lock.lock(); defer { lock.unlock() }; return items[key] }
-    public func write(_ key: String, _ value: String) throws { lock.lock(); items[key] = value; lock.unlock() }
-    public func delete(_ key: String) throws { lock.lock(); items[key] = nil; lock.unlock() }
+    public func read(_ key: String) throws -> String? { items.withLock { $0[key] } }
+    public func write(_ key: String, _ value: String) throws { items.withLock { $0[key] = value } }
+    public func delete(_ key: String) throws { items.withLock { $0[key] = nil } }
 }
 
 /// Onboarding: find out what the server offers, sign in by password or by SSO, keep the token.
