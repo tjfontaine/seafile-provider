@@ -159,6 +159,12 @@ struct AccountDetail: View {
     @State private var naming = false
     @State private var newName = ""
     @State private var newProblem: String?
+    private struct UnlockSheetItem: Identifiable {
+        let library: Library
+        var id: String { library.id.value }
+    }
+    @State private var unlockingLibrary: UnlockSheetItem?
+    @State private var unlockedRepoIDs: Set<String> = []
     @State private var storageInfo: SeafileClient.AccountStorageInfo?
     @State private var deviceDisk: DiskReading?
 
@@ -345,6 +351,33 @@ struct AccountDetail: View {
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
                         // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
                         // read-only libraries get no row: the caption and the label say so
+                        if l.encrypted {
+                            let isUnlocked = unlockedRepoIDs.contains(l.id.value) || model.isLibraryUnlocked(l.id)
+                            HStack(spacing: 8) {
+                                Label(
+                                    isUnlocked ? "Decryption key saved locally" : "Locked",
+                                    systemImage: isUnlocked ? "lock.open.fill" : "lock.fill"
+                                )
+                                .font(.caption)
+                                .secondaryText()
+                                Spacer()
+                                if isUnlocked {
+                                    Button("Lock") {
+                                        model.lockEncryptedLibrary(l.id)
+                                        unlockedRepoIDs.remove(l.id.value)
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.bordered)
+                                } else {
+                                    Button("Unlock…") {
+                                        unlockingLibrary = UnlockSheetItem(library: l)
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding(.leading, 28)
+                        }
                         if !l.isOwned && !l.isReadOnly {
                             VStack(alignment: .leading, spacing: 2) {
                                 Toggle(SettingsText.allowChanges, isOn: Binding(
@@ -392,6 +425,14 @@ struct AccountDetail: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(SettingsText.newLibraryMessage)
+        }
+        .sheet(item: $unlockingLibrary) { item in
+            EncryptedLibraryUnlockView(model: model, account: account, library: item.library)
+                .onDisappear {
+                    if model.isLibraryUnlocked(item.library.id) {
+                        unlockedRepoIDs.insert(item.library.id.value)
+                    }
+                }
         }
         .accessibilityElement(children: .contain) // the id stays on the form, not its fields (Mac re-test of ba30fae)
         .accessibilityIdentifier(A11yID.Settings.account(account.id))

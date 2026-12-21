@@ -416,6 +416,29 @@ public actor SeafileClient {
         return t
     }
 
+    /// Encryption metadata from `api2/repos/<repo_id>/download-info/`, or `nil` if the library is not encrypted.
+    /// Also caches the sync token if returned so no extra `download-info` call is wasted.
+    public func encryptedRepoInfo(_ repo: RepoID) async throws -> EncryptedRepoInfo? {
+        let o = try json(try await send("api2/repos/\(repo.value)/download-info/")) as? [String: Any] ?? [:]
+        if let t = o["token"] as? String, !t.isEmpty {
+            syncTokens[repo] = t
+            credentials?.setSyncToken(repo, t)
+        }
+        let isEncrypted = (o["encrypted"] as? Bool) ?? (((o["encrypted"] as? NSNumber)?.intValue ?? 0) != 0)
+        guard isEncrypted else { return nil }
+        let encVersion = (o["enc_version"] as? NSNumber)?.intValue ?? 2
+        return EncryptedRepoInfo(
+            repoID: repo,
+            encVersion: encVersion,
+            salt: o["salt"] as? String ?? "",
+            magic: o["magic"] as? String ?? "",
+            randomKey: o["random_key"] as? String ?? "",
+            pwdHash: o["pwd_hash"] as? String ?? "",
+            pwdHashAlgo: o["pwd_hash_algo"] as? String ?? "",
+            pwdHashParams: o["pwd_hash_params"] as? String ?? ""
+        )
+    }
+
     // MARK: sync protocol reads
 
     /// Cap for the big sync-protocol answers (fs-id-list, pack-fs): ~6 million ids, or a pack of objects.

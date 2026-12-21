@@ -831,6 +831,57 @@ final class AppModel {
         return Library.choices(try await c.libraries(), writableOnly: writableOnly)
     }
 
+    /// True when the derived AES key for an encrypted library is saved in Keychain.
+    func isLibraryUnlocked(_ repoID: RepoID) -> Bool {
+        ((try? credentials.read(SeafileCrypt.keychainKey(repoID: repoID))) ?? nil) != nil
+    }
+
+    /// Verifies an encrypted library password locally against `magic` and `random_key`, then saves the
+    /// derived `(version, key, iv)` JSON in Keychain. Never sends the password to the server.
+    func unlockEncryptedLibrary(_ library: Library, account: AccountConfig, password: String) async throws {
+        #if DEBUG
+        if isPreview { return }
+        #endif
+        guard let c = client(for: account.id) else { throw NotSignedIn() }
+        guard let info = try await c.encryptedRepoInfo(library.id) else { return }
+        if !info.magic.isEmpty {
+            let valid = try SeafileCrypt.verifyPassword(
+                password,
+                repoID: library.id.value,
+                magic: info.magic,
+                version: info.encVersion,
+                repoSalt: info.salt
+            )
+            guard valid else { throw SeafileCryptError.wrongPassword }
+        }
+        let crypt: SeafileCrypt
+        if !info.randomKey.isEmpty {
+            crypt = try SeafileCrypt.decryptRepoKey(
+                password: password,
+                randomKey: info.randomKey,
+                version: info.encVersion,
+                repoSalt: info.salt
+            )
+        } else {
+            let (key, iv) = try SeafileCrypt.deriveKey(
+                data: Data(password.utf8),
+                version: info.encVersion,
+                repoSalt: info.salt
+            )
+            crypt = SeafileCrypt(version: info.encVersion, key: key, iv: iv)
+        }
+        let data = try JSONEncoder().encode(crypt)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw SeafileCryptError.invalidHex
+        }
+        try credentials.write(SeafileCrypt.keychainKey(repoID: library.id), json)
+    }
+
+    /// Removes the saved decryption key for an encrypted library from Keychain.
+    func lockEncryptedLibrary(_ repoID: RepoID) {
+        try? credentials.delete(SeafileCrypt.keychainKey(repoID: repoID))
+    }
+
     /// Server storage usage and quota for an account; nil when signed out or unavailable.
     func fetchStorage(for account: AccountConfig) async -> SeafileClient.AccountStorageInfo? {
         #if DEBUG
