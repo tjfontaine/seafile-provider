@@ -124,6 +124,14 @@ public enum FileIDPairing {
             switch origin(s.path, log) {
             case .untouched: continue
             case .new:
+                // Never split a directory content-rename whose children weren't included in `changes`
+                // (TreeDiff drops children of paired directory renames): doing so emits an empty
+                // destination folder and deletes the source subtree, silently hiding every file inside.
+                if s.entry.isDirectory, let f = s.tdFrom,
+                   (!known.below(f).isEmpty || !s.entry.id.isEmpty),
+                   !sides.contains(where: { let sy = nfc($0.path); return sy != y && under(sy, y) }) {
+                    continue
+                }
                 // The log calls it new. That splits the diff's content rename only when the log could have
                 // known the source: an item whose id we never learned (made and renamed inside one span
                 // the server's log took in one go) leaves the diff's answer standing (finding 244).

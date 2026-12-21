@@ -183,6 +183,20 @@ import Testing
         #expect(o.update.deleted == [try #require(o.before["/a"])])
     }
 
+    @Test func splittingNonEmptyDirectoryRenameNeverDropsSubtree() async throws {
+        // Regression test caught by EdgeCaseScratchTests: when TreeDiff pairs a moved non-empty
+        // folder (/l1/l2 -> /target/l2), it drops the children from `changes`. If the server's
+        // file-id log reports delete+add instead of move, splitting the directory rename would
+        // leave /target/l2 empty and delete /l1/l2's entire subtree from the local map.
+        let o = try await Self.run(
+            ["/l1/l2/l3/leaf.txt": "keep me"],
+            ["/target/l2/l3/leaf.txt": "keep me"],
+            log: [Self.ev(.delete, "/l1/l2", dir: true, uuid: 1), Self.ev(.add, "/target/l2", dir: true, uuid: 2)]
+        )
+        #expect(o.after["/target/l2/l3/leaf.txt"] == o.before["/l1/l2/l3/leaf.txt"])
+        #expect(o.split == 0)
+    }
+
     @Test func theLogSilentMeansTheDiffDecides() async throws {
         // an emoji name has no id: no event for it, so the diff's rename stands
         let o = try await Self.run(["/a": "same", "/z": "1"], ["/b": "same", "/z": "2"], log: [Self.ev(.modify, "/z")])
