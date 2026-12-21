@@ -43,6 +43,7 @@
 	<key>NSLocalNetworkUsageDescription</key><string>Seafile connects to your Seafile server on your local network.</string>
 	<key>NSCameraUsageDescription</key><string>Seafile uses the camera to scan documents directly into your libraries.</string>
 	<key>NSSupportsLiveActivities</key><true/>
+	<!-- Confirm export compliance in App Store Connect: SeafileCrypt uses OS-provided CommonCrypto AES (v2/v3/v4) for encrypted libraries in addition to HTTPS. -->
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>

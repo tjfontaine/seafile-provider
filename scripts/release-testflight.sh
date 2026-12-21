@@ -88,6 +88,17 @@ archive_and_export() {
     > "$OUT_DIR/archive-$label.log" 2>&1 \
     || { tail -40 "$OUT_DIR/archive-$label.log"; die "archive $label failed (log: $OUT_DIR/archive-$label.log)"; }
 
+  step "verify embedded extensions ($label)"
+  if [ "$label" = "iOS" ]; then
+    for ext in SeafileFileProvider.appex SeafileActions.appex SeafileShare.appex SeafileWidgets.appex; do
+      [ -d "$archive/Products/Applications/Seafile.app/PlugIns/$ext" ] || die "missing embedded $ext in $label archive"
+    done
+  else
+    for ext in SeafileFileProvider.appex SeafileActions.appex SeafileShare.appex; do
+      [ -d "$archive/Products/Applications/Seafile.app/Contents/PlugIns/$ext" ] || die "missing embedded $ext in $label archive"
+    done
+  fi
+
   step "$mode $label (app-store-connect, automatic signing)"
   /usr/libexec/PlistBuddy \
     -c "Add :method string app-store-connect" \
