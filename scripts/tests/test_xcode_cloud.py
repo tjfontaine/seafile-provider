@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,13 @@ HOOK = APPLE / "ci_scripts/ci_post_clone.sh"
 
 
 class CloudTests(unittest.TestCase):
+    def test_extension_display_names(self):
+        for path in APPLE.glob("*/Info*.plist"):
+            info = plistlib.loads(path.read_bytes())
+            if "NSExtension" in info:
+                with self.subTest(plist=path.relative_to(APPLE)):
+                    self.assertRegex(info.get("CFBundleDisplayName", ""), r"\S")
+
     def test_shared_archives(self):
         project = (PROJECT / "project.pbxproj").read_text()
         self.assertIn("name = SeafileCore; path = ..;", project)
