@@ -81,7 +81,7 @@ private struct iOSAccountsTab: View {
             titleVisibility: .visible,
             presenting: accountToRemove
         ) { account in
-            Button("Remove", role: .destructive) {
+            Button("Remove and Discard Unsynced Changes", role: .destructive) {
                 Task {
                     await model.remove(account)
                     if selectedAccountID == account.id { selectedAccountID = model.accounts.first?.id }

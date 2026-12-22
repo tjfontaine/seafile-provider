@@ -1,5 +1,7 @@
+#if canImport(CoreSpotlight)
 import CoreSpotlight
 import UniformTypeIdentifiers
+#endif
 
 /// Cross-library search sheet (macOS & iOS) with CoreSpotlight indexing for quick system lookup.
 struct SearchView: View {
@@ -82,10 +84,13 @@ struct SearchView: View {
             all.append(contentsOf: hits.map { (account, $0) })
         }
         results = all
+        #if canImport(CoreSpotlight)
         SpotlightIndexer.index(all)
+        #endif
     }
 }
 
+#if canImport(CoreSpotlight)
 /// Indexes Seafile search hits in CoreSpotlight so files appear in system search.
 enum SpotlightIndexer {
     static func index(_ items: [(account: AccountConfig, hit: LibrarySearchResult)]) {
@@ -104,3 +109,4 @@ enum SpotlightIndexer {
         CSSearchableIndex.default().indexSearchableItems(searchable) { _ in }
     }
 }
+#endif

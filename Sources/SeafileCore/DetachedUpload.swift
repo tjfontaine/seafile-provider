@@ -1,8 +1,7 @@
 import Foundation
 import Synchronization
 #if canImport(FoundationNetworking)
-import Foundation
-import SynchronizationNetworking
+import FoundationNetworking
 #endif
 
 /// Upload-session chunks that outlive the extension ("Uploads that outlive the extension" in

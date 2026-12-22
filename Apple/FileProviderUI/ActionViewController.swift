@@ -240,6 +240,12 @@ final class ActionViewController: FPUIActionExtensionViewController {
         }
     }
 
+    private nonisolated static func signalRestoredFile(accountID: String) async {
+        guard let domain = (try? await NSFileProviderManager.domains())?.first(where: { $0.identifier.rawValue == accountID }),
+              let manager = NSFileProviderManager(for: domain) else { return }
+        try? await manager.signalEnumerator(for: .workingSet)
+    }
+
     private func loadVersionHistory(accountID: String, id: ItemID?) async {
         let db = AppGroup.stateDirectory(accountID).appendingPathComponent("state.db").path
         guard case .success(let target) = ActionLink.resolveTarget(stateDB: db, id: id), !target.isDirectory else {
@@ -263,10 +269,7 @@ final class ActionViewController: FPUIActionExtensionViewController {
                 try await client.revertFile(target.repo, path: target.path, commitID: rev.commitID)
                 self.model.restoredCommit = rev.commitID
                 self.model.message = "Restored. Sync will update the file shortly."
-                if let domain = (try? await NSFileProviderManager.domains())?.first(where: { $0.identifier.rawValue == accountID }),
-                   let mgr = NSFileProviderManager(for: domain) {
-                    try? await mgr.signalEnumerator(for: .workingSet)
-                }
+                await Self.signalRestoredFile(accountID: accountID)
             } catch {
                 self.model.message = "Couldn't restore version: \(Redact.code(error))"
             }

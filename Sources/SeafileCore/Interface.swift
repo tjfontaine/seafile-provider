@@ -357,9 +357,9 @@ public enum RemoveAccountText {
     /// here, so the last sentence always says where such files go.
     public static func message(pending: Int?, notUploaded: Int = 0, platform: HostPlatform = .current) -> String {
         if platform == .iOS {
-            var s = "Its files will no longer appear in Files on this device. Everything already uploaded stays on the server."
+            var s = "Any files or changes that haven't been uploaded will be permanently discarded. This account's files will no longer appear in Files on this device. Everything already uploaded stays on the server."
             if let p = pending, p > 0 {
-                s += " \(Wording.count(p, "change")) \(p == 1 ? "hasn't" : "haven't") been uploaded yet and will be discarded."
+                s += " \(Wording.count(p, "change")) \(p == 1 ? "hasn't" : "haven't") been uploaded yet."
             }
             if notUploaded > 0 {
                 s += " \(Wording.count(notUploaded, "item")) couldn't be uploaded (see Needs a Look)."

@@ -1,5 +1,3 @@
-import SwiftUI
-
 /// Client-side unlock sheet for an encrypted Seafile library.
 /// Verifies the password locally against the library's `magic` and `random_key` (never sent to the server),
 /// then saves the derived AES key and IV in the shared Keychain.
@@ -94,7 +92,7 @@ struct EncryptedLibraryUnlockView: View {
     }
 }
 
-#if DEBUG
+#if DEBUG && canImport(SwiftUI)
 #Preview("Unlock Encrypted Library") {
     EncryptedLibraryUnlockView(
         model: PreviewData.typical(),

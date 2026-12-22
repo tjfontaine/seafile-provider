@@ -80,22 +80,7 @@ final class ShareViewController: SharePlatformViewController {
     private static func stage(_ providers: [UncheckedProvider], into dir: URL) async -> [StagedShareItem] {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var out: [StagedShareItem] = []
-        var usedNames: Set<String> = []
-
-        func uniqueName(_ raw: String) -> String {
-            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let base = cleaned.isEmpty ? "Shared Item" : cleaned.replacingOccurrences(of: "/", with: "-")
-            if !usedNames.contains(base) { usedNames.insert(base); return base }
-            let url = URL(fileURLWithPath: base)
-            let stem = url.deletingPathExtension().lastPathComponent
-            let ext = url.pathExtension
-            var n = 2
-            while true {
-                let candidate = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
-                if !usedNames.contains(candidate) { usedNames.insert(candidate); return candidate }
-                n += 1
-            }
-        }
+        var staging = ShareStaging(directory: dir)
 
         for (index, wrapped) in providers.enumerated() {
             let p = wrapped.provider
@@ -105,13 +90,9 @@ final class ShareViewController: SharePlatformViewController {
                 p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ||
                 p.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
                 let typeID = preferredFileType(p)
-                if let copied = await copyFileRepresentation(wrapped, typeIdentifier: typeID, into: dir, index: index) {
-                    let finalName = uniqueName(copied.suggestedName)
-                    let finalURL = dir.appendingPathComponent(finalName)
-                    if copied.tempURL != finalURL {
-                        try? FileManager.default.removeItem(at: finalURL)
-                        try? FileManager.default.moveItem(at: copied.tempURL, to: finalURL)
-                    }
+                let finalURL = staging.newURL()
+                if let suggested = await copyFileRepresentation(wrapped, typeIdentifier: typeID, to: finalURL, index: index) {
+                    let finalName = staging.uniqueName(suggested)
                     let size = (try? FileManager.default.attributesOfItem(atPath: finalURL.path)[.size] as? NSNumber)?.int64Value ?? 0
                     out.append(StagedShareItem(id: "\(index)-\(finalName)", name: finalName, url: finalURL, size: size))
                     continue
@@ -119,19 +100,21 @@ final class ShareViewController: SharePlatformViewController {
             }
             if p.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                let sharedURL = await loadURL(wrapped) {
-                let name = uniqueName((sharedURL.host ?? "Link") + ".txt")
-                let dest = dir.appendingPathComponent(name)
+                let dest = staging.newURL()
                 let content = sharedURL.absoluteString + "\n"
-                try? Data(content.utf8).write(to: dest, options: .atomic)
+                do { try Data(content.utf8).write(to: dest, options: .withoutOverwriting) }
+                catch { continue }
+                let name = staging.uniqueName((sharedURL.host ?? "Link") + ".txt")
                 let size = Int64(content.utf8.count)
                 out.append(StagedShareItem(id: "\(index)-\(name)", name: name, url: dest, size: size))
                 continue
             }
             if p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
                let text = await loadText(wrapped) {
-                let name = uniqueName("Shared Text.txt")
-                let dest = dir.appendingPathComponent(name)
-                try? Data(text.utf8).write(to: dest, options: .atomic)
+                let dest = staging.newURL()
+                do { try Data(text.utf8).write(to: dest, options: .withoutOverwriting) }
+                catch { continue }
+                let name = staging.uniqueName("Shared Text.txt")
                 out.append(StagedShareItem(id: "\(index)-\(name)", name: name, url: dest, size: Int64(text.utf8.count)))
             }
         }
@@ -151,9 +134,9 @@ final class ShareViewController: SharePlatformViewController {
     private static func copyFileRepresentation(
         _ wrapped: UncheckedProvider,
         typeIdentifier: String,
-        into dir: URL,
+        to dest: URL,
         index: Int
-    ) async -> (tempURL: URL, suggestedName: String)? {
+    ) async -> String? {
         await withCheckedContinuation { continuation in
             wrapped.provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 guard let url else {
@@ -162,10 +145,9 @@ final class ShareViewController: SharePlatformViewController {
                 }
                 let fallback = "Shared-\(index + 1)" + (url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)")
                 let suggested = url.lastPathComponent.isEmpty ? fallback : url.lastPathComponent
-                let dest = dir.appendingPathComponent(".\(UUID().uuidString)-\(index)")
                 do {
                     try FileManager.default.copyItem(at: url, to: dest)
-                    continuation.resume(returning: (dest, suggested))
+                    continuation.resume(returning: suggested)
                 } catch {
                     continuation.resume(returning: nil)
                 }

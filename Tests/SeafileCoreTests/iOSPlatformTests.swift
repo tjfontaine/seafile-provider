@@ -93,7 +93,13 @@ struct iOSPlatformTests {
         assertNoMacTerms(RemoveAccountText.title("Work", platform: .iOS))
         assertNoMacTerms(RemoveAccountText.message(pending: 2, notUploaded: 1, platform: .iOS))
         #expect(RemoveAccountText.title("Work", platform: .iOS) == "Remove “Work” from this device?")
-        #expect(RemoveAccountText.message(pending: 2, notUploaded: 1, platform: .iOS).contains("discarded"))
+        // A missing or stale snapshot cannot rule out local edits.
+        for pending: Int? in [nil, 0, 2] {
+            let warning = RemoveAccountText.message(pending: pending, platform: .iOS)
+            #expect(warning.contains("will be permanently discarded"))
+            #expect(!RemoveAccountText.message(pending: pending, platform: .macOS).contains("discarded"))
+        }
+        #expect(RemoveAccountText.message(pending: nil, notUploaded: 1, platform: .iOS).contains("will be permanently discarded"))
         #expect(RemoveAccountText.title("Work", platform: .macOS) == "Remove “Work” from this Mac?")
         #expect(RemoveAccountText.message(pending: 2, notUploaded: 1, platform: .macOS).contains("Finder on this Mac"))
 

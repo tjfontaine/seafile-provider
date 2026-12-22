@@ -61,9 +61,11 @@ extension Label where Title == Text, Icon == Image {
 }
 
 public struct ContentUnavailableView<L: View, D: View, A: View>: View {
+    public init(@ViewBuilder label: () -> L, @ViewBuilder description: () -> D, @ViewBuilder actions: () -> A) {}
     public var body: Never { return stub() }
 }
 extension ContentUnavailableView where L == Label<Text, Image>, D == Text, A == EmptyView {
+    public static func search(text: String) -> StubView { StubView() }
     public init<S: StringProtocol>(_ title: S, systemImage name: String, description: Text? = nil) {}
 }
 public struct EmptyView: View { public init() {}; public var body: Never { return stub() } }
@@ -105,7 +107,34 @@ public struct ScrollView<Content: View>: View {
     public init(@ViewBuilder content: () -> Content) {}
     public var body: Never { return stub() }
 }
+public struct NavigationStack<Content: View>: View {
+    public init(@ViewBuilder root: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public enum ToolbarItemPlacement { case automatic, cancellationAction, confirmationAction }
+public struct ToolbarItem<Content: View>: View {
+    public init(placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public enum SubmitLabel { case done }
+extension SubmitTriggers { public static let search = Self(rawValue: 2) }
+extension View {
+    public func submitLabel(_ label: SubmitLabel) -> StubView { StubView() }
+    public func navigationTitle(_ title: String) -> StubView { StubView() }
+    public func toolbar<Content: View>(@ViewBuilder content: () -> Content) -> StubView { StubView() }
+}
+public struct Group<Content: View>: View {
+    public init(@ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+public struct ZStack<Content: View>: View {
+    public init(alignment: Alignment = .center, @ViewBuilder content: () -> Content) {}
+    public var body: Never { return stub() }
+}
+extension Alignment { public static let bottomTrailing = Alignment() }
 public struct List<Content: View>: View {
+    public init<Data: RandomAccessCollection, ID: Hashable>(_ data: Data, id: KeyPath<Data.Element, ID>,
+        @ViewBuilder rowContent: @escaping (Data.Element) -> Content) {}
     public init(@ViewBuilder content: () -> Content) {}
     public init<V: Hashable>(selection: Binding<V?>, @ViewBuilder content: () -> Content) {}
     public var body: Never { return stub() }
@@ -150,6 +179,7 @@ public struct Picker<SelectionValue: Hashable, Content: View>: View {
     public var body: Never { return stub() }
 }
 public struct ProgressView: View {
+    public init<S: StringProtocol>(_ title: S) {}
     public init() {}
     public init<V: BinaryFloatingPoint>(value: V?, total: V = 1.0) {}
     public init<S: StringProtocol, V: BinaryFloatingPoint>(_ title: S, value: V?, total: V = 1.0) {}
@@ -163,22 +193,52 @@ public struct LabeledContent: View {
 // MARK: styles, fonts, shortcuts
 
 public struct Font: Sendable {
+    public enum Weight { case medium, semibold, bold }
+    public static func system(size: CGFloat, weight: Weight, design: Design = .default) -> Font { Font() }
+    public func bold() -> Font { self }
+    public func weight(_ weight: Weight) -> Font { self }
+    public static let subheadline = Font(), title3 = Font()
+    public func monospaced() -> Font { self }
     public enum TextStyle: Sendable { case largeTitle, title, headline, body, callout, caption, caption2, footnote }
     public enum Design: Sendable { case `default`, monospaced, rounded, serif }
     public static let headline = Font(), body = Font(), callout = Font(), caption = Font(), caption2 = Font(), title = Font(), title2 = Font()
     public static func system(_ style: TextStyle, design: Design? = nil) -> Font { Font() }
 }
 
+public enum TextFieldStyle { case roundedBorder }
+public enum RoundedCornerStyle { case circular, continuous }
+public enum NSColor { case windowBackgroundColor }
+public enum UnitPoint { case top, bottom }
+public struct LinearGradient: ShapeStyle {
+    public init(colors: [Color], startPoint: UnitPoint, endPoint: UnitPoint) {}
+}
+public protocol InsettableShape {}
+extension InsettableShape {
+    public func fill<S: ShapeStyle>(_ style: S) -> StubView { StubView() }
+    public func strokeBorder<S: ShapeStyle>(_ style: S, lineWidth: CGFloat) -> StubView { StubView() }
+}
+public struct Circle: InsettableShape { public init() {} }
+public struct RoundedRectangle: InsettableShape {
+    public init(cornerRadius: CGFloat, style: RoundedCornerStyle = .circular) {}
+}
 public protocol ShapeStyle: Sendable {}
 public struct HierarchicalShapeStyle: ShapeStyle { public static let primary = Self(), secondary = Self(), tertiary = Self() }
 public struct Color: ShapeStyle {
+    private init() {}
+    public init(red: Double, green: Double, blue: Double, opacity: Double = 1) {}
+    public init(nsColor: NSColor) {}
+    public static let white = Color(), clear = Color()
+    public func mix(with other: Color, by fraction: Double) -> Color { self }
     public static let red = Color(), green = Color(), orange = Color(), primary = Color(), secondary = Color(), accentColor = Color()
 }
 extension ShapeStyle where Self == HierarchicalShapeStyle {
+    public static var quaternary: HierarchicalShapeStyle { .init() }
     public static var secondary: HierarchicalShapeStyle { .secondary }
     public static var primary: HierarchicalShapeStyle { .primary }
 }
 extension ShapeStyle where Self == Color {
+    public static var white: Color { .white }
+    public static var green: Color { .green }
     public static var red: Color { Color.red }
     public static var orange: Color { Color.orange }
 }
@@ -204,6 +264,8 @@ extension MenuStyle where Self == ButtonMenuStyle { public static var button: Bu
 public struct MenuPickerStyle: PickerStyle { public init() {} }
 extension PickerStyle where Self == MenuPickerStyle { public static var menu: MenuPickerStyle { .init() } }
 public protocol PrimitiveButtonStyle {}
+public struct PlainButtonStyle: PrimitiveButtonStyle { public init() {} }
+extension PrimitiveButtonStyle where Self == PlainButtonStyle { public static var plain: PlainButtonStyle { .init() } }
 public struct BorderlessButtonStyle: PrimitiveButtonStyle { public init() {} }
 public struct BorderedButtonStyle: PrimitiveButtonStyle { public init() {} }
 extension PrimitiveButtonStyle where Self == BorderedButtonStyle { public static var bordered: BorderedButtonStyle { .init() } }
@@ -219,7 +281,8 @@ public struct Edge: Sendable {
     public struct Set: OptionSet, Sendable {
         public let rawValue: Int
         public init(rawValue: Int) { self.rawValue = rawValue }
-        public static let vertical = Set(rawValue: 1), horizontal = Set(rawValue: 2), all = Set(rawValue: 3)
+        public static let leading = Set(rawValue: 2)
+        public static let vertical = Set(rawValue: 5), horizontal = Set(rawValue: 10), all = Set(rawValue: 15)
     }
 }
 public struct TextSelectability: Sendable { public static let enabled = TextSelectability() }
@@ -233,6 +296,12 @@ public struct SymbolEffectOptions: Sendable { public static let `default` = Symb
 public struct MenuBarExtraStyle: Sendable { public static let window = MenuBarExtraStyle(), menu = MenuBarExtraStyle() }
 
 extension View {
+    public func sheet<Item: Identifiable, Content: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content) -> StubView { StubView() }
+    public func overlay<V: View>(_ overlay: V, alignment: Alignment = .center) -> StubView { StubView() }
+    public func shadow(color: Color, radius: CGFloat, x: CGFloat = 0, y: CGFloat = 0) -> StubView { StubView() }
+    public func offset(x: CGFloat = 0, y: CGFloat = 0) -> StubView { StubView() }
+    public func searchable(text: Binding<String>, prompt: String) -> StubView { StubView() }
+    public func textFieldStyle(_ style: TextFieldStyle) -> StubView { StubView() }
     public func font(_ font: Font?) -> StubView { StubView() }
     public func foregroundStyle<S: ShapeStyle>(_ style: S) -> StubView { StubView() }
     public func padding() -> StubView { StubView() }
@@ -265,6 +334,7 @@ extension View {
     public func contextMenu<M: View>(@ViewBuilder menuItems: () -> M) -> StubView { StubView() }
     public func menuIndicator(_ visibility: Visibility) -> StubView { StubView() }
     public func symbolEffect<T: IndefiniteSymbolEffect & SymbolEffect>(_ effect: T, options: SymbolEffectOptions = .default, isActive: Bool = true) -> StubView { StubView() }
+    public func background<S: ShapeStyle>(_ style: S, in shape: RoundedRectangle) -> StubView { StubView() }
     public func background<V: View>(alignment: Alignment = .center, @ViewBuilder content: () -> V) -> StubView { StubView() }
     public func focusable(_ isFocusable: Bool = true) -> StubView { StubView() }
     public func allowsHitTesting(_ enabled: Bool) -> StubView { StubView() }
@@ -274,6 +344,7 @@ extension View {
     public func toggleStyle<S: ToggleStyle>(_ style: S) -> StubView { StubView() }
     public func pickerStyle<S: PickerStyle>(_ style: S) -> StubView { StubView() }
     public func menuStyle<S: MenuStyle>(_ style: S) -> StubView { StubView() }
+    public func tint(_ tint: Color?) -> StubView { StubView() }
     public func buttonStyle<S: PrimitiveButtonStyle>(_ style: S) -> StubView { StubView() }
     public func controlSize(_ size: ControlSize) -> StubView { StubView() }
     public func keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> StubView { StubView() }
