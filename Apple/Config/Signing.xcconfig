@@ -1,5 +1,6 @@
 // The only file to edit before building on your Mac: your Apple Developer team id and a bundle id prefix
 // you control. Everything else (App Group, keychain group, extension ids) is derived from these two.
+SEAFILE_BUILD_NUMBER = 1
 TEAM_ID = XXXXXXXXXX
 BUNDLE_PREFIX = org.example.seafile-provider
 

@@ -63,7 +63,7 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
 step "generating Xcode project"
-(cd Apple && xcodegen generate --quiet)
+python3 scripts/generate-project.py
 
 archive_and_export() {
   local label="$1"

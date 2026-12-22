@@ -71,7 +71,7 @@ export_dir="$OUT_DIR/export"
 spm="$OUT_DIR/spm" # Sparkle's tools land in its artifacts
 
 step "archive (Release)"
-(cd Apple && xcodegen generate --quiet)
+python3 scripts/generate-project.py
 xcodebuild archive -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider -configuration Release \
   -destination 'generic/platform=macOS' -archivePath "$archive" -clonedSourcePackagesDirPath "$spm" \
   -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$build" SEAFILE_GIT_COMMIT="$sha" > "$OUT_DIR/archive.log" 2>&1 \
