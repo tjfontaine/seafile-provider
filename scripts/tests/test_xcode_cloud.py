@@ -35,11 +35,14 @@ class CloudTests(unittest.TestCase):
                        CI_COMMIT="a" * 40, CI_TEAM_ID="ABC1234567",
                        CI_BUNDLE_ID="com.example.drive")
             for key, value in [("CI_BUILD_NUMBER", "0"), ("CI_TEAM_ID", "XXXXXXXXXX"),
+                               ("CI_TEAM_ID", "cdfb0886-bea5-45d2-9b10-b17f80471f2a"),
                                ("CI_BUNDLE_ID", "bad\nSETTING = YES"), ("CI_COMMIT", "")]:
                 result = subprocess.run([HOOK], env={**env, key: value}, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(config.exists())
             subprocess.run([HOOK], env=env, check=True)
+            config.unlink()
+            subprocess.run([HOOK], env={**env, "CI_TEAM_ID": "cdfb0886-bea5-45d2-9b10-b17f80471f2a", "TEAM_ID": "ABC1234567"}, check=True)
             self.assertEqual(config.read_text().splitlines(), [
                 "TEAM_ID = ABC1234567", "BUNDLE_PREFIX = com.example.drive",
                 "SEAFILE_BUILD_NUMBER = 124", "SEAFILE_GIT_COMMIT = aaaaaaa"])
