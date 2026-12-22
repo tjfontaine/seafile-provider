@@ -143,7 +143,7 @@ struct Round2MacEScratchTests {
             _ = await e.apply([.dismiss(needsALookID: "enc\(vault)")])
             await e.setHiddenLibraries([])
             let rows = try await e.needsALook()
-            #expect(rows.contains { $0.kind == .encryptedLibrary } == false)
+            #expect(rows.contains { $0.kind == .encryptedLibrary && $0.id == "enc\(vault)" } == false)
         }
     }
 }

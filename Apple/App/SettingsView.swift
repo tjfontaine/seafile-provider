@@ -1,3 +1,4 @@
+#if os(macOS) || os(Linux)
 /// Settings, in two panes (finding 117): General, and Accounts (a list with + and − and the selected
 /// account's detail, like Internet Accounts).
 struct SettingsView: View {
@@ -144,6 +145,7 @@ struct AccountsSettings: View {
         }
     }
 }
+#endif
 
 struct AccountDetail: View {
     let model: AppModel
@@ -157,6 +159,14 @@ struct AccountDetail: View {
     @State private var naming = false
     @State private var newName = ""
     @State private var newProblem: String?
+    private struct UnlockSheetItem: Identifiable {
+        let library: Library
+        var id: String { library.id.value }
+    }
+    @State private var unlockingLibrary: UnlockSheetItem?
+    @State private var unlockedRepoIDs: Set<String> = []
+    @State private var storageInfo: SeafileClient.AccountStorageInfo?
+    @State private var deviceDisk: DiskReading?
 
     enum LoadState: Equatable { case loading, loaded, signedOut, failed }
 
@@ -170,16 +180,49 @@ struct AccountDetail: View {
 
     var body: some View {
         Form {
-            Section {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(account.displayName).font(.headline)
-                    // the host, with the full address in the tooltip (finding 121)
-                    Text(account.serverHost).help(account.primaryURL.absoluteString)
-                        .accessibilityIdentifier(A11yID.Settings.server(account.id))
-                    Text(model.isSignedOut(account) ? "Signed out" : account.signedInAs).font(.callout).secondaryText()
+            #if os(iOS)
+            if let freeing = model.freeingSpace[account.id] {
+                Section {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(freeing).font(.callout)
+                    }
                 }
+            } else if let r = model.spaceResult, r.accountID == account.id {
+                Section {
+                    Label {
+                        Text(r.text).font(.callout)
+                    } icon: {
+                        Image(systemName: r.level == .success ? "checkmark.circle.fill" : "info.circle.fill")
+                            .tinted(r.level == .success ? .ok : .active)
+                    }
+                    Button("Dismiss") { model.spaceResult = nil }
+                }
+            }
+            #endif
+            Section {
+                let snap = model.status[account.id]
+                let signedOut = model.isSignedOut(account)
+                HStack(spacing: 12) {
+                    AccountAvatar(
+                        name: account.displayName,
+                        symbol: StatusPresentation.rowSymbol(snap, signedOut: signedOut),
+                        tint: StatusPresentation.rowTint(snap, signedOut: signedOut),
+                        size: 44
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.displayName).font(.headline)
+                        // the host, with the full address in the tooltip (finding 121)
+                        Text(account.serverHost).font(.subheadline).secondaryText()
+                            .help(account.primaryURL.absoluteString)
+                            .accessibilityIdentifier(A11yID.Settings.server(account.id))
+                        Text(signedOut ? "Signed out" : account.signedInAs).font(.caption).secondaryText()
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
                 HStack {
-                    if model.isSignedOut(account) {
+                    if signedOut {
                         Button("Sign In…") { model.showSignIn(account) } // pre-filled for this account (finding 90)
                             .accessibilityLabel(AccountSpeech.signIn(account.displayName)) // finding 158
                             .accessibilityIdentifier(A11yID.Settings.signIn(account.id))
@@ -194,9 +237,59 @@ struct AccountDetail: View {
                         .accessibilityIdentifier(A11yID.Settings.remove(account.id))
                 }
             }
+            if storageInfo != nil || deviceDisk != nil {
+                Section("Storage") {
+                    if let s = storageInfo {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "externaldrive.fill")
+                                    .foregroundStyle(s.isCritical ? Color.red : (s.isNearFull ? Color.orange : Color.accentColor))
+                                    .accessibilityHidden(true)
+                                Text(s.summaryLine)
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                if let avail = s.available {
+                                    Text("\(ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)) free")
+                                        .font(.caption)
+                                        .secondaryText()
+                                } else {
+                                    Text("Unlimited")
+                                        .font(.caption)
+                                        .secondaryText()
+                                }
+                            }
+                            if let fraction = s.fractionUsed {
+                                ProgressView(value: fraction)
+                                    .tint(s.isCritical ? .red : (s.isNearFull ? .orange : .accentColor))
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    if let disk = deviceDisk {
+                        HStack(spacing: 8) {
+                            Image(systemName: "internaldrive")
+                                .secondaryText()
+                                .accessibilityHidden(true)
+                            Text("\(ByteCountFormatter.string(fromByteCount: disk.available, countStyle: .file)) free on \(HostPlatform.current.devicePhrase)")
+                                .font(.callout)
+                                .secondaryText()
+                            #if os(macOS) || os(Linux)
+                            Spacer()
+                            if model.freeingSpace[account.id] != nil {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Button("Free Up Space") { model.freeUpSpace(account) }
+                                    .buttonStyle(.bordered)
+                            }
+                            #endif
+                        }
+                    }
+                }
+            }
             Section {
                 // applied on Return or on leaving the field; an invalid entry keeps the old address (finding 118)
                 TextField("Other address", text: $alternate, prompt: Text("Optional"))
+                    .urlInputIfIOS()
                     .focused($alternateFocused)
                     .onSubmit { applyAlternate() }
                     .onChange(of: alternateFocused) { _, focused in if !focused { applyAlternate() } }
@@ -205,6 +298,10 @@ struct AccountDetail: View {
                     Label(p.description, systemImage: "exclamationmark.triangle.fill").font(.callout)
                         .accessibilityIdentifier(A11yID.Settings.alternateProblem(account.id))
                 }
+            } header: {
+                #if os(iOS)
+                Text("Other address")
+                #endif
             } footer: {
                 Text(AlternateAddress.footer).font(.callout).secondaryText()
             }
@@ -248,12 +345,39 @@ struct AccountDetail: View {
                             }
                             .help(StatusPresentation.libraryKind(l))
                         }
-                        .toggleStyle(.checkbox) // a list of choices, not settings that switch modes (finding 120)
+                        .checkboxStyleIfMac() // a list of choices, not settings that switch modes (finding 120)
                         // the icon's meaning in words; the value stays the checkbox's on or off
                         .accessibilityLabel("\(l.name), \(StatusPresentation.libraryKind(l))")
                         .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
                         // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
                         // read-only libraries get no row: the caption and the label say so
+                        if l.encrypted {
+                            let isUnlocked = unlockedRepoIDs.contains(l.id.value) || model.isLibraryUnlocked(l.id)
+                            HStack(spacing: 8) {
+                                Label(
+                                    isUnlocked ? "Decryption key saved locally" : "Locked",
+                                    systemImage: isUnlocked ? "lock.open.fill" : "lock.fill"
+                                )
+                                .font(.caption)
+                                .secondaryText()
+                                Spacer()
+                                if isUnlocked {
+                                    Button("Lock") {
+                                        model.lockEncryptedLibrary(l.id, account: account)
+                                        unlockedRepoIDs.remove(l.id.value)
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.bordered)
+                                } else {
+                                    Button("Unlock…") {
+                                        unlockingLibrary = UnlockSheetItem(library: l)
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding(.leading, 28)
+                        }
                         if !l.isOwned && !l.isReadOnly {
                             VStack(alignment: .leading, spacing: 2) {
                                 Toggle(SettingsText.allowChanges, isOn: Binding(
@@ -263,7 +387,7 @@ struct AccountDetail: View {
                                         if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
                                         model.update(a)
                                     }))
-                                .toggleStyle(.checkbox)
+                                .checkboxStyleIfMac()
                                 .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
                                 Text(SettingsText.sharedFooter).font(.callout).secondaryText()
                             }
@@ -302,6 +426,14 @@ struct AccountDetail: View {
         } message: {
             Text(SettingsText.newLibraryMessage)
         }
+        .sheet(item: $unlockingLibrary) { item in
+            EncryptedLibraryUnlockView(model: model, account: account, library: item.library)
+                .onDisappear {
+                    if model.isLibraryUnlocked(item.library.id) {
+                        unlockedRepoIDs.insert(item.library.id.value)
+                    }
+                }
+        }
         .accessibilityElement(children: .contain) // the id stays on the form, not its fields (Mac re-test of ba30fae)
         .accessibilityIdentifier(A11yID.Settings.account(account.id))
         .task(id: account.id) {
@@ -335,6 +467,16 @@ struct AccountDetail: View {
 
     func reload() async {
         load = .loading
+        #if DEBUG
+        if model.isPreview {
+            deviceDisk = DiskReading(available: 128_500_000_000, total: 512_000_000_000)
+        } else {
+            deviceDisk = DiskReading.of(AppGroup.container)
+        }
+        #else
+        deviceDisk = DiskReading.of(AppGroup.container)
+        #endif
+        async let storage = model.fetchStorage(for: account)
         do {
             libraries = try await model.loadLibraries(for: account, writableOnly: false)
             load = .loaded
@@ -343,20 +485,23 @@ struct AccountDetail: View {
         } catch {
             load = model.isSignedOut(account) ? .signedOut : .failed
         }
+        storageInfo = await storage
     }
 }
 
 #if DEBUG && canImport(SwiftUI)
+#if os(macOS) || os(Linux)
 // SettingsView opens on General; the Accounts previews show that tab's pane on its own.
 #Preview("Settings – General") { SettingsView(model: PreviewData.typical()) }
 #Preview("Accounts – typical") { AccountsSettings(model: PreviewData.typical()).frame(width: 680, height: 640) }
 #Preview("Accounts – none") { AccountsSettings(model: PreviewData.empty()).frame(width: 680, height: 640) }
 #Preview("Accounts – long name, many libraries") { AccountsSettings(model: PreviewData.crowded()).frame(width: 680, height: 640) }
-#Preview("Account detail") {
-    AccountDetail(model: PreviewData.typical(), account: PreviewData.home, remove: {}).frame(width: 460, height: 600)
-}
 #Preview("Accounts – second selected") {
     AccountsSettings(model: PreviewData.typical(), selected: PreviewData.work.id).frame(width: 680, height: 640)
+}
+#endif
+#Preview("Account detail") {
+    AccountDetail(model: PreviewData.typical(), account: PreviewData.home, remove: {}).frame(width: 460, height: 600)
 }
 #Preview("Account detail – libraries failed") {
     let m = PreviewData.typical()

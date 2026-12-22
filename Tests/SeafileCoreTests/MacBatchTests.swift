@@ -95,7 +95,8 @@ import Testing
             #expect(!s.replacingOccurrences(of: ".opacity(0)", with: "").contains(".opacity("), "\(name)")
         }
         let v = try Self.app("MenuView.swift")
-        let m = Self.slice(v, from: "struct SecondaryText", to: "extension View")
+        let helpers = try Self.app("ViewHelpers.swift")
+        let m = Self.slice(helpers, from: "struct SecondaryText", to: "extension StatusTint")
         #expect(m.contains("@Environment(\\.colorSchemeContrast)"))
         #expect(m.contains("contrast == .increased"))
         #expect(v.contains(".buttonStyle(.bordered)"))

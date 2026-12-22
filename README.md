@@ -43,8 +43,8 @@ Not supported: encrypted libraries (open them in the browser), Seafile's file lo
 ## Build
 
 See [BUILDING.md](BUILDING.md). In short: `swift test` for the core (macOS or Linux), then
-`cd Apple && xcodegen generate` and build the `SeafileProvider` scheme in Xcode with your team id set in
-`Apple/Config/Signing.xcconfig`.
+`open Apple/SeafileProvider.xcodeproj` and build the `SeafileProvider` scheme in Xcode with your team id set in
+`Apple/Config/Signing.local.xcconfig`.
 
 ## Test
 

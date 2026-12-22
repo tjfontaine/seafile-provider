@@ -4,6 +4,11 @@
 final class AppModel {
     var accounts: [AccountConfig] = []
     var status: [String: StatusSnapshot] = [:]
+    /// Peak active download bytes / file count for Live Activity progress bars (reset when idle).
+    #if os(iOS)
+    private var peakTransferBytes: Int64 = 0
+    private var peakTransferFiles: Int = 0
+    #endif
     /// A problem shown in the menu until the next success or until closed (finding 107).
     var problem: AppProblem?
     /// Free Up Space while it runs, per account: the progress line (Mac results for 081c225: 6 s with
@@ -24,8 +29,16 @@ final class AppModel {
     /// What each account still needs from the person (findings 73, 76): turn it on in System Settings,
     /// approve the login item, sign in again.
     var notices: [String: [SetupNotice]] = [:]
+    #if os(macOS) || os(Linux)
     var startAtLogin: Bool = LoginItem.wanted
     let imports: ImportController
+    #endif
+    #if os(iOS)
+    enum iOSTab: Hashable { case accounts, activity, needsALook, settings }
+    var selectedTab: iOSTab = .accounts
+    var showOnboardingSheet = false
+    var showDiagnosticsSheet = false
+    #endif
     @ObservationIgnored let watcher = AppWatcher()
     /// Large writes answered early, uploaded by the app (AppUploads); its menu lines are observed.
     let uploads = AppUploads()
@@ -47,7 +60,9 @@ final class AppModel {
 
     init() {
         credentials = KeychainCredentialStore()
+        #if os(macOS) || os(Linux)
         imports = ImportController()
+        #endif
         if let problem = AppGroup.setupProblem {
             self.problem = AppProblem(problem) // shown instead of running against a container the extension can't see (finding 51)
             return
@@ -60,7 +75,9 @@ final class AppModel {
         }
         reload()
         paused = pause.isPaused
+        #if os(macOS) || os(Linux)
         imports.onEnd = { [weak self] job in self?.notifier.importEnded(job) }
+        #endif
         refresher = Task { [weak self] in
             while !Task.isCancelled {
                 if let self {
@@ -92,15 +109,22 @@ final class AppModel {
             }
             // a pause on serverUnreachable from before this launch is cleared (a trial Mac, 2026-12-20)
             for a in self.accounts where !self.unreachable.contains(a.id) && !self.paused { await DomainController.serverReachable(a, why: "launch") }
+            #if os(macOS) || os(Linux)
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110);
             // then at every launch, so an upgraded install moves to the launch agent (fc99e08, item 1). An
             // instance the person opened hands over to launchd's when it registers the agent just now.
             if !self.accounts.isEmpty { self.applyLoginItem(atLaunch: true) }
+            #endif
             await self.checkSetup()
         }
-        // the person may have just turned the domain on in System Settings: look again (finding 73)
-        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        // the person may have just turned the domain on in System Settings or Files: look again (finding 73)
+        #if os(macOS) || os(Linux)
+        let activeName = NSApplication.didBecomeActiveNotification
+        #elseif os(iOS)
+        let activeName = UIApplication.didBecomeActiveNotification
+        #endif
+        activeObserver = NotificationCenter.default.addObserver(forName: activeName, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 Task { await self.checkSetup() }
@@ -123,6 +147,8 @@ final class AppModel {
     #if DEBUG
     /// Libraries each preview account lists (by account id), in place of the server's answer.
     @ObservationIgnored var previewLibraries: [String: [Library]] = [:]
+    /// Server storage quota/usage shown for preview accounts (by account id).
+    @ObservationIgnored var previewStorage: [String: SeafileClient.AccountStorageInfo] = [:]
     /// Preview accounts whose library list fails with a plain error (Settings' "couldn't load" state).
     @ObservationIgnored var previewLibraryFailure: Set<String> = []
     /// Preview accounts whose library list never arrives (Settings' loading state).
@@ -132,14 +158,18 @@ final class AppModel {
     /// timers; tokens live in memory, so `signedIn` decides which accounts read as signed in.
     init(preview accounts: [AccountConfig], status: [String: StatusSnapshot] = [:], signedIn: Set<String>? = nil,
          notices: [String: [SetupNotice]] = [:], problem: AppProblem? = nil, libraries: [String: [Library]] = [:],
+         storage: [String: SeafileClient.AccountStorageInfo] = [:],
          imports: [ImportJob] = []) {
         let store = InMemoryCredentialStore()
         for a in accounts where signedIn?.contains(a.id) ?? true { try? store.write(a.credentialKey, "preview") }
         credentials = store
+        #if os(macOS) || os(Linux)
         self.imports = ImportController(preview: imports)
+        #endif
         isPreview = true
         self.accounts = accounts; self.status = status; self.notices = notices; self.problem = problem
         previewLibraries = libraries
+        previewStorage = storage
     }
     #endif
 
@@ -166,7 +196,11 @@ final class AppModel {
                                     extensionReported: status[a.id] != nil,
                                     enabledFor: enabledSince[a.id].map { Date().timeIntervalSince($0) },
                                     extensionOff: missing)
+            #if os(macOS) || os(Linux)
             out[a.id] = Setup.notices(facts, startAtLogin: startAtLogin, loginItem: LoginItem.state)
+            #else
+            out[a.id] = Setup.notices(facts, startAtLogin: false, loginItem: .notFound)
+            #endif
         }
         if out != notices { notices = out }
         noteExtension(off: off)
@@ -177,10 +211,16 @@ final class AppModel {
     func perform(_ action: SetupAction, account: AccountConfig) {
         if isPreview { return }
         switch action {
-        case .openFileProviderSettings: if let u = URL(string: Setup.fileProviderSettingsURL) { NSWorkspace.shared.open(u) }
-        case .openLoginItemsSettings: SMAppService.openSystemSettingsLoginItems()
+        case .openFileProviderSettings:
+            #if os(macOS) || os(Linux)
+            if let u = URL(string: Setup.fileProviderSettingsURL) { NSWorkspace.shared.open(u) }
+            #endif
+        case .openLoginItemsSettings:
+            #if os(macOS) || os(Linux)
+            SMAppService.openSystemSettingsLoginItems()
+            #endif
         case .signIn: showSignIn(account)
-        case .reveal(let u): NSWorkspace.shared.activateFileViewerSelecting([u])
+        case .reveal(let u): PlatformOpen.reveal(u)
         case .addDomainAgain:
             Task {
                 do { try await DomainController.add(account); clearProblem() } catch { problem = AppProblem(OnboardingFailure(.addDomain, error).description) }
@@ -189,6 +229,7 @@ final class AppModel {
         }
     }
 
+    #if os(macOS) || os(Linux)
     func setStartAtLogin(_ on: Bool) {
         if isPreview { return }
         startAtLogin = on
@@ -210,6 +251,7 @@ final class AppModel {
             Self.log.error("login item: \(Redact.code(error), privacy: .public)"); problem = .loginItem
         }
     }
+    #endif
 
     /// The next success clears the last problem (finding 107: it stayed until the app quit).
     func clearProblem() { problem = nil }
@@ -217,7 +259,19 @@ final class AppModel {
     // MARK: windows (findings 100, 101)
 
     /// Asks the window router (on the menu bar item's label, built at launch) to open and bring forward a window.
-    func show(_ window: String) { NotificationCenter.default.post(name: .showWindow, object: window) }
+    func show(_ window: String) {
+        #if os(macOS) || os(Linux)
+        NotificationCenter.default.post(name: .showWindow, object: window)
+        #elseif os(iOS)
+        switch window {
+        case WindowID.onboarding: showOnboardingSheet = true
+        case WindowID.needsALook: selectedTab = .needsALook
+        case WindowID.settings: selectedTab = .settings
+        case WindowID.diagnostics: selectedTab = .settings; showDiagnosticsSheet = true
+        default: selectedTab = .accounts
+        }
+        #endif
+    }
 
     /// The Needs a Look list, from the header or the footer badge. Logs which rows were counted, by kind
     /// and id (no names), so a count can be matched to its rows (Mac results for 081c225: "2 items need
@@ -235,9 +289,12 @@ final class AppModel {
         guard !didLaunch else { return }
         didLaunch = true
         if accounts.isEmpty, problem == nil { showSignIn(nil); return }
+        #if os(macOS) || os(Linux)
         checkMenuBarAtLaunch()
+        #endif
     }
 
+    #if os(macOS) || os(Linux)
     @ObservationIgnored private var checkedMenuBar = false
     /// Run from the label's task and from applicationDidFinishLaunching, whichever comes first: a hidden
     /// item's label may never be built.
@@ -253,6 +310,7 @@ final class AppModel {
             if asked || self.menuBarVisibility().opensSettingsAtLaunch { self.show(WindowID.settings) }
         }
     }
+    #endif
 
     @ObservationIgnored private let launchedAt = Date()
 
@@ -261,12 +319,17 @@ final class AppModel {
     /// to a new process; removing and re-adding it, 157, didn't bring it back). The new process opens
     /// Settings, so the person sees the same thing either way.
     func reopen() {
+        #if os(macOS) || os(Linux)
         if !accounts.isEmpty, MenuBarVisibility.relaunchesOnReopen(menuBarVisibility(), runningFor: Date().timeIntervalSince(launchedAt)) {
             relaunch(); return
         }
         accounts.isEmpty ? showSignIn(nil) : show(WindowID.settings)
+        #elseif os(iOS)
+        if accounts.isEmpty { showSignIn(nil) } else { selectedTab = .accounts }
+        #endif
     }
 
+    #if os(macOS) || os(Linux)
     /// VERIFY-ON-MAC (handoff VERIFY 94).
     func relaunch() {
         Self.log.notice("menu bar item: hidden on reopen, starting again")
@@ -294,6 +357,7 @@ final class AppModel {
         Self.log.notice("menu bar item: \(verdict.rawValue, privacy: .public) windows=\(windows.count) visible=\(windows.map { $0.isVisible }.description, privacy: .public) occluded=\(windows.map { !$0.occlusionState.contains(.visible) }.description, privacy: .public)")
         return verdict
     }
+    #endif
 
     var menuBarState: MenuBarState {
         if accounts.contains(where: { extensionOff.contains($0.id) }) { return .cantSync } // nothing syncs for it
@@ -382,6 +446,38 @@ final class AppModel {
                 }
             }
             status = s
+            #if os(iOS) && canImport(ActivityKit)
+            let active = accounts.compactMap { s[$0.id] }
+            let uploading = active.reduce(0) { $0 + $1.pendingUploads }
+            let downloading = active.reduce(0) { $0 + ($1.downloads?.files ?? 0) }
+            let bytesLeft = active.reduce(Int64(0)) { $0 + ($1.downloads?.bytesLeft ?? 0) }
+            let totalActive = uploading + downloading
+            let progress: Double
+            if totalActive == 0 {
+                peakTransferBytes = 0
+                peakTransferFiles = 0
+                progress = 1.0
+            } else if bytesLeft > 0 {
+                peakTransferBytes = max(peakTransferBytes, bytesLeft)
+                progress = peakTransferBytes > 0 ? Double(peakTransferBytes - bytesLeft) / Double(peakTransferBytes) : 0.0
+            } else {
+                peakTransferFiles = max(peakTransferFiles, totalActive)
+                progress = peakTransferFiles > 0 ? Double(peakTransferFiles - totalActive) / Double(peakTransferFiles) : 0.0
+            }
+            let firstAccount = accounts.first?.displayName ?? "Seafile"
+            let title = uploading > 0 && downloading > 0 ? "Syncing files" : uploading > 0 ? "Uploading" : "Downloading"
+            let detail = active.compactMap { $0.downloads?.line }.first ?? (Wording.count(totalActive, "file") + " remaining")
+            SeafileTransferActivity.sync(
+                accountName: firstAccount,
+                activeCount: totalActive,
+                title: title,
+                detail: detail,
+                progress: progress
+            )
+            #endif
+            #if os(iOS) && canImport(WidgetKit)
+            WidgetCenter.shared.reloadAllTimelines()
+            #endif
         }
     }
 
@@ -391,7 +487,6 @@ final class AppModel {
         ExtensionHealth.header(off: accounts.filter { extensionOff.contains($0.id) }.count, accounts: accounts.count)
             ?? menuBarState.title(needsALook: needsALookCount)
     }
-
     /// Signed out: no token in the keychain, or the extension's gate is closed (finding 91).
     func isSignedOut(_ account: AccountConfig) -> Bool {
         (try? credentials.read(account.credentialKey)) == nil || status[account.id]?.state == .signedOut
@@ -427,9 +522,13 @@ final class AppModel {
     /// Folder names in ~/Library/CloudStorage (finding 93b: a leftover folder makes a domain add fail with
     /// 516). Empty when it can't be read.
     static func cloudStorageFolders() -> [String] {
+        #if os(macOS) || os(Linux)
         // the real home, not the sandbox container's
         let home = URL(fileURLWithPath: getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory())
         return (try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("Library/CloudStorage").path)) ?? []
+        #else
+        return []
+        #endif
     }
 
     /// Opens the onboarding window: for `account`, pre-filled to sign in again (finding 90); for nil, a
@@ -453,7 +552,7 @@ final class AppModel {
     ///   kept only if its domain is added (NewAccount, finding 93).
     /// Returns the account as saved.
     @discardableResult
-    func finishSignIn(_ typed: AccountConfig, password: String?, again: AccountConfig? = nil) async throws -> AccountConfig {
+    func finishSignIn(_ typed: AccountConfig, password: String?, otpCode: String? = nil, trustDevice: Bool = false, again: AccountConfig? = nil) async throws -> AccountConfig {
         var account: AccountConfig
         let isNew: Bool
         if let again {
@@ -477,7 +576,7 @@ final class AppModel {
         let client: SeafileClient
         do {
             if let password {
-                client = try await flow.signIn(account, password: password)
+                client = try await flow.signIn(account, password: password, otpCode: otpCode, trustDevice: trustDevice)
             } else {
                 let sso = self.sso
                 defer { sso.close() } // also when sign-in fails or is cancelled (review finding 25)
@@ -501,7 +600,9 @@ final class AppModel {
                                         removeDomain: { a in _ = try? await DomainController.remove(a) })
             clients[account.id] = client
             reload()
+            #if os(macOS) || os(Linux)
             applyLoginItem() // the checkbox is on screen now, under "Finish setting up" (finding 110)
+            #endif
         } else {
             clients[account.id] = client
             do { try AppGroup.accounts.upsert(account) } catch { throw OnboardingFailure(.saveAccount, error) }
@@ -651,9 +752,14 @@ final class AppModel {
 
     func openInFinder(_ account: AccountConfig) {
         if isPreview { return }
+        #if os(macOS) || os(Linux)
         Task { if let u = await DomainController.rootURL(account) { Self.openFolder(u) } }
+        #elseif os(iOS)
+        PlatformOpen.filesApp()
+        #endif
     }
 
+    #if os(macOS) || os(Linux)
     /// The root URL from getUserVisibleURL is security-scoped: a sandboxed app that opens it without
     /// starting access gets Finder's "does not have permission to open" alert (Mac check, 2026-12-19).
     static func openFolder(_ url: URL) {
@@ -662,8 +768,9 @@ final class AppModel {
         let opened = NSWorkspace.shared.open(url)
         log.notice("open in finder: scoped \(scoped, privacy: .public) opened \(opened, privacy: .public)")
     }
+    #endif
 
-    func openInBrowser(_ account: AccountConfig) { if !isPreview { NSWorkspace.shared.open(account.primaryURL) } }
+    func openInBrowser(_ account: AccountConfig) { if !isPreview { PlatformOpen.url(account.primaryURL) } }
 
     func perform(_ action: NeedsALookItem.Action, on item: NeedsALookItem, account: AccountConfig) {
         if isPreview { return }
@@ -676,8 +783,8 @@ final class AppModel {
         case .signIn: showSignIn(account)
         case .openInBrowser:
             if let repo = item.itemID.flatMap({ ItemID(raw: $0).libraryRepo }) {
-                NSWorkspace.shared.open(WebLinks.url(server: account.primaryURL, repo: repo, libraryName: item.library, path: "/", kind: .library) ?? account.primaryURL)
-            } else { NSWorkspace.shared.open(account.primaryURL) }
+                PlatformOpen.url(WebLinks.url(server: account.primaryURL, repo: repo, libraryName: item.library, path: "/", kind: .library) ?? account.primaryURL)
+            } else { PlatformOpen.url(account.primaryURL) }
         case .revealInFinder:
             if let id = item.itemID { reveal(id, in: account) }
         case .freeUpSpace: freeUpSpace(account)
@@ -687,18 +794,19 @@ final class AppModel {
     func reveal(_ itemID: String, in account: AccountConfig) {
         if isPreview { return }
         Task {
-            if let u = await DomainController.url(for: itemID, in: account) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+            if let u = await DomainController.url(for: itemID, in: account) { PlatformOpen.reveal(u) }
         }
     }
 
     /// A library's trash on the website, where deleted files are restored (finding 133).
     func openTrash(_ library: Library, account: AccountConfig) {
         if isPreview { return }
-        NSWorkspace.shared.open(WebLinks.trashURL(server: account.primaryURL, repo: library.id) ?? account.primaryURL)
+        PlatformOpen.url(WebLinks.trashURL(server: account.primaryURL, repo: library.id) ?? account.primaryURL)
     }
 
     // MARK: import
 
+    #if os(macOS) || os(Linux)
     var pendingImportFolder: URL?
 
     func beginImport(folder: URL? = nil) {
@@ -718,6 +826,7 @@ final class AppModel {
             if pendingImportFolder != nil { show(WindowID.importFolder) }
         }
     }
+    #endif
 
     /// Libraries for the import picker (writable only) or for Settings (all, encrypted ones too: 248).
     func libraries(for account: AccountConfig, writableOnly: Bool = true) async -> [Library] {
@@ -740,6 +849,105 @@ final class AppModel {
         return Library.choices(try await c.libraries(), writableOnly: writableOnly)
     }
 
+    /// True when the derived AES key for an encrypted library is saved in Keychain.
+    func isLibraryUnlocked(_ repoID: RepoID) -> Bool {
+        ((try? credentials.read(SeafileCrypt.keychainKey(repoID: repoID))) ?? nil) != nil
+    }
+
+    /// Verifies an encrypted library password locally against `magic` and `random_key`, then saves the
+    /// derived `(version, key, iv)` JSON in Keychain. Never sends the password to the server.
+    func unlockEncryptedLibrary(_ library: Library, account: AccountConfig, password: String) async throws {
+        #if DEBUG
+        if isPreview { return }
+        #endif
+        guard let c = client(for: account.id) else { throw NotSignedIn() }
+        guard let info = try await c.encryptedRepoInfo(library.id) else { return }
+        if !info.magic.isEmpty {
+            let valid = try SeafileCrypt.verifyPassword(
+                password,
+                repoID: library.id.value,
+                magic: info.magic,
+                version: info.encVersion,
+                repoSalt: info.salt
+            )
+            guard valid else { throw SeafileCryptError.wrongPassword }
+        }
+        let crypt: SeafileCrypt
+        if !info.randomKey.isEmpty {
+            crypt = try SeafileCrypt.decryptRepoKey(
+                password: password,
+                randomKey: info.randomKey,
+                version: info.encVersion,
+                repoSalt: info.salt
+            )
+        } else {
+            let (key, iv) = try SeafileCrypt.deriveKey(
+                data: Data(password.utf8),
+                version: info.encVersion,
+                repoSalt: info.salt
+            )
+            crypt = SeafileCrypt(version: info.encVersion, key: key, iv: iv)
+        }
+        let data = try JSONEncoder().encode(crypt)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw SeafileCryptError.invalidHex
+        }
+        try credentials.write(SeafileCrypt.keychainKey(repoID: library.id), json)
+        Task { _ = await DomainController.signalRoot(account) }
+    }
+
+    /// Removes the saved decryption key for an encrypted library from Keychain.
+    func lockEncryptedLibrary(_ repoID: RepoID, account: AccountConfig? = nil) {
+        try? credentials.delete(SeafileCrypt.keychainKey(repoID: repoID))
+        if let account {
+            Task { _ = await DomainController.signalRoot(account) }
+        }
+    }
+
+    /// Server storage usage and quota for an account; nil when signed out or unavailable.
+    func fetchStorage(for account: AccountConfig) async -> SeafileClient.AccountStorageInfo? {
+        #if DEBUG
+        if isPreview {
+            guard !isSignedOut(account) else { return nil }
+            return previewStorage[account.id]
+        }
+        #endif
+        guard !isSignedOut(account), let c = client(for: account.id) else { return nil }
+        return try? await c.accountStorage()
+    }
+
+    /// Recent change events from the server's activity feed (empty if events are disabled or signed out).
+    func fetchActivities(for account: AccountConfig, limit: Int = 20) async -> [ServerActivityEvent] {
+        #if DEBUG
+        if isPreview { return [] }
+        #endif
+        guard !isSignedOut(account), let c = client(for: account.id) else { return [] }
+        return (try? await c.serverActivities(page: 1, perPage: limit)) ?? []
+    }
+
+    /// Searches files and folders across visible libraries of an account.
+    func searchAllLibraries(for account: AccountConfig, query: String) async -> [LibrarySearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSignedOut(account) else { return [] }
+        #if DEBUG
+        if isPreview { return [] }
+        #endif
+        guard let c = client(for: account.id) else { return [] }
+        let libs = (try? await c.libraries())?.filter { !account.hiddenLibraries.contains($0.id.value) && !$0.encrypted } ?? []
+        var hits: [LibrarySearchResult] = []
+        await withTaskGroup(of: [LibrarySearchResult].self) { group in
+            for lib in libs.prefix(12) {
+                group.addTask {
+                    (try? await c.searchFiles(in: lib, query: trimmed)) ?? []
+                }
+            }
+            for await batch in group {
+                hits.append(contentsOf: batch)
+            }
+        }
+        return hits.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+    }
+
     /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.
     func createLibrary(named name: String, for account: AccountConfig) async throws {
         if isPreview { return }
@@ -756,6 +964,7 @@ final class AppModel {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    #if os(macOS) || os(Linux)
     func startImport(account: AccountConfig, library: Library, destination: String) {
         if isPreview { return }
         guard let folder = pendingImportFolder, let c = client(for: account.id) else { return }
@@ -763,13 +972,18 @@ final class AppModel {
         catch { Self.log.error("import: \(Redact.code(error), privacy: .public)"); problem = .importFailed(ImportText.reason(error)) }
         pendingImportFolder = nil
     }
+    #endif
 
     // MARK: diagnostics
 
     func diagnosticsReport() -> String {
         var lines = ["seafile-provider diagnostics", "generated: \(Date())",
-                     "app: \(BuildInfo.current.line)  user agent: \(BuildInfo.current.userAgent)", Updater.diagnosticsLine(self), // Updater.swift
-                     "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)", ""]
+                     "app: \(BuildInfo.current.line)  user agent: \(BuildInfo.current.userAgent)"]
+        #if (os(macOS) || os(Linux)) && !APP_STORE
+        lines.append(Updater.diagnosticsLine(self)) // Updater.swift
+        #endif
+        lines.append("\(HostPlatform.current.osName): \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        lines.append("")
         for a in accounts {
             lines.append("account \(a.displayName) (\(a.id))")
             lines.append("  primary: \(a.primaryURL.host ?? "?")  alternate: \(a.alternateURL?.host ?? "none")")

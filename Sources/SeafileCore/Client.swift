@@ -87,10 +87,7 @@ public struct Library: Sendable, Equatable {
         if let s = o["mtime"] as? String, let n = Int64(s), n > 0 { return n }
         for k in ["last_modified", "modified"] {
             guard let s = o[k] as? String else { continue }
-            let f = ISO8601DateFormatter()
-            if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970) }
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970) }
+            if let d = ISO8601DateFormatter.seafileParse(s) { return Int64(d.timeIntervalSince1970) }
         }
         return nil
     }
@@ -122,6 +119,11 @@ public struct ClientCredentials: Sendable {
         if all.isEmpty { try? store.delete(syncKey); return }
         if let d = try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys]) { try? store.write(syncKey, String(decoding: d, as: UTF8.self)) }
     }
+    func repoCrypt(_ repo: RepoID) -> SeafileCrypt? {
+        guard let s = try? store.read(SeafileCrypt.keychainKey(repoID: repo)),
+              let d = s.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(SeafileCrypt.self, from: d)
+    }
 }
 
 /// Seafile's web API (`/api2`, `/api/v2.1`) with the account token, plus the sync protocol (`/seafhttp`)
@@ -133,6 +135,7 @@ public actor SeafileClient {
     let retry: RetryPolicy
     private var accountToken: String?
     private var syncTokens: [RepoID: String] = [:]
+    private var repoCrypts: [RepoID: SeafileCrypt] = [:]
     let credentials: ClientCredentials?
     /// `seafile-provider/<marketing> (<build>; <sha>)` from the bundle (BuildInfo), so the server log names the build.
     public nonisolated let userAgent = BuildInfo.current.userAgent
@@ -148,6 +151,17 @@ public actor SeafileClient {
     }
 
     public func setAccountToken(_ token: String?) { accountToken = token; syncTokens.removeAll() }
+
+    /// Sets or clears the in-memory decryption key for an encrypted library.
+    public func setRepoCrypt(_ repo: RepoID, _ crypt: SeafileCrypt?) {
+        repoCrypts[repo] = crypt
+    }
+
+    /// Returns the decryption key for an encrypted library (in-memory first, then shared Keychain).
+    public func repoCrypt(_ repo: RepoID) -> SeafileCrypt? {
+        if let c = repoCrypts[repo] { return c }
+        return credentials?.repoCrypt(repo)
+    }
 
     // MARK: plumbing
 
@@ -217,6 +231,12 @@ public actor SeafileClient {
         // Redirects are never followed (review finding 18). A few api2 writes (mkdir, rename) answer
         // success with a 301 to the new item; those callers say so.
         case 301...303 where redirectMeansDone: return r
+        case 400:
+            if r.headers.first(where: { $0.key.lowercased() == "x-seafile-otp" })?.value
+                .trimmingCharacters(in: .whitespaces).lowercased() == "required" {
+                throw SeafileError.twoFactorRequired
+            }
+            throw SeafileError.server(status: r.status, body: Redact.text(String(decoding: r.body.prefix(300), as: UTF8.self)))
         case 401: throw SeafileError.unauthorized
         case 403:
             if case .sync(let repo) = auth { syncTokens[repo] = nil; credentials?.setSyncToken(repo, nil) }
@@ -257,15 +277,37 @@ public actor SeafileClient {
                           fileIDVersion: (o["file_id_version"] as? NSNumber)?.intValue)
     }
 
-    /// Username/password sign-in (scratch tests; accounts without SSO). Returns and keeps the token.
+    /// Username/password sign-in (with optional TOTP/2FA code and trusted-device session token).
     @discardableResult
     public func signIn(username: String, password: String, device: DeviceInfo? = nil) async throws -> String {
+        try await signInWithOTP(username: username, password: password, device: device).token
+    }
+
+    /// Sign in with optional `X-Seafile-OTP` code, `X-SEAFILE-2FA-TRUST-DEVICE`, or saved `X-SEAFILE-S2FA` token.
+    public func signInWithOTP(
+        username: String,
+        password: String,
+        device: DeviceInfo? = nil,
+        otpCode: String? = nil,
+        trustDevice: Bool = false,
+        s2faToken: String? = nil
+    ) async throws -> (token: String, s2faToken: String?) {
+        var headers = ["Content-Type": "application/x-www-form-urlencoded"]
+        if let otp = otpCode?.trimmingCharacters(in: .whitespacesAndNewlines), !otp.isEmpty {
+            headers["X-Seafile-OTP"] = otp
+        }
+        if trustDevice {
+            headers["X-SEAFILE-2FA-TRUST-DEVICE"] = "1"
+        }
+        if let s2fa = s2faToken?.trimmingCharacters(in: .whitespacesAndNewlines), !s2fa.isEmpty {
+            headers["X-SEAFILE-S2FA"] = s2fa
+        }
         let body = FormEncoding.body([("username", username), ("password", password)] + (device?.formFields ?? []))
-        let r = try await send("api2/auth-token/", method: "POST", auth: .none,
-                               headers: ["Content-Type": "application/x-www-form-urlencoded"], body: body)
+        let r = try await send("api2/auth-token/", method: "POST", auth: .none, headers: headers, body: body)
         guard let token = (try json(r) as? [String: Any])?["token"] as? String else { throw SeafileError.unauthorized }
+        let remembered = r.headers.first(where: { $0.key.lowercased() == "x-seafile-s2fa" })?.value
         setAccountToken(token)
-        return token
+        return (token, remembered)
     }
 
     /// Revokes the account token on the server (`api2/logout-device/`) and forgets it here.
@@ -312,12 +354,54 @@ public actor SeafileClient {
         return t
     }
 
-    /// Bytes the account may still store (`api2/account/info/`); nil when it has no quota (total < 0).
-    public func spaceLeft() async throws -> Int64? {
+    /// Server-side storage quota and usage for an account (`api2/account/info/`).
+    public struct AccountStorageInfo: Sendable, Equatable {
+        public var usage: Int64
+        /// `nil` when the server reports no quota limit (`total < 0`).
+        public var total: Int64?
+
+        public init(usage: Int64, total: Int64?) {
+            self.usage = max(0, usage)
+            if let total, total >= 0 {
+                self.total = total
+            } else {
+                self.total = nil
+            }
+        }
+
+        public var fractionUsed: Double? {
+            guard let total, total > 0 else { return nil }
+            return min(1.0, max(0.0, Double(usage) / Double(total)))
+        }
+
+        public var available: Int64? {
+            total.map { max(0, $0 - usage) }
+        }
+
+        public var isNearFull: Bool { (fractionUsed ?? 0) >= 0.85 }
+        public var isCritical: Bool { (fractionUsed ?? 0) >= 0.95 }
+
+        public var summaryLine: String {
+            let used = ByteCountFormatter.string(fromByteCount: usage, countStyle: .file)
+            if let total {
+                let cap = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                return "\(used) of \(cap) used"
+            }
+            return "\(used) used on server"
+        }
+    }
+
+    /// Storage quota and current usage (`api2/account/info/`).
+    public func accountStorage() async throws -> AccountStorageInfo {
         let o = try json(try await send("api2/account/info/")) as? [String: Any] ?? [:]
         let total = (o["total"] as? NSNumber)?.int64Value ?? -2
         let usage = (o["usage"] as? NSNumber)?.int64Value ?? 0
-        return total < 0 ? nil : max(0, total - usage)
+        return AccountStorageInfo(usage: usage, total: total < 0 ? nil : total)
+    }
+
+    /// Bytes the account may still store (`api2/account/info/`); nil when it has no quota (total < 0).
+    public func spaceLeft() async throws -> Int64? {
+        try await accountStorage().available
     }
 
     public func libraries() async throws -> [Library] {
@@ -344,6 +428,29 @@ public actor SeafileClient {
         syncTokens[repo] = t
         credentials?.setSyncToken(repo, t)
         return t
+    }
+
+    /// Encryption metadata from `api2/repos/<repo_id>/download-info/`, or `nil` if the library is not encrypted.
+    /// Also caches the sync token if returned so no extra `download-info` call is wasted.
+    public func encryptedRepoInfo(_ repo: RepoID) async throws -> EncryptedRepoInfo? {
+        let o = try json(try await send("api2/repos/\(repo.value)/download-info/")) as? [String: Any] ?? [:]
+        if let t = o["token"] as? String, !t.isEmpty {
+            syncTokens[repo] = t
+            credentials?.setSyncToken(repo, t)
+        }
+        let isEncrypted = (o["encrypted"] as? Bool) ?? (((o["encrypted"] as? NSNumber)?.intValue ?? 0) != 0)
+        guard isEncrypted else { return nil }
+        let encVersion = (o["enc_version"] as? NSNumber)?.intValue ?? 2
+        return EncryptedRepoInfo(
+            repoID: repo,
+            encVersion: encVersion,
+            salt: o["salt"] as? String ?? "",
+            magic: o["magic"] as? String ?? "",
+            randomKey: o["random_key"] as? String ?? "",
+            pwdHash: o["pwd_hash"] as? String ?? "",
+            pwdHashAlgo: o["pwd_hash_algo"] as? String ?? "",
+            pwdHashParams: o["pwd_hash_params"] as? String ?? ""
+        )
     }
 
     // MARK: sync protocol reads

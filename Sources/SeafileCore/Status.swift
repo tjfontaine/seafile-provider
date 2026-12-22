@@ -443,9 +443,8 @@ public struct JournalSummary: Codable, Sendable, Equatable {
         // always there, so its absence is never a question (finding 249, Mac VERIFY 138); the report may be
         // shared, so a line shows its public form, or only its level and category (messages name files)
         out.append(recent.isEmpty ? "  recent warnings and errors: none since the extension started" : "  recent warnings and errors:")
-        let f = ISO8601DateFormatter()
         for r in recent {
-            out.append("    \(f.string(from: r.time)) \(r.level.rawValue) \(r.category): \(r.publicText ?? "(details withheld: they name files)")")
+            out.append("    \(ISO8601DateFormatter.seafileFormat(r.time)) \(r.level.rawValue) \(r.category): \(r.publicText ?? "(details withheld: they name files)")")
         }
         return out
     }

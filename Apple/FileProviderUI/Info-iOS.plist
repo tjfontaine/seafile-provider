@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleName</key><string>Seafile Actions</string>
+	<key>CFBundleDisplayName</key><string>Seafile Actions</string>
+	<key>CFBundlePackageType</key><string>XPC!</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
+	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
+	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
+	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
+	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key><true/>
+	</dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key><string>com.apple.fileprovider-actionsui</string>
+		<key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).ActionViewController</string>
+		<key>NSExtensionFileProviderActions</key>
+		<array>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.share-link</string>
+				<key>NSExtensionFileProviderActionName</key><string>Share Link…</string>
+				<key>NSExtensionFileProviderActionActivationRule</key><string>fileproviderItems.@count == 1</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.version-history</string>
+				<key>NSExtensionFileProviderActionName</key><string>Version History…</string>
+				<key>NSExtensionFileProviderActionActivationRule</key><string>fileproviderItems.@count == 1 AND SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.kind == "file" ).@count == 1</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.open-in-browser</string>
+				<key>NSExtensionFileProviderActionName</key><string>Open in Web Browser</string>
+				<key>NSExtensionFileProviderActionActivationRule</key><string>fileproviderItems.@count == 1</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key><string>$(BUNDLE_PREFIX).action.explain-copy</string>
+				<key>NSExtensionFileProviderActionName</key><string>Why Is There a Copy?</string>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>fileproviderItems.@count == 1 AND SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.keptCopy == YES ).@count == 1</string>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</plist>

@@ -44,7 +44,7 @@ public struct DiskReading: Sendable, Equatable {
     public static func of(_ url: URL) -> DiskReading? {
         var probe = url
         while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 { probe.deleteLastPathComponent() }
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         if let v = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
            let a = v.volumeAvailableCapacityForImportantUsage, let t = v.volumeTotalCapacity {
             return DiskReading(available: a, total: Int64(t))
@@ -133,7 +133,7 @@ public struct EvictionSummary: Sendable, Equatable {
             case .freedKeepingPinned(let n): n == 0 ? "kept items set to Keep Downloaded" : "kept \(Wording.count(n, "item")) set to Keep Downloaded"
             case .keptChanges: "has changes not yet uploaded"
             case .busy: "busy syncing, try again in a minute"
-            case .failed(let code): "macOS didn't say why (\(code))"
+            case .failed(let code): "\(HostPlatform.current.osName) didn't say why (\(code))"
             }
         }
 

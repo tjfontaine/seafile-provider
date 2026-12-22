@@ -1,10 +1,11 @@
-# XcodeGen spec for the Mac app, its File Provider extension and Finder actions extension.
-#   brew install xcodegen && cd Apple && xcodegen generate && open SeafileProvider.xcodeproj
+# XcodeGen spec for the Mac and iOS/iPadOS apps, their File Provider extensions and action extensions.
+#   python3 scripts/generate-project.py (from repo root; see BUILDING.md)
 # Edit Config/Signing.xcconfig (TEAM_ID, BUNDLE_PREFIX) first. SeafileCore is the Swift package one level up.
 name: SeafileProvider
 options:
   deploymentTarget:
     macOS: "26.0"
+    iOS: "26.0"
   createIntermediateGroups: true
   groupSortPosition: top
 configFiles:
@@ -15,9 +16,10 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     MACOSX_DEPLOYMENT_TARGET: "26.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
     MARKETING_VERSION: "0.1.0"
     # the release build's is `git rev-list --count HEAD` on main, passed by scripts/release.sh (never edited)
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "$(SEAFILE_BUILD_NUMBER)"
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -54,7 +56,9 @@ targets:
     platform: macOS
     sources:
       - path: Extension
-        excludes: [Info.plist, Extension.entitlements]
+        excludes: [Info.plist, Info-iOS.plist, Extension.entitlements, Extension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared
         embed: false
@@ -77,7 +81,9 @@ targets:
     platform: macOS
     sources:
       - path: FileProviderUI
-        excludes: [Info.plist, FileProviderUI.entitlements]
+        excludes: [Info.plist, Info-iOS.plist, FileProviderUI.entitlements, FileProviderUI-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared
         embed: false
@@ -99,15 +105,19 @@ targets:
     platform: macOS
     sources:
       - path: App
-        excludes: [Info.plist, App.entitlements, "LaunchAgents/**"]
+        excludes: [Info.plist, Info-iOS.plist, Info-MacAppStore.plist, App.entitlements, App-iOS.entitlements, App-MacAppStore.entitlements, "LaunchAgents/**", "iOS/**"]
       # previews only: Xcode can't host previews inside the actions extension
       - path: FileProviderUI/SheetView.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: ProviderShared
         embed: true
       - target: SeafileProviderExtension
         embed: true
       - target: SeafileProviderUI
+        embed: true
+      - target: SeafileShareExtension
         embed: true
       - package: SeafileCore
         product: SeafileCore
@@ -141,6 +151,74 @@ targets:
           sed "s/__BUNDLE_ID__/${PRODUCT_BUNDLE_IDENTIFIER}/g" "${SCRIPT_INPUT_FILE_0}" > "$out"
           plutil -lint "$out"
 
+  # Mac App Store / TestFlight build: sandboxed without Sparkle or its Mach lookup exception.
+  SeafileProvider-MacAppStore:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes: [Info.plist, Info-iOS.plist, Info-MacAppStore.plist, App.entitlements, App-iOS.entitlements, App-MacAppStore.entitlements, "LaunchAgents/**", "iOS/**", Updater.swift]
+      - path: FileProviderUI/SheetView.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared
+        embed: true
+      - target: SeafileProviderExtension
+        embed: true
+      - target: SeafileProviderUI
+        embed: true
+      - target: SeafileShareExtension
+        embed: true
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX)
+        PRODUCT_NAME: Seafile
+        INFOPLIST_FILE: App/Info-MacAppStore.plist
+        CODE_SIGN_ENTITLEMENTS: App/App-MacAppStore.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APP_STORE"
+    postBuildScripts:
+      - name: Launch agent
+        inputFiles:
+          - $(SRCROOT)/App/LaunchAgents/keepalive.plist
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/keepalive.plist
+        script: |
+          set -eu
+          out="${SCRIPT_OUTPUT_FILE_0}"
+          mkdir -p "$(dirname "$out")"
+          sed "s/__BUNDLE_ID__/${PRODUCT_BUNDLE_IDENTIFIER}/g" "${SCRIPT_INPUT_FILE_0}" > "$out"
+          plutil -lint "$out"
+
+  SeafileShareExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: ShareExtension
+        excludes: [Info.plist, Info-iOS.plist, ShareExtension.entitlements, ShareExtension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: FileProvider.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).share
+        PRODUCT_NAME: SeafileShare
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
   ProviderSharedTests:
     type: bundle.unit-test
     platform: macOS
@@ -156,6 +234,195 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).shared-tests
         GENERATE_INFOPLIST_FILE: YES
 
+  # MARK: - iOS / iPadOS targets
+
+  ProviderShared-iOS:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Shared
+    dependencies:
+      - package: SeafileCore
+        product: SeafileCore
+      - sdk: FileProvider.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).shared
+        PRODUCT_NAME: ProviderShared
+        PRODUCT_MODULE_NAME: ProviderShared
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        DEFINES_MODULE: YES
+
+  SeafileProviderExtension-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extension
+        excludes: [Info.plist, Info-iOS.plist, Extension.entitlements, Extension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared-iOS
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: FileProvider.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).fileprovider
+        PRODUCT_NAME: SeafileFileProvider
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Extension/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: Extension/Extension-iOS.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  SeafileProviderUI-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FileProviderUI
+        excludes: [Info.plist, Info-iOS.plist, FileProviderUI.entitlements, FileProviderUI-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared-iOS
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: FileProviderUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).fileprovider-ui
+        PRODUCT_NAME: SeafileActions
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: FileProviderUI/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: FileProviderUI/FileProviderUI-iOS.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  SeafileProvider-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - Info-iOS.plist
+          - Info-MacAppStore.plist
+          - App.entitlements
+          - App-iOS.entitlements
+          - App-MacAppStore.entitlements
+          - "LaunchAgents/**"
+          - SeafileProviderApp.swift
+          - MenuView.swift
+          - MenuRows.swift
+          - MenuBarGlyph.swift
+          - ServicesProvider.swift
+          - Updater.swift
+          - UpdatesSettings.swift
+          - ImportController.swift
+          - ImportView.swift
+      - path: FileProviderUI/SheetView.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared-iOS
+        embed: true
+      - target: SeafileProviderExtension-iOS
+        embed: true
+      - target: SeafileProviderUI-iOS
+        embed: true
+      - target: SeafileShareExtension-iOS
+        embed: true
+      - target: SeafileWidgets-iOS
+        embed: true
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX)
+        PRODUCT_NAME: Seafile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: App/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: App/App-iOS.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  SeafileShareExtension-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+        excludes: [Info.plist, Info-iOS.plist, ShareExtension.entitlements, ShareExtension-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared-iOS
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: FileProvider.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).share
+        PRODUCT_NAME: SeafileShare
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: ShareExtension/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension-iOS.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  SeafileWidgets-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes: [Info-iOS.plist, Widgets-iOS.entitlements]
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: ProviderShared-iOS
+        embed: false
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).widgets
+        PRODUCT_NAME: SeafileWidgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Widgets/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/Widgets-iOS.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  ProviderSharedTests-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/ProviderSharedTests
+    dependencies:
+      - target: ProviderShared-iOS
+      - package: SeafileCore
+        product: SeafileCore
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).shared-tests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   SeafileProvider:
     build:
@@ -168,5 +435,31 @@ schemes:
       config: Debug
       targets:
         - ProviderSharedTests
+    archive:
+      config: Release
+  SeafileProvider-MacAppStore:
+    build:
+      targets:
+        SeafileProvider-MacAppStore: all
+        ProviderSharedTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - ProviderSharedTests
+    archive:
+      config: Release
+  SeafileProvider-iOS:
+    build:
+      targets:
+        SeafileProvider-iOS: all
+        ProviderSharedTests-iOS: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - ProviderSharedTests-iOS
     archive:
       config: Release

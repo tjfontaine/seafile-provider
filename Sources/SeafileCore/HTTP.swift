@@ -242,6 +242,7 @@ public enum SeafileError: Error, Equatable, Sendable {
     case connectionRefused(String)         // the host refused the connection (ECONNREFUSED)
     case localNetworkDenied(String)        // macOS Local Network privacy refused it (TN3179: localNetworkDenied)
     case unauthorized                      // account token bad or revoked: sign in again
+    case twoFactorRequired                 // api2/auth-token/ returned 400 + X-Seafile-OTP: required
     case forbidden                         // sync token bad, or no permission on this library
     case notFound
     case libraryDeleted

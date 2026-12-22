@@ -65,7 +65,11 @@ public enum LocalNetwork {
         return addresses(of: h).contains(where: isPrivate)
     }
 
-    public static let hint = "macOS may be blocking local network access: allow Seafile in System Settings › Privacy & Security › Local Network, then try again."
+    public static var hint: String {
+        HostPlatform.current == .iOS
+            ? "iOS may be blocking local network access: allow Seafile in Settings › Privacy & Security › Local Network, then try again."
+            : "macOS may be blocking local network access: allow Seafile in System Settings › Privacy & Security › Local Network, then try again."
+    }
 }
 
 extension SignInProblem {

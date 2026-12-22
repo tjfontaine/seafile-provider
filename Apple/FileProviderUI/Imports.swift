@@ -2,7 +2,11 @@
 @_exported import AppleStubs
 #else
 @_exported import FileProviderUI
+#if os(macOS)
 @_exported import AppKit
+#elseif os(iOS)
+@_exported import UIKit
+#endif
 @_exported import SwiftUI
 @_exported import os
 #endif

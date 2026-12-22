@@ -5,8 +5,11 @@ import Foundation
 /// ignores HTTP Range (checked on 13.0.32), so partial reads fetch whole blocks and slice.
 public struct FileLayout: Sendable, Equatable {
     public let blockIDs: [ObjectID]
-    /// Cumulative end offset of each block (exclusive).
+    /// Cumulative end offset of each block (exclusive) in the stored representation
+    /// (ciphertext bytes for encrypted libraries, plaintext bytes otherwise).
     public let ends: [Int64]
+    /// Declared plaintext file size from the Seafile file object.
+    public let plaintextSize: Int64
 
     public enum LayoutError: Error, Equatable { case countMismatch, sizeMismatch(expected: Int64, actual: Int64), badBlockSize(Int64) }
 
@@ -15,7 +18,7 @@ public struct FileLayout: Sendable, Equatable {
     /// while keeping one block read bounded (review finding 21).
     public static let maxBlockSize: Int64 = 64 << 20
 
-    public init(file: FileObject, blockSizes: [Int64]) throws {
+    public init(file: FileObject, blockSizes: [Int64], encrypted: Bool = false) throws {
         guard blockSizes.count == file.blockIDs.count else { throw LayoutError.countMismatch }
         var off: Int64 = 0
         var ends: [Int64] = []
@@ -23,13 +26,22 @@ public struct FileLayout: Sendable, Equatable {
         for s in blockSizes {
             // server-supplied: never trust it to be positive, bounded or to sum without overflow
             guard s > 0, s <= Self.maxBlockSize else { throw LayoutError.badBlockSize(s) }
+            if encrypted && s % 16 != 0 { throw LayoutError.badBlockSize(s) }
             let (sum, over) = off.addingReportingOverflow(s)
             guard !over else { throw LayoutError.badBlockSize(s) }
             off = sum; ends.append(off)
         }
-        guard off == file.size else { throw LayoutError.sizeMismatch(expected: file.size, actual: off) }
+        if encrypted {
+            let maxOverhead = Int64(blockSizes.count) * 16
+            guard off >= file.size, off <= file.size + maxOverhead else {
+                throw LayoutError.sizeMismatch(expected: file.size, actual: off)
+            }
+        } else {
+            guard off == file.size else { throw LayoutError.sizeMismatch(expected: file.size, actual: off) }
+        }
         blockIDs = file.blockIDs
         self.ends = ends
+        self.plaintextSize = file.size
     }
 
     public var size: Int64 { ends.last ?? 0 }

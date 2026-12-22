@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleName</key><string>Seafile</string>
+	<key>CFBundleDisplayName</key><string>Seafile</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>UILaunchScreen</key><dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key><array><string>seafile-provider</string></array>
+		</dict>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(BUNDLE_PREFIX).refresh</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key><string>Seafile connects to your Seafile server on your local network.</string>
+	<key>NSCameraUsageDescription</key><string>Seafile uses the camera to scan documents directly into your libraries.</string>
+	<key>NSSupportsLiveActivities</key><true/>
+	<!-- Confirm export compliance in App Store Connect: SeafileCrypt uses OS-provided CommonCrypto AES (v2/v3/v4) for encrypted libraries in addition to HTTPS. -->
+	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key><true/>
+	</dict>
+	<key>SeafileAppGroup</key><string>$(APP_GROUP_ID)</string>
+	<key>SeafileKeychainGroup</key><string>$(KEYCHAIN_GROUP_ID)</string>
+	<key>SeafileBundlePrefix</key><string>$(BUNDLE_PREFIX)</string>
+	<key>SeafileAllowContainerFallback</key><string>$(SEAFILE_ALLOW_CONTAINER_FALLBACK)</string>
+	<key>SeafileGitCommit</key><string>$(SEAFILE_GIT_COMMIT)</string>
+</dict>
+</plist>

@@ -72,9 +72,11 @@ import AppKit
         #expect(StatusPresentation.headerDetail([StatusSnapshot(accountID: "a", state: .offline)]) == nil)
     }
     @Test func noticeLabels() {
-        #expect(StatusPresentation.notice(.enableInSettings).label == "Turn on in System Settings")
+        #expect(StatusPresentation.notice(.enableInSettings, platform: .macOS).label == "Turn on in System Settings")
+        #expect(StatusPresentation.notice(.enableInSettings, platform: .iOS).label == "Turn on in Files")
         #expect(StatusPresentation.notice(.loginItem).label == "Allow in Login Items")
-        #expect(StatusPresentation.notice(.addDomain).label == "Not in Finder")
+        #expect(StatusPresentation.notice(.addDomain, platform: .macOS).label == "Not in Finder")
+        #expect(StatusPresentation.notice(.addDomain, platform: .iOS).label == "Not in Files")
         #expect(StatusPresentation.notice(.firstListing).label == "Waiting for the first sync")
         #expect(StatusPresentation.notice(.signIn).label == "Signed out")
         #expect(StatusPresentation.notice(.keychain).label == "Keychain problem")

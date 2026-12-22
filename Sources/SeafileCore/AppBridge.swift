@@ -248,13 +248,12 @@ public struct RoutingTransport: DetachableTransport {
     }
 }
 
-final class LockedFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var v: Bool
-    init(_ v: Bool) { self.v = v }
+final class LockedFlag: Sendable {
+    private let storage: Mutex<Bool>
+    init(_ v: Bool) { storage = Mutex(v) }
     var value: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return v }
-        set { lock.lock(); v = newValue; lock.unlock() }
+        get { storage.withLock { $0 } }
+        set { storage.withLock { $0 = newValue } }
     }
 }
 

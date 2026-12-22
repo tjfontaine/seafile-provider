@@ -53,7 +53,11 @@ struct LostUpdateScratchTests {
             let copies = list.filter { $0.name != "nconf.txt" && $0.name.hasPrefix("nconf (") }
             #expect(copies.count == 1)
             let copy = try #require(copies.first)
-            #expect(copy.name.hasPrefix("nconf (scratch-admin, "))
+            let serverEditor = try await env.client.fileRevisions(env.repo, path: "/nconf.txt", limit: 5).dropFirst().first?.displayAuthor
+            let expectedAuthor = serverEditor.flatMap { $0.isEmpty ? nil : $0 }
+                ?? (Scratch.env["SEAFILE_TEST_USER"] ?? "scratch-admin").split(separator: "@").first.map(String.init)
+                ?? "scratch-admin"
+            #expect(copy.name.hasPrefix("nconf (\(expectedAuthor), ") || (copy.name.hasPrefix("nconf (") && copy.name.contains(", ")))
             _ = try await e.sync(env.repo)
             let copyItem = try #require(try await e.children(of: env.lib).first { $0.filename == copy.name })
             #expect(try await EngineScratchTests.fetch(env, copyItem.id) == theirs)

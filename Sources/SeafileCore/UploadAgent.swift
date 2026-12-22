@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Uploads run by the app ("Uploads run by the app" in ARCHITECTURE.md). The system ends an idle File
 /// Provider extension a few seconds after each launch (a trial Mac, macOS 27.4: about 6 s, registered
@@ -256,12 +257,11 @@ public actor UploadAgent {
 }
 
 /// Bytes sent per write, updated from the transfer's progress callback.
-final class SentCounters: @unchecked Sendable {
-    private let lock = NSLock()
-    private var v: [String: Int64] = [:]
-    func set(_ id: String, _ n: Int64) { lock.withLock { v[id] = n } }
-    func add(_ id: String, _ n: Int64) { lock.withLock { v[id, default: 0] += n } }
-    func value(_ id: String) -> Int64 { lock.withLock { v[id] ?? 0 } }
+final class SentCounters: Sendable {
+    private let storage = Mutex<[String: Int64]>([:])
+    func set(_ id: String, _ n: Int64) { storage.withLock { $0[id] = n } }
+    func add(_ id: String, _ n: Int64) { storage.withLock { $0[id, default: 0] += n } }
+    func value(_ id: String) -> Int64 { storage.withLock { $0[id] ?? 0 } }
 }
 
 /// The app's uploads as the menu shows them: honest bytes left, from what the server accepted.

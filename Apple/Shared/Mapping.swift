@@ -47,15 +47,24 @@ extension ItemCapabilities {
 
 extension ContentPolicy {
     public var fileProvider: NSFileProviderContentPolicy {
+        #if os(macOS) || os(Linux)
         switch self {
         case .inherited: .inherited
         case .downloadLazily: .downloadLazily
         case .downloadEagerlyAndKeepDownloaded: .downloadEagerlyAndKeepDownloaded
         }
+        #elseif os(iOS)
+        // iOS FileProvider only exposes .inherited and .downloadLazilyAndEvictOnRemoteUpdate
+        // (downloadLazily and downloadEagerlyAndKeepDownloaded are macOS-only).
+        switch self {
+        case .inherited: .inherited
+        case .downloadLazily, .downloadEagerlyAndKeepDownloaded: .downloadLazilyAndEvictOnRemoteUpdate
+        }
+        #endif
     }
 }
 
-@available(macOS 27.0, *)
+@available(macOS 27.0, iOS 27.0, *)
 extension NamespacePolicy {
     /// `NSFileProviderNamespacePolicy` (macOS 27; case names per Apple docs). macOS 26 lists every folder as it always has.
     public var fileProvider: NSFileProviderNamespacePolicy {
@@ -146,7 +155,11 @@ public enum ProviderErrorMapping {
         case .insufficientQuota: return NSFileProviderError(.insufficientQuota, userInfo: info) as NSError
         case .serverVersionConflict: return NSFileProviderError(.localVersionConflictingWithServer, userInfo: info) as NSError
         case .directoryNotEmpty: return NSFileProviderError(.directoryNotEmpty, userInfo: info) as NSError
+        #if os(macOS) || os(Linux)
         case .versionNoLongerAvailable: return NSFileProviderError(.versionNoLongerAvailable, userInfo: info) as NSError
+        #elseif os(iOS)
+        case .versionNoLongerAvailable: return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
+        #endif
         // the item stays on this Mac, with no error badge (review finding 42)
         case .excludedFromSync: return NSFileProviderError(.excludedFromSync, userInfo: info) as NSError
         case .versionMismatch, .cannotSynchronize: return NSFileProviderError(.cannotSynchronize, userInfo: info) as NSError
@@ -172,7 +185,7 @@ public enum ProviderErrorMapping {
 // NSFileProviderSearchResult is declared here, in the module that owns the type, rather than as a
 // retroactive conformance in the extension (Xcode 27 warning, Mac bring-up A3).
 /// One item as the system sees it.
-public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProviderSearchResult, @unchecked Sendable {
+public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     public let item: ProviderItem
 
     public init(_ item: ProviderItem) { self.item = item }
@@ -225,8 +238,8 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, NSFileProvide
         return f
     }
     public var contentPolicy: NSFileProviderContentPolicy { item.contentPolicy.fileProvider }
-    /// macOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
-    @available(macOS 27.0, *)
+    /// macOS 27 / iOS 27: lazy listing for libraries, eager for pinned folders. VERIFY-ON-MAC: Finder behaviour.
+    @available(macOS 27.0, iOS 27.0, *)
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }
     public var isUploaded: Bool { !item.hasLocalChanges }
     public var isUploading: Bool { item.hasLocalChanges }
@@ -242,3 +255,7 @@ public struct Unchecked<T>: @unchecked Sendable {
     public let value: T
     public init(_ value: T) { self.value = value }
 }
+
+#if os(macOS) || os(Linux)
+extension FileProviderItem: NSFileProviderSearchResult {}
+#endif

@@ -97,10 +97,10 @@ public enum RelativeTime {
 
 extension NeedsALookItem.Action {
     /// Button titles, in title case (finding 105).
-    public var title: String {
+    public func title(platform: HostPlatform = .current) -> String {
         switch self {
         case .openInBrowser: "Open in Web Browser"
-        case .revealInFinder: "Show in Finder"
+        case .revealInFinder: "Show in \(platform.fileAppName)"
         case .retry: "Try Again"
         case .dismiss, .markResolved: "Mark as Resolved"
         case .dontUpload: "Don't Upload…"
@@ -108,6 +108,8 @@ extension NeedsALookItem.Action {
         case .freeUpSpace: "Free Up Space"
         }
     }
+
+    public var title: String { title() }
 
     /// Stops a change from ever reaching the server (finding 123): destructive, and confirmed first.
     public var isDestructive: Bool { self == .dontUpload }
@@ -156,10 +158,10 @@ extension NeedsALookItem {
         }
     }
 
-    public func confirmation(for action: Action) -> Confirmation? {
+    public func confirmation(for action: Action, platform: HostPlatform = .current) -> Confirmation? {
         guard action == .dontUpload else { return nil }
         return Confirmation(title: "Stop trying to upload “\(fileName)”?",
-                            message: "Your changed file stays on this Mac but won't be uploaded to the server.",
+                            message: "Your changed file stays on \(platform.devicePhrase) but won't be uploaded to the server.",
                             confirm: "Don't Upload")
     }
 }
@@ -196,9 +198,9 @@ public struct UserNotice: Sendable, Equatable {
     }
 
     /// Every category with its button's title, registered once at launch.
-    public static let categories: [(id: String, button: String)] = [
-        ("seafile.signIn", "Sign In…"), ("seafile.retry", "Try Again"), ("seafile.showInFinder", "Show in Finder"),
-    ]
+    public static var categories: [(id: String, button: String)] {
+        [("seafile.signIn", "Sign In…"), ("seafile.retry", "Try Again"), ("seafile.showInFinder", "Show in \(HostPlatform.current.fileAppName)")]
+    }
 }
 
 /// Decides which notifications to send from successive status snapshots (finding 109; owner decision):
@@ -288,12 +290,13 @@ public struct NotificationPolicy: Codable, Sendable, Equatable {
     mutating func flush(_ accountID: String, now: Date) -> UserNotice? {
         guard let since = waitingSince[accountID], now.timeIntervalSince(since) >= Self.batchWindow,
               let names = waitingCopies[accountID], !names.isEmpty else { return nil }
+        let platform = HostPlatform.current
         let body = names.count == 1
-            ? "“\(names[0])” was changed on this Mac and on the server. Both versions were kept."
-            : "\(names.count) files were changed on this Mac and on the server. Both versions of each were kept."
+            ? "“\(names[0])” was changed on \(platform.devicePhrase) and on the server. Both versions were kept."
+            : "\(names.count) files were changed on \(platform.devicePhrase) and on the server. Both versions of each were kept."
         let n = UserNotice(kind: .keptBoth, accountID: accountID, id: "kept-\(accountID)-\(Int(since.timeIntervalSince1970))",
                            title: "Seafile kept both versions", body: body,
-                           action: .showInFinder(itemID: names.count == 1 ? waitingItem[accountID] : nil), button: "Show in Finder")
+                           action: .showInFinder(itemID: names.count == 1 ? waitingItem[accountID] : nil), button: "Show in \(platform.fileAppName)")
         waitingCopies[accountID] = []; waitingSince[accountID] = nil; waitingItem[accountID] = nil
         return n
     }
@@ -347,12 +350,22 @@ public enum AlternateAddress {
 }
 
 public enum RemoveAccountText {
-    public static func title(_ name: String) -> String { "Remove “\(name)” from this Mac?" }
+    public static func title(_ name: String, platform: HostPlatform = .current) -> String { "Remove “\(name)” from \(platform.devicePhrase)?" }
 
     /// `pending`: changes not uploaded yet (nil: unknown). `notUploaded`: items that couldn't be uploaded
     /// (Needs a look: failed, refused, read-only; finding 272). Files chosen not to upload are not counted
     /// here, so the last sentence always says where such files go.
-    public static func message(pending: Int?, notUploaded: Int = 0) -> String {
+    public static func message(pending: Int?, notUploaded: Int = 0, platform: HostPlatform = .current) -> String {
+        if platform == .iOS {
+            var s = "Any files or changes that haven't been uploaded will be permanently discarded. This account's files will no longer appear in Files on this device. Everything already uploaded stays on the server."
+            if let p = pending, p > 0 {
+                s += " \(Wording.count(p, "change")) \(p == 1 ? "hasn't" : "haven't") been uploaded yet."
+            }
+            if notUploaded > 0 {
+                s += " \(Wording.count(notUploaded, "item")) couldn't be uploaded (see Needs a Look)."
+            }
+            return s
+        }
         var s = "Its files will no longer appear in Finder on this Mac. Everything already uploaded stays on the server."
         if let p = pending, p > 0 {
             s += " \(Wording.count(p, "change")) \(p == 1 ? "hasn't" : "haven't") been uploaded yet. \(p == 1 ? "It" : "They") will be saved in a folder on this Mac."
@@ -514,13 +527,16 @@ public enum SignInProblem {
         }
     }
 
-    public static func message(_ cause: Cause, host: String) -> String {
+    public static func message(_ cause: Cause, host: String, platform: HostPlatform = .current) -> String {
         switch cause {
         case .credentials: "The username or password is incorrect."
-        case .unreachable: "Seafile couldn't connect to “\(host)”. Check the address, and that this Mac is online or on your VPN."
-        case .hostNotFound: "The server name “\(host)” can't be found. Check the address, and that this Mac is online or on your VPN."
+        case .unreachable: "Seafile couldn't connect to “\(host)”. Check the address, and that \(platform.devicePhrase) is online or on your VPN."
+        case .hostNotFound: "The server name “\(host)” can't be found. Check the address, and that \(platform.devicePhrase) is online or on your VPN."
         case .refused: "“\(host)” refused the connection. Check the address and port, and that Seafile is running on the server."
-        case .localNetworkDenied: "macOS is blocking Seafile from your local network, so it can't reach “\(host)”. Allow Seafile in System Settings › Privacy & Security › Local Network, then try again."
+        case .localNetworkDenied:
+            platform == .iOS
+                ? "iOS is blocking Seafile from your local network, so it can't reach “\(host)”. Allow Seafile in Settings › Privacy & Security › Local Network, then try again."
+                : "macOS is blocking Seafile from your local network, so it can't reach “\(host)”. Allow Seafile in System Settings › Privacy & Security › Local Network, then try again."
         case .certificate: "The server's security certificate isn't valid."
         case .notSeafile: "That address doesn't look like a Seafile server."
         case .insecure: "This address uses plain http, which isn't secure. Use https, or allow plain http for it."
@@ -567,8 +583,8 @@ public enum KeptCopies {
 
     public static let unmatched = "Seafile didn't make this copy, or the conflict is already resolved."
 
-    public static func explanation(copyName: String, originalName: String) -> String {
-        "“\(copyName)” has the changes made on this Mac. “\(originalName)” has the version from the server. Keep the one you want and delete the other."
+    public static func explanation(copyName: String, originalName: String, platform: HostPlatform = .current) -> String {
+        "“\(copyName)” has the changes made on \(platform.devicePhrase). “\(originalName)” has the version from the server. Keep the one you want and delete the other."
     }
 }
 
@@ -586,7 +602,12 @@ extension WebLinks {
     /// Finding 151: Move to Trash goes to the library trash. Finding 167: Finder's Trash window doesn't
     /// list them (the system never asks for our trash), so the way back is Restore Deleted Files, not Put
     /// Back.
-    public static let deletedFilesNote = "Items you move to the Trash go to the library's trash on the server, not to the Trash on this Mac. To get one back, choose Seafile Settings › Accounts › Restore Deleted Files, which opens the library's trash on the website."
+    public static func deletedFilesNote(platform: HostPlatform = .current) -> String {
+        platform == .iOS
+            ? "Items you delete go to the library's trash on the server. To get one back, open Accounts, choose your account, and tap Restore Deleted Files."
+            : "Items you move to the Trash go to the library's trash on the server, not to the Trash on this Mac. To get one back, choose Seafile Settings › Accounts › Restore Deleted Files, which opens the library's trash on the website."
+    }
+    public static var deletedFilesNote: String { deletedFilesNote() }
 }
 
 // MARK: Finder action sheet (findings 132, 134)
@@ -597,19 +618,24 @@ public enum ActionSheetText {
     public static let signedOutTitle = "Sign in to Seafile"
     public static let signedOutMessage = "Seafile is signed out, so these files can't sync."
     public static let cantSyncTitle = "Seafile can't sync right now"
-    public static let cantSyncMessage = "Check that this Mac is online, then try again."
+    public static func cantSyncMessage(platform: HostPlatform = .current) -> String {
+        "Check that \(platform.devicePhrase) is online, then try again."
+    }
+    public static var cantSyncMessage: String { cantSyncMessage() }
     public static let unknownAction = "This action isn't available for this item."
     public static let noDomain = "This item isn't in a Seafile location."
     public static let signInButton = "Sign In…"
 
-    public static func linkFailure(_ f: ActionLink.Failure) -> String {
+    public static func linkFailure(_ f: ActionLink.Failure) -> String { linkFailure(f, platform: .current) }
+
+    public static func linkFailure(_ f: ActionLink.Failure, platform: HostPlatform) -> String {
         switch f {
         case .noItem: "No item was selected."
         case .noAccount: "Seafile couldn't read the account for this location. Open Seafile and try again."
         case .noState, .notFound: "Seafile doesn't know where this item is on the server yet. Wait for it to sync, then try again."
         case .noURL: "Seafile couldn't make a web address for this item."
         case .dbError: "Seafile couldn't read its list of items. Try again. If it keeps happening, open Seafile's Diagnostics."
-        case .systemID: "Finder didn't say which item this is. Try again from the item itself."
+        case .systemID: "\(platform.fileAppName) didn't say which item this is. Try again from the item itself."
         }
     }
 
@@ -650,9 +676,24 @@ public enum PauseText {
 public enum PermissionText {
     public static let readOnly = "This library is shared with you as read-only. To edit this file, copy it to another folder first."
     public static let encrypted = "This library is encrypted. Open it on the website to use it."
-    public static let paused = "Seafile is paused. Choose Resume Syncing in the Seafile menu to download and upload again."
-    public static let pausedFetch = "Seafile is paused, so it isn't downloading this now. Open the file again, or choose Resume Syncing in the Seafile menu."
-    public static let lowDiskSpace = "This Mac is low on space, so Seafile stopped downloading. Free up space, then open the file again."
+    public static func paused(platform: HostPlatform = .current) -> String {
+        platform == .iOS
+            ? "Seafile is paused. Choose Resume Syncing in the Seafile app to download and upload again."
+            : "Seafile is paused. Choose Resume Syncing in the Seafile menu to download and upload again."
+    }
+    public static var paused: String { paused() }
+    public static func pausedFetch(platform: HostPlatform = .current) -> String {
+        platform == .iOS
+            ? "Seafile is paused, so it isn't downloading this now. Open the file again, or choose Resume Syncing in the Seafile app."
+            : "Seafile is paused, so it isn't downloading this now. Open the file again, or choose Resume Syncing in the Seafile menu."
+    }
+    public static var pausedFetch: String { pausedFetch() }
+    public static func lowDiskSpace(platform: HostPlatform = .current) -> String {
+        platform == .iOS
+            ? "This device is low on space, so Seafile stopped downloading. Free up space, then open the file again."
+            : "This Mac is low on space, so Seafile stopped downloading. Free up space, then open the file again."
+    }
+    public static var lowDiskSpace: String { lowDiskSpace() }
 }
 
 // MARK: import rows (findings 125, 126)
@@ -709,21 +750,41 @@ public enum ImportText {
 // MARK: Settings, login item and onboarding words (findings 110, 112, 115, 120)
 
 public enum SettingsText {
-    /// A library the person doesn't own (P0): read-only in Finder unless allowed.
-    public static let allowChanges = "Allow changes from this Mac"
-    public static let sharedFooter = "Shared with you. Read-only in Finder unless you allow changes."
+    /// A library the person doesn't own (P0): read-only in Finder/Files unless allowed.
+    public static func allowChanges(platform: HostPlatform = .current) -> String {
+        "Allow changes from \(platform.devicePhrase)"
+    }
+    public static var allowChanges: String { allowChanges() }
+    public static func sharedFooter(platform: HostPlatform = .current) -> String {
+        "Shared with you. Read-only in \(platform.fileAppName) unless you allow changes."
+    }
+    public static var sharedFooter: String { sharedFooter() }
     public static let sharedReadOnly = "Shared with you, read-only."
     public static let openAtLogin = "Open at Login"
     public static let openAtLoginFooter = "Seafile needs to be open to notice changes made on other devices and on the website."
-    public static let librariesHeading = "Show in Finder"
-    public static let librariesFooter = "Hidden libraries stay on the server and on the website. Restore Deleted Files opens a library's trash on the website, where items you moved to the Trash are kept."
-    public static let librariesSignedOut = "Sign in to choose which libraries appear in Finder."
+    public static func librariesHeading(platform: HostPlatform = .current) -> String {
+        "Show in \(platform.fileAppName)"
+    }
+    public static var librariesHeading: String { librariesHeading() }
+    public static func librariesFooter(platform: HostPlatform = .current) -> String {
+        platform == .iOS
+            ? "Hidden libraries stay on the server and on the website. Restore Deleted Files opens a library's trash on the website, where deleted items are kept."
+            : "Hidden libraries stay on the server and on the website. Restore Deleted Files opens a library's trash on the website, where items you moved to the Trash are kept."
+    }
+    public static var librariesFooter: String { librariesFooter() }
+    public static func librariesSignedOut(platform: HostPlatform = .current) -> String {
+        "Sign in to choose which libraries appear in \(platform.fileAppName)."
+    }
+    public static var librariesSignedOut: String { librariesSignedOut() }
     public static let librariesFailed = "Couldn't load your libraries."
     public static let librariesEmpty = "This account has no libraries yet."
-    // New libraries are made here, not by a folder at the top level in Finder (finding 205)
+    // New libraries are made here, not by a folder at the top level in Finder/Files (finding 205)
     public static let newLibrary = "New Library…"
     public static let newLibraryTitle = "New Library"
-    public static let newLibraryMessage = "The library appears in Finder and on the website."
+    public static func newLibraryMessage(platform: HostPlatform = .current) -> String {
+        "The library appears in \(platform.fileAppName) and on the website."
+    }
+    public static var newLibraryMessage: String { newLibraryMessage() }
     public static let newLibraryFailed = "Couldn't create the library."
 
     /// Why a new library name can't be used, or nil.
@@ -737,8 +798,16 @@ public enum SettingsText {
 }
 
 public enum OnboardingText {
-    public static let ready = "Seafile is ready. Your libraries are in Finder's sidebar under Locations."
-    public static let deviceName = "Name of this Mac"
+    public static func ready(platform: HostPlatform = .current) -> String {
+        platform == .iOS
+            ? "Seafile is ready. Your libraries appear in the Files app."
+            : "Seafile is ready. Your libraries are in Finder's sidebar under Locations."
+    }
+    public static var ready: String { ready() }
+    public static func deviceName(platform: HostPlatform = .current) -> String {
+        platform == .iOS ? "Name of this device" : "Name of this Mac"
+    }
+    public static var deviceName: String { deviceName() }
     public static let deviceNameFooter = "Shown on copies Seafile keeps when a file is changed in two places at once."
     public static let insecureTitle = "This server doesn't support a secure connection."
     public static let insecureMessage = "If you continue, your password and files are sent unencrypted. Only do this on a network you trust."
@@ -791,13 +860,23 @@ public struct AppProblem: Sendable, Equatable {
 
     public static let loginItem = AppProblem("Seafile couldn't add itself to Login Items. Open Login Items Settings to allow it.",
                                              action: .openLoginItemsSettings, button: "Open Login Items Settings")
-    public static let inbox = AppProblem("Seafile couldn't pass that on to Finder. Try again.")
+    public static var inbox: AppProblem {
+        AppProblem("Seafile couldn't pass that on to \(HostPlatform.current.fileAppName). Try again.")
+    }
     public static let accounts = AppProblem("Seafile couldn't read its list of accounts. Quit Seafile and open it again.")
     public static let keychain = AppProblem("Seafile couldn't set up its keychain item. Quit Seafile and open it again.")
-    public static let signOut = AppProblem("Signed out on this Mac, but the server couldn't be reached to end this Mac's sign-in.")
+    public static var signOut: AppProblem {
+        let p = HostPlatform.current
+        return AppProblem("Signed out on \(p.devicePhrase), but the server couldn't be reached to end \(p.devicePhrase)'s sign-in.")
+    }
     public static func importFailed(_ reason: String) -> AppProblem { AppProblem("The import couldn't start: \(reason).") }
-    /// macOS couldn't list the File Provider domains, so they were neither checked nor updated (finding 246b).
-    public static let domainsUnlisted = AppProblem("macOS couldn't list Seafile's locations in Finder, so they weren't checked. Quit Seafile and open it again; if this stays, restart the Mac.")
+    /// macOS/iOS couldn't list the File Provider domains, so they were neither checked nor updated (finding 246b).
+    public static var domainsUnlisted: AppProblem {
+        let p = HostPlatform.current
+        return p == .iOS
+            ? AppProblem("iOS couldn't list Seafile's locations in Files, so they weren't checked. Close Seafile and open it again; if this stays, restart this device.")
+            : AppProblem("macOS couldn't list Seafile's locations in Finder, so they weren't checked. Quit Seafile and open it again; if this stays, restart the Mac.")
+    }
 }
 
 // MARK: reaching the server (finding 137)
@@ -979,7 +1058,8 @@ public enum MenuBarVisibility: String, Sendable, Equatable {
 /// What VoiceOver reads for an account in the menu (finding 158): its buttons name the account, so 7
 /// accounts don't give 14 identical "Open in Finder" buttons; name and status are one element.
 public enum AccountSpeech {
-    public static func openInFinder(_ name: String) -> String { "Open \(name) in Finder" }
+    public static func openInFinder(_ name: String) -> String { openInFinder(name, platform: .current) }
+    public static func openInFinder(_ name: String, platform: HostPlatform) -> String { "Open \(name) in \(platform.fileAppName)" }
     public static func openWebsite(_ name: String) -> String { "Open \(name) on the Website" }
     public static func summary(_ name: String, status: String) -> String { "\(name), \(status)" }
     public static func signOut(_ name: String) -> String { "Sign Out of \(name)" }

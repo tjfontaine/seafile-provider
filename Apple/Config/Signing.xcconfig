@@ -1,12 +1,14 @@
 // The only file to edit before building on your Mac: your Apple Developer team id and a bundle id prefix
 // you control. Everything else (App Group, keychain group, extension ids) is derived from these two.
+SEAFILE_BUILD_NUMBER = 1
 TEAM_ID = XXXXXXXXXX
 BUNDLE_PREFIX = org.example.seafile-provider
 
 DEVELOPMENT_TEAM = $(TEAM_ID)
-// macOS-style App Group (team-prefixed). VERIFY-ON-MAC: a "group."-prefixed group also works on macOS 15+
-// with a provisioning profile; the team-prefixed form needs none for local development.
-APP_GROUP_ID = $(TEAM_ID).$(BUNDLE_PREFIX)
+// macOS keeps its team-prefixed App Group (no provisioning profile needed locally).
+// iOS/iPadOS App Groups must begin with "group.".
+APP_GROUP_ID[sdk=macosx*] = $(TEAM_ID).$(BUNDLE_PREFIX)
+APP_GROUP_ID[sdk=iphone*] = group.$(BUNDLE_PREFIX)
 KEYCHAIN_GROUP_ID = $(TEAM_ID).$(BUNDLE_PREFIX).shared
 // YES only for a development build that cannot have the App Group: the app and extension then use a
 // private folder each and do not see each other's accounts or status. A signed build without its App

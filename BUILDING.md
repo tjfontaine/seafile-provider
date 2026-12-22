@@ -71,10 +71,10 @@ not prove the code matches Apple's SDK; the Xcode build does.
 Requirements: macOS 26.6+ to run Xcode 27; macOS 27 to run the app. An Apple Developer team (File Provider
 extensions must be signed for the system to load them).
 
-1. `brew install xcodegen`
+1. Check out the repository including the shared project (no generator needed to open it).
 2. Create `Apple/Config/Signing.local.xcconfig` (gitignored) with `TEAM_ID = <your team id>` and
    `BUNDLE_PREFIX = <a reverse-DNS prefix you control>`. The App Group and keychain group are derived from these.
-3. `cd Apple && xcodegen generate && open SeafileProvider.xcodeproj`
+3. `open Apple/SeafileProvider.xcodeproj`
 4. Build and run the `SeafileProvider` scheme. The app appears in the menu bar; choose "Set up…".
 5. Finder shows the account under Locations once sign-in finishes.
 
@@ -108,3 +108,64 @@ extension. To debug the extension, attach to `SeafileFileProvider` in Xcode, and
 
 Resetting during development: remove the account in Settings (this removes the File Provider domain), or
 `fileproviderctl` for low-level inspection.
+
+## The iOS & iPadOS app
+
+Requirements: Xcode 27, iOS/iPadOS 26.0+ simulator or device. For signed device/simulator runs with a real
+File Provider extension, register the App Group `group.<BUNDLE_PREFIX>` and keychain access group in your
+Apple Developer team (configured via `APP_GROUP_ID[sdk=iphone*] = group.$(BUNDLE_PREFIX)` in
+`Apple/Config/Signing.xcconfig`).
+
+1. `open Apple/SeafileProvider.xcodeproj`
+2. Select the `SeafileProvider-iOS` scheme and an iPhone or iPad destination.
+3. Build and run. After signing in, open the **Files** app and enable **Seafile** under **Browse › ⋯ › Edit**.
+
+Unsigned build check (compiles without provisioning):
+
+```sh
+xcodebuild test -project Apple/SeafileProvider.xcodeproj -scheme SeafileProvider-iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' CODE_SIGNING_ALLOWED=NO
+```
+
+Note: bulk folder Import, macOS Login Items, Sparkle self-updates, `NSFileProviderSearching`, and
+`NSFileProviderPartialContentFetching` are macOS-only in v1. On iOS/iPadOS, removing an account uses
+`.removeAll` (there is no `.preserveDirtyUserData` on iOS).
+
+## Xcode Cloud and TestFlight
+
+Keep `Apple/SeafileProvider.xcodeproj` in source control, including its shared schemes, workspace
+and `project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. Cloud must discover the project
+before any script runs. Edit `Apple/project.yml`, not the generated project. After changing targets,
+settings or source membership, run `python3 scripts/generate-project.py` from the root with XcodeGen
+2.49.1 on PATH (installation and checksum in `.github/workflows/ci.yml`). This stabilizes XcodeGen's
+random unlinked package references. Review and include generated changes; check for drift with
+`git diff --exit-code -- Apple/SeafileProvider.xcodeproj` after regeneration in a clean checkout.
+When updating Sparkle, also resolve packages in Xcode and include the updated lockfile.
+
+1. On a Mac configure `Signing.local.xcconfig` as above. Confirm the Apple Developer team, explicit
+   app ID and extension suffixes `.fileprovider`, `.fileprovider-ui`, `.share` and (iOS) `.widgets`.
+   Check automatic signing, File Provider, App Groups and shared keychain access against each target's
+   entitlements. Use the same registered app bundle ID for both platforms in App Store Connect; add
+   both platforms to the app record. Never check in local settings or signing material.
+2. Open the shared project in Xcode, verify both store schemes locally and connect the repository
+   through Xcode Cloud. Select the app product, not the package. Create two manual workflows initially:
+
+   | Scheme | Archive destination | Distribution |
+   | --- | --- | --- |
+   | `SeafileProvider-MacAppStore` | macOS | TestFlight (internal) |
+   | `SeafileProvider-iOS` | iOS (iPhone and iPad) | TestFlight (internal) |
+
+   Use an Xcode image compatible with the package and SDKs. Run shared tests on macOS and an iOS
+   simulator before the respective Release archive. Set the next Cloud build number above prior
+   uploads. `Apple/ci_scripts/ci_post_clone.sh` uses Apple's `CI_TEAM_ID`, `CI_BUNDLE_ID`,
+   `CI_BUILD_NUMBER` and `CI_COMMIT` to write the ignored override in a clean checkout. No XcodeGen,
+   API key or upload script is needed on Cloud. Restrict distribution to trusted refs.
+3. Inspect the first signed archives: matching app/extension versions and groups, three embedded
+   extensions on Mac, four on iOS, no Sparkle in either. Complete compliance questions, select
+   internal tester groups and configure the TestFlight post-action. Verify installation, sign-in,
+   Files/Finder and sharing on devices before enabling automatic triggers or external beta review.
+
+Local alternative: `scripts/release-testflight.sh --platform all` archives and exports on a signed-in
+Mac; only `--upload` requests upload. It uses the Git revision count, so check for numbering conflicts
+before mixing upload paths. `SeafileProvider` and `scripts/release.sh` remain the separate Developer ID
+and Sparkle path, never the TestFlight selection.

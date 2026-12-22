@@ -5,7 +5,20 @@
 /// with an icon (findings 114, 134). The form starts empty each time it is opened (finding 138).
 struct OnboardingView: View {
     let model: AppModel
+    #if os(macOS) || os(Linux)
     @Environment(\.dismissWindow) private var dismissWindow
+    #elseif os(iOS)
+    @Environment(\.dismiss) private var dismiss
+    #endif
+
+    @MainActor
+    static func defaultDeviceName() -> String {
+        #if os(iOS)
+        return UIDevice.current.name
+        #else
+        return Host.current().localizedName ?? "Mac"
+        #endif
+    }
 
     /// Starting state for previews: each field seeds the matching @State. The default changes nothing.
     struct Seed {
@@ -33,7 +46,10 @@ struct OnboardingView: View {
     @State private var name = "" // empty: DomainNaming picks "<host>" (findings 89, 143)
     @State private var username = ""
     @State private var password = ""
-    @State private var deviceName = Host.current().localizedName ?? "Mac"
+    @State private var otpCode = ""
+    @State private var needsOTP = false
+    @State private var trustDevice = true
+    @State private var deviceName = OnboardingView.defaultDeviceName()
     @State private var allowHTTP = false
     @State private var allowHTTPAlternate = false
     @State private var showOptions = false
@@ -46,11 +62,14 @@ struct OnboardingView: View {
     @State private var again: AccountConfig?
     /// Add Account found a signed-out account for this server and user (finding 99).
     @State private var offerSignInAgain: String?
+    @FocusState private var usernameFocused: Bool
     @FocusState private var passwordFocused: Bool
     /// The server check or sign-in in progress; Cancel and Escape stop it (Mac re-test 113b).
     @State private var work: Task<Void, Never>?
     /// The key monitor that makes Escape, Return and Enter mean Done once the account is added.
+    #if os(macOS) || os(Linux)
     @State private var doneKeys: DoneKeyMonitor?
+    #endif
 
     /// Where the message goes: under the server address, or under the sign-in fields.
     struct Problem: Equatable {
@@ -61,23 +80,61 @@ struct OnboardingView: View {
 
     var body: some View {
         Form {
-            if let a = again {
-                Text("Sign in again to “\(a.displayName)”").font(.headline)
-                    .accessibilityIdentifier(A11yID.Onboarding.signInAgain(a.id))
+            if added == nil {
+                Section {
+                    HStack(spacing: 14) {
+                        #if os(iOS)
+                        BrandBadge(size: 52)
+                        #else
+                        BrandBadge(size: 40)
+                        #endif
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let a = again {
+                                Text("Sign in again to “\(a.displayName)”")
+                                    .font(.headline)
+                                    .accessibilityIdentifier(A11yID.Onboarding.signInAgain(a.id))
+                            } else {
+                                Text("Connect to Seafile")
+                                    .font(.title3.bold())
+                            }
+                            Text("Sync your libraries directly in \(HostPlatform.current.fileAppName).")
+                                .font(.callout)
+                                .secondaryText()
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
             }
             Section {
                 TextField("Server address", text: $server, prompt: Text("files.example.org"))
+                    .urlInputIfIOS()
                     .onSubmit { if summary == nil { run { await check() } } }
                     .accessibilityIdentifier(A11yID.Onboarding.server)
                     .disabled(again != nil || summary != nil) // signing in again is for this account only (finding 90)
                 if summary == nil {
                     HStack {
-                        Spacer()
                         if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
+                        Spacer()
+                        #if os(iOS)
+                        Button {
+                            run { await check() }
+                        } label: {
+                            Text("Continue")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(server.isEmpty || busy)
+                        .accessibilityIdentifier(A11yID.Onboarding.checkServer)
+                        #else
                         Button("Continue") { run { await check() } }
+                            .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                             .disabled(server.isEmpty || busy)
                             .accessibilityIdentifier(A11yID.Onboarding.checkServer)
+                        #endif
                     }
                 }
                 problemRow(.server)
@@ -90,7 +147,7 @@ struct OnboardingView: View {
                 // the label is a button, so VoiceOver, AXPress and the keyboard can open it, and only it
                 // carries the id: an id on the group is reported by every field inside (Mac re-test of ba30fae)
                 DisclosureGroup(isExpanded: $showOptions) {
-                    TextField("Name in Finder", text: $name, prompt: Text(serverHost))
+                    TextField("Name in \(HostPlatform.current.fileAppName)", text: $name, prompt: Text(serverHost))
                         .accessibilityIdentifier(A11yID.Onboarding.name)
                     VStack(alignment: .leading, spacing: 2) {
                         TextField(OnboardingText.deviceName, text: $deviceName)
@@ -99,12 +156,13 @@ struct OnboardingView: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         TextField("Other address for this server", text: $alternate, prompt: Text("Optional"))
+                            .urlInputIfIOS()
                             .accessibilityIdentifier(A11yID.Onboarding.alternate)
                         Text(AlternateAddress.footer).font(.callout).secondaryText()
                     }
                     if alternate.lowercased().hasPrefix("http://") {
                         Toggle("Allow plain http for this address", isOn: $allowHTTPAlternate)
-                            .toggleStyle(.checkbox)
+                            .checkboxStyleIfMac()
                             .accessibilityIdentifier(A11yID.Onboarding.allowHTTPAlternate)
                     }
                 } label: {
@@ -119,6 +177,9 @@ struct OnboardingView: View {
             if let s = summary, added == nil {
                 Section("Sign In") {
                     TextField("Email or username", text: $username)
+                        .usernameInputIfIOS()
+                        .focused($usernameFocused)
+                        .onSubmit { if s.method != .sso { passwordFocused = true } }
                         .accessibilityIdentifier(A11yID.Onboarding.username)
                         .disabled(again != nil) // signing in again is for this account only (finding 90)
                     if s.method != .sso {
@@ -126,6 +187,16 @@ struct OnboardingView: View {
                             .focused($passwordFocused)
                             .onSubmit { if canSignIn { run { await signIn(sso: false) } } }
                             .accessibilityIdentifier(A11yID.Onboarding.password)
+                    }
+                    if needsOTP {
+                        TextField("Two-factor code", text: $otpCode, prompt: Text("123456"))
+                            #if os(iOS)
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            #endif
+                            .onSubmit { if canSignIn { run { await signIn(sso: false) } } }
+                        Toggle("Trust this device", isOn: $trustDevice)
+                            .checkboxStyleIfMac()
                     }
                     problemRow(.signIn)
                     if let id = offerSignInAgain, let a = model.accounts.first(where: { $0.id == id }) {
@@ -140,23 +211,53 @@ struct OnboardingView: View {
                         Spacer()
                         if busy { ProgressView().controlSize(.small).accessibilityIdentifier(A11yID.Onboarding.busy) }
                         if s.method != .sso {
+                            #if os(iOS)
+                            Button {
+                                run { await signIn(sso: false) }
+                            } label: {
+                                Text("Sign In")
+                                    .fontWeight(.semibold)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(!canSignIn)
+                            .accessibilityIdentifier(A11yID.Onboarding.signIn)
+                            #else
                             Button("Sign In") { run { await signIn(sso: false) } }
+                                .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
                                 .disabled(!canSignIn)
                                 .accessibilityIdentifier(A11yID.Onboarding.signIn)
+                            #endif
                         }
                     }
                 }
             }
             if let a = added {
                 // after sign-in: the steps that are still the person's (findings 72, 73, 76)
+                Section {
+                    VStack(spacing: 10) {
+                        StatusIconBadge(symbol: "checkmark.circle.fill", tint: .ok, size: 52)
+                        Text("You’re all set")
+                            .font(.title3.bold())
+                        Text(a.displayName)
+                            .font(.callout)
+                            .secondaryText()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
                 Section("Finish Setting Up") {
+                    #if os(macOS) || os(Linux)
                     VStack(alignment: .leading, spacing: 2) {
                         Toggle(SettingsText.openAtLogin, isOn: Binding(get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
-                            .toggleStyle(.checkbox)
+                            .checkboxStyleIfMac()
                             .accessibilityIdentifier(A11yID.Onboarding.startAtLogin)
                         Text(SettingsText.openAtLoginFooter).font(.callout).secondaryText()
                     }
+                    #endif
                     ForEach(model.notices[a.id] ?? [], id: \.message) { n in
                         Text(n.message).fixedSize(horizontal: false, vertical: true) // body size (finding 108)
                             .accessibilityIdentifier(A11yID.Onboarding.notice(step: n.step.rawValue))
@@ -173,7 +274,7 @@ struct OnboardingView: View {
                         .accessibilityIdentifier(A11yID.Onboarding.deletedFilesNote) // finding 133
                     HStack {
                         Spacer()
-                        Button("Open in Finder") { model.openInFinder(a) }
+                        Button("Open in \(HostPlatform.current.fileAppName)") { model.openInFinder(a) }
                             .accessibilityIdentifier(A11yID.Onboarding.openInFinder)
                         Button("Done") { finish() }
                             .keyboardShortcut(.defaultAction)
@@ -182,6 +283,7 @@ struct OnboardingView: View {
                     }
                 }
             }
+            #if os(macOS) || os(Linux)
             if added == nil {
                 HStack {
                     Spacer()
@@ -190,16 +292,31 @@ struct OnboardingView: View {
                         .accessibilityIdentifier(A11yID.Onboarding.cancel)
                 }
             }
+            #endif
         }
+        #if os(iOS)
+        .toolbar {
+            if added == nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { cancel() }
+                        .accessibilityIdentifier(A11yID.Onboarding.cancel)
+                }
+            }
+        }
+        #endif
         .formStyle(.grouped)
+        #if os(macOS) || os(Linux)
         .frame(minWidth: 440, idealWidth: 480) // grows with larger text (finding 136)
         // Escape cancels even while a text field has focus (Mac re-test 113b: the Cancel button's
         // shortcut alone didn't close the window)
         .onExitCommand { if added == nil { cancel() } else { finish() } }
+        #endif
         .onAppear { if !seeded { prefill(model.signInAccount) } }
         // at "Seafile is ready" no field holds focus, so Return and Escape reached nothing (finding 146)
+        #if os(macOS) || os(Linux)
         .onChange(of: added != nil) { _, ready in ready ? installDoneKeys() : removeDoneKeys() }
         .onDisappear { removeDoneKeys() }
+        #endif
         .onChange(of: model.signInRequest) { _, _ in prefill(model.signInAccount) }
         // plain http only after the secure address failed, as a warning (finding 112)
         .confirmationDialog(OnboardingText.insecureTitle, isPresented: $offerPlainHTTP, titleVisibility: .visible) {
@@ -226,11 +343,11 @@ struct OnboardingView: View {
     /// Starts the form over: empty for a new account, pre-filled for signing in again (findings 90, 138).
     func prefill(_ a: AccountConfig?) {
         again = a
-        summary = nil; added = nil; problem = nil; password = ""; offerSignInAgain = nil; busy = false
+        summary = nil; added = nil; problem = nil; password = ""; otpCode = ""; needsOTP = false; trustDevice = true; offerSignInAgain = nil; busy = false
         showOptions = false; offerPlainHTTP = false
         guard let a else {
             server = ""; alternate = ""; username = ""; name = ""; allowHTTP = false; allowHTTPAlternate = false
-            deviceName = Host.current().localizedName ?? "Mac"
+            deviceName = OnboardingView.defaultDeviceName()
             return
         }
         server = a.primaryURL.absoluteString
@@ -251,19 +368,29 @@ struct OnboardingView: View {
     /// Cancel or Escape: stops a check or sign-in in progress (its requests are cancelled, and a sign-in
     /// that hadn't saved the account saves nothing: NewAccount rolls back on any error), clears the form and
     /// closes the window.
+    private func closeSheet() {
+        #if os(macOS) || os(Linux)
+        dismissWindow(id: WindowID.onboarding)
+        #elseif os(iOS)
+        dismiss()
+        #endif
+    }
+
     func cancel() {
         work?.cancel(); work = nil
         model.signInAccount = nil
         prefill(nil)
-        dismissWindow(id: WindowID.onboarding)
+        closeSheet()
     }
 
+    #if os(macOS) || os(Linux)
     func installDoneKeys() {
         guard doneKeys == nil else { return }
         doneKeys = DoneKeyMonitor { finish() }
     }
 
     func removeDoneKeys() { doneKeys?.stop(); doneKeys = nil }
+    #endif
 
     /// Done: notifications are asked for here, at the end of setup, never at launch (finding 109).
     func finish() {
@@ -271,7 +398,7 @@ struct OnboardingView: View {
         model.notifier.requestPermission()
         model.signInAccount = nil
         prefill(nil)
-        dismissWindow(id: WindowID.onboarding)
+        closeSheet()
     }
 
     func account() throws -> AccountConfig {
@@ -291,7 +418,7 @@ struct OnboardingView: View {
         do {
             summary = try await model.inspect(try account())
             AppModel.log.notice("server check: ok") // so a later sign-in and domain read in order (P1)
-            passwordFocused = true
+            if username.isEmpty { usernameFocused = true } else { passwordFocused = true }
         } catch {
             summary = nil
             AppModel.log.error("server check: \(Redact.code(error), privacy: .public)")
@@ -323,9 +450,20 @@ struct OnboardingView: View {
         defer { busy = false }
         do {
             let a = try account()
-            let saved = try await model.finishSignIn(a, password: sso ? nil : password, again: again)
+            let saved = try await model.finishSignIn(
+                a,
+                password: sso ? nil : password,
+                otpCode: needsOTP ? otpCode : nil,
+                trustDevice: needsOTP && trustDevice,
+                again: again
+            )
             password = ""
+            otpCode = ""
+            needsOTP = false
             added = saved // stay open: the domain starts off until it is turned on in System Settings (finding 73)
+        } catch SeafileError.twoFactorRequired {
+            needsOTP = true
+            problem = Problem(place: .signIn, message: "Enter the 6-digit verification code from your authenticator app.")
         } catch let p as AddAccount.Problem {
             // nothing was signed in or saved (findings 99, 93b); the form stays open
             problem = Problem(place: .signIn, message: p.description)
@@ -337,6 +475,7 @@ struct OnboardingView: View {
     }
 }
 
+#if os(macOS) || os(Linux)
 /// A local key monitor for the setup window only. VERIFY-ON-MAC (handoff VERIFY 76).
 @MainActor final class DoneKeyMonitor {
     private var token: Any?
@@ -356,6 +495,7 @@ struct OnboardingView: View {
         token = nil
     }
 }
+#endif
 
 #if DEBUG && canImport(SwiftUI)
 #Preview("Set up – new account") { OnboardingView(model: PreviewData.empty()) }

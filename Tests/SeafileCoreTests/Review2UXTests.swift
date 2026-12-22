@@ -159,15 +159,15 @@ struct Review2UXScratchTests {
             Self.withEncrypted(env, id: vault)
             _ = try await e.refreshLibraries()
             env.hooks.clear()
-            let row = try #require(try await e.needsALook().first { $0.kind == .encryptedLibrary })
+            let row = try #require(try await e.needsALook().first { $0.kind == .encryptedLibrary && $0.id == "enc\(vault)" })
             try await e.dismiss(row)
-            #expect(try await e.needsALook().contains { $0.kind == .encryptedLibrary } == false)
+            #expect(try await e.needsALook().contains { $0.kind == .encryptedLibrary && $0.id == "enc\(vault)" } == false)
             // a new engine on the same state remembers it
             let again = try await SyncEngine(client: env.client, store: try StateStore(path: env.dir.appendingPathComponent("state.db").path), deviceName: "Test Mac")
             Self.withEncrypted(env, id: vault)
             _ = try await again.refreshLibraries()
             env.hooks.clear()
-            #expect(try await again.needsALook().contains { $0.kind == .encryptedLibrary } == false)
+            #expect(try await again.needsALook().contains { $0.kind == .encryptedLibrary && $0.id == "enc\(vault)" } == false)
             await again.shutdown()
             // hidden: no row in the first place
             let third = try await SyncEngine(client: env.client, store: try StateStore(path: nil), deviceName: "Test Mac")
@@ -175,7 +175,7 @@ struct Review2UXScratchTests {
             Self.withEncrypted(env, id: vault)
             _ = try await third.refreshLibraries()
             env.hooks.clear()
-            #expect(try await third.needsALook().contains { $0.kind == .encryptedLibrary } == false)
+            #expect(try await third.needsALook().contains { $0.kind == .encryptedLibrary && $0.id == "enc\(vault)" } == false)
             await third.shutdown()
         }
     }
@@ -225,7 +225,7 @@ struct Review2UXScratchTests {
                 _ = try await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try R.stage(env, v2), mtime: nil)
             }
             #expect(uploads.withLock { $0 } == 0)
-            #expect(try await e.needsALook().isEmpty)
+            #expect(try await e.needsALook().filter { $0.kind != .encryptedLibrary }.isEmpty)
             // a new edit is offered as usual
             let v3 = Data("three".utf8)
             _ = try await e.modifyContents(made.id, baseContentVersion: made.contentVersion, stagedFile: try R.stage(env, v3), mtime: nil)

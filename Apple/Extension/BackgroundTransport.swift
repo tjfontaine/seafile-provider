@@ -239,7 +239,7 @@ final class BackgroundTransport: NSObject, DetachableTransport, URLSessionDataDe
         }
         var file: URL?
         if let body = request.body { file = try spool.write(body) }
-        else if let f = request.bodyFile { file = try spool.write(try Data(contentsOf: f)) }
+        else if let f = request.bodyFile { file = try spool.copy(from: f) }
         do { try Task.checkCancellation() } catch { if let file { spool.release(file) }; throw error }
         // created and recorded in one step with respect to the startup sweep (review finding 71)
         let session = self.session!

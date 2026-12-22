@@ -57,8 +57,9 @@ public enum DomainNaming {
         /// The typed name is used by an account, a registered domain or a CloudStorage folder.
         case name(String)
         public var description: String {
+            let p = HostPlatform.current
             switch self {
-            case .name(let n): "“\(n)” is already the name of a Seafile location on this Mac. Choose another name in “Name in Finder”."
+            case .name(let n): return "“\(n)” is already the name of a Seafile location on \(p.devicePhrase). Choose another name in “Name in \(p.fileAppName)”."
             }
         }
     }
@@ -238,7 +239,10 @@ public enum NewAccount {
 extension Setup {
     /// Why a domain add failed, in plain words where we know the error (finding 93): NSCocoaErrorDomain
     /// 516 (NSFileWriteFileExistsError) is a Finder location with the same name.
-    public static let folderTakenDetail = "a Finder location with this name already exists; choose another name in \"Name in Finder\""
+    public static var folderTakenDetail: String {
+        let app = HostPlatform.current.fileAppName
+        return "a \(app) location with this name already exists; choose another name in \"Name in \(app)\""
+    }
 
     public static func addDomainDetail(_ error: any Error) -> String {
         let ns = error as NSError

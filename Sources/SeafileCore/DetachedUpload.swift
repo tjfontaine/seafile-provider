@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -139,28 +140,27 @@ public enum ChunkFiles {
 }
 
 /// The detached transfers a transport knows of, by task id: its own and those an earlier process left.
-public final class DetachedTasks: @unchecked Sendable {
-    private struct Entry { var key: String; var file: String; var cancel: @Sendable () -> Void }
-    private let lock = NSLock()
-    private var entries: [Int: Entry] = [:]
+public final class DetachedTasks: Sendable {
+    private struct Entry: Sendable { var key: String; var file: String; var cancel: @Sendable () -> Void }
+    private let entries = Mutex<[Int: Entry]>([:])
 
     public init() {}
 
     public func track(_ id: Int, key: String, file: String, cancel: @escaping @Sendable () -> Void) {
-        lock.withLock { entries[id] = Entry(key: key, file: file, cancel: cancel) }
+        entries.withLock { $0[id] = Entry(key: key, file: file, cancel: cancel) }
     }
 
     /// The transfer ended: its chunk file's name, to remove.
-    public func finished(_ id: Int) -> String? { lock.withLock { entries.removeValue(forKey: id)?.file } }
+    public func finished(_ id: Int) -> String? { entries.withLock { $0.removeValue(forKey: id)?.file } }
 
-    public func isActive(key: String) -> Bool { lock.withLock { entries.values.contains { $0.key == key } } }
-    public var files: Set<String> { lock.withLock { Set(entries.values.map(\.file)) } }
-    public var count: Int { lock.withLock { entries.count } }
+    public func isActive(key: String) -> Bool { entries.withLock { $0.values.contains { $0.key == key } } }
+    public var files: Set<String> { entries.withLock { Set($0.values.map(\.file)) } }
+    public var count: Int { entries.withLock { $0.count } }
 
     /// Cancels this session's transfers; returns how many.
     @discardableResult
     public func cancel(key: String) -> Int {
-        let c = lock.withLock { entries.values.filter { $0.key == key }.map(\.cancel) }
+        let c = entries.withLock { $0.values.filter { $0.key == key }.map(\.cancel) }
         for f in c { f() }
         return c.count
     }

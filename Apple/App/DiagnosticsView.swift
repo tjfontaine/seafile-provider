@@ -4,6 +4,9 @@
 struct DiagnosticsView: View {
     let model: AppModel
     @State private var accountID: String?
+    #if os(iOS)
+    @State private var copied = false
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -17,6 +20,7 @@ struct DiagnosticsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
+                #if os(macOS) || os(Linux)
                 Button("Copy Report") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.diagnosticsReport(), forType: .string)
@@ -31,6 +35,7 @@ struct DiagnosticsView: View {
                 }
                 .accessibilityIdentifier(A11yID.Diagnostics.saveReport)
                 Spacer()
+                #endif
                 // one picker and one button, however many accounts (finding 129: a row per account overflowed)
                 if !model.accounts.isEmpty {
                     Picker("Account", selection: $accountID) {
@@ -39,18 +44,45 @@ struct DiagnosticsView: View {
                     .labelsHidden() // the picker's own title is its label (finding 166: it was read twice)
                     .frame(maxWidth: 260)
                     .accessibilityIdentifier(A11yID.Diagnostics.account)
+                    #if os(iOS)
+                    Spacer()
+                    #endif
                     Button("Rescan") {
                         if let a = model.accounts.first(where: { $0.id == accountID }) { model.post(.resetChangeLog, to: a) }
                     }
                     .disabled(accountID == nil)
                     .accessibilityLabel(AccountSpeech.rescan(model.accounts.first(where: { $0.id == accountID })?.displayName ?? "Account")) // finding 158
-                    .help("Makes Finder read everything from this account again. Nothing is uploaded or deleted.")
+                    .help("Makes \(HostPlatform.current.fileAppName) read everything from this account again. Nothing is uploaded or deleted.")
                     .accessibilityIdentifier(A11yID.Diagnostics.rescan)
                 }
             }
         }
         .padding()
+        #if os(iOS)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    UIPasteboard.general.string = model.diagnosticsReport()
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    Label(copied ? "Copied" : "Copy Report", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .accessibilityIdentifier(A11yID.Diagnostics.copyReport)
+                ShareLink(item: model.diagnosticsReport()) {
+                    Label("Share…", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier(A11yID.Diagnostics.saveReport)
+            }
+        }
+        #endif
+        #if os(macOS) || os(Linux)
         .frame(minWidth: 560, minHeight: 360)
+        #endif
         .task { if accountID == nil { accountID = model.accounts.first?.id } }
     }
 }

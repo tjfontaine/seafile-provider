@@ -31,6 +31,13 @@ struct SeafileProviderApp: App {
         Window("Diagnostics", id: WindowID.diagnostics) {
             DiagnosticsView(model: model)
         }
+        Window("Search Seafile", id: WindowID.search) {
+            SearchView(model: model)
+                .frame(minWidth: 460, idealWidth: 560, minHeight: 360, idealHeight: 480)
+        }
+        Window("Recent Activity", id: WindowID.activity) {
+            RecentChangesView(model: model)
+        }
         Settings {
             SettingsView(model: model)
         }
@@ -38,13 +45,6 @@ struct SeafileProviderApp: App {
         // Files (finding 182: a saved 508 pt frame overrode the ideal height)
         .windowResizability(.contentMinSize)
     }
-}
-
-enum WindowID {
-    static let onboarding = "onboarding"
-    static let needsALook = "needs-a-look"
-    static let importFolder = "import"
-    static let diagnostics = "diagnostics"
 }
 
 /// Opens the app's windows on request, from a view that exists from launch: the menu bar item's label.
@@ -74,10 +74,6 @@ struct WindowRouter: ViewModifier {
             }
             .task { model.launched() }
     }
-}
-
-extension WindowID {
-    static let settings = "settings"
 }
 
 /// Getting our windows in front of Finder (finding 172; ActivationPlan says why and in which order).
@@ -125,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var services: ServicesProvider?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
         let launch = Self.launchDecision()
         if launch == .leaveToOther {
             // an instance the person opened beside a running one: that one keeps running
@@ -139,9 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.syncNow()
         }
         defaults.set(BuildInfo.current.build, forKey: UpdateRecord.key)
+        #if !APP_STORE
         let u = Updater(gate: { model.updateGate() })
         Updater.current = u // holds it: Sparkle keeps its delegate weakly
         u.start()
+        #endif
 
         let s = ServicesProvider(model: model)
         services = s

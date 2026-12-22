@@ -76,7 +76,9 @@ jobs:
       - name: SeafileCore tests
         run: swift test
       - name: Generate project
-        run: cd Apple && xcodegen generate
+        run: |
+          python3 scripts/generate-project.py
+          git diff --exit-code -- Apple/SeafileProvider.xcodeproj
       - name: Build (unsigned)
         run: |
           set +e

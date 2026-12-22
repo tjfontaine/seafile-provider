@@ -6,14 +6,18 @@ struct UpdatesSection: View {
             LabeledContent("Version", value: BuildInfo.current.line)
                 .textSelection(.enabled)
                 .accessibilityIdentifier(UpdatesA11yID.version)
+            #if !APP_STORE
             if let u = Updater.current, u.enabled {
                 Button("Check for Updates…") { u.checkForUpdates() }
                     .accessibilityIdentifier(UpdatesA11yID.checkForUpdates)
             }
+            #endif
         } footer: {
+            #if !APP_STORE
             if Updater.current?.enabled == true {
                 Text("Updates install by themselves when nothing is waiting to upload.").font(.callout).secondaryText()
             }
+            #endif
         }
     }
 }

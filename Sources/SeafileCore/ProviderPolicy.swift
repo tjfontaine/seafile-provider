@@ -46,7 +46,7 @@ public enum ProviderErrors {
         case let e as SeafileError:
             switch e {
             case .transport, .unreachable, .hostNotFound, .connectionRefused, .localNetworkDenied: return .serverUnreachable
-            case .unauthorized: return .notAuthenticated
+            case .unauthorized, .twoFactorRequired: return .notAuthenticated
             case .forbidden: return .readOnly
             case .notFound, .libraryDeleted: return .noSuchItem
             case .conflict: return .versionMismatch
@@ -278,6 +278,28 @@ public enum ActionLink {
     public static func webURL(server: URL?, stateDB: String, id: ItemID?) -> Result<URL, Failure> {
         var code: Int32?
         return webURL(server: server, stateDB: stateDB, id: id, dbCode: &code)
+    }
+
+    /// Resolves a File Provider item id to its Seafile `(repo, path, name, isDirectory)` from `state.db`.
+    public static func resolveTarget(stateDB: String, id: ItemID?) -> Result<(repo: RepoID, path: String, name: String, isDirectory: Bool), Failure> {
+        guard let id else { return .failure(.noItem) }
+        if case .system = ActionIdentifier.classify(id.raw) { return .failure(.systemID) }
+        if let repo = id.libraryRepo {
+            let db = try? SQLiteDB(path: stateDB, readOnly: true)
+            let libName = (try? db?.query("SELECT name FROM libraries WHERE repo=?", [.text(repo.value)]).first?[0].text) ?? nil ?? repo.value
+            return .success((repo, "/", libName, true))
+        }
+        let db: SQLiteDB
+        do { db = try SQLiteDB(path: stateDB, readOnly: true) } catch { return .failure(.noState) }
+        let rows: [SQLiteDB.Row]
+        do { rows = try db.query("SELECT repo,path,mode FROM items WHERE id=?", [.text(id.raw)]) } catch { return .failure(.dbError) }
+        guard let r = rows.first, let repo = r[0].text.flatMap(RepoID.init), let path = r[1].text else {
+            return .failure(.notFound)
+        }
+        let mode = r[2].int ?? 0
+        let isDir = (mode & 0o170000) == 0o040000
+        let name = path == "/" ? repo.value : (path as NSString).lastPathComponent
+        return .success((repo, path, name, isDir))
     }
 
     static func webURL(server: URL?, stateDB: String, id: ItemID, code: inout Int32?) -> Result<URL, Failure> {

@@ -2,42 +2,15 @@
 /// icon footer. Short words come from `StatusPresentation`; the full sentences stay as tooltips and
 /// VoiceOver text.
 
-extension StatusTint {
-    /// Meaning, never the only cue: every state also has its own symbol shape and words beside it.
-    /// Quiet is secondary, and primary under Increase Contrast, like `.secondaryText()` (finding 149).
-    func color(_ contrast: ColorSchemeContrast) -> Color {
-        switch self {
-        case .ok: .green
-        case .active: .accentColor
-        case .attention: .orange
-        case .quiet: contrast == .increased ? .primary : .secondary
-        }
-    }
-}
-
-/// A status tint, read live from the environment so Increase Contrast applies at once.
-struct Tinted: ViewModifier {
-    let tint: StatusTint
-    @Environment(\.colorSchemeContrast) private var contrast
-    func body(content: Content) -> some View { content.foregroundStyle(tint.color(contrast)) }
-}
-
-extension View {
-    func tinted(_ tint: StatusTint) -> some View { modifier(Tinted(tint: tint)) }
-}
-
 /// The overall state: its symbol, the title, and one secondary line (last synced, or what is moving).
 struct MenuHeader: View {
     let state: MenuBarState
     let title: String
     let detail: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: state.panelSymbol).font(.title2).tinted(state.tint)
-                .frame(width: 28)
-                .symbolEffect(.rotate, isActive: state == .syncing && !reduceMotion)
+        HStack(alignment: .center, spacing: 12) {
+            StatusIconBadge(symbol: state.panelSymbol, tint: state.tint, size: 34, rotating: state == .syncing)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
                 if let detail { Text(detail).font(.callout).secondaryText() }
@@ -62,13 +35,13 @@ struct AccountRow: View {
         let state = StatusPresentation.accountState(snap, signedOut: signedOut)
         let notices = model.notices[account.id] ?? []
         let name = account.displayName
-        HStack(alignment: .top, spacing: 8) {
-            // one column for every shape, so the names line up
-            // a check only when synced: no status yet is a clock, paused a pause
-            Image(systemName: StatusPresentation.rowSymbol(snap, signedOut: signedOut))
-                .tinted(StatusPresentation.rowTint(snap, signedOut: signedOut))
-                .frame(width: 20)
-                .accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 10) {
+            AccountAvatar(
+                name: name,
+                symbol: StatusPresentation.rowSymbol(snap, signedOut: signedOut),
+                tint: StatusPresentation.rowTint(snap, signedOut: signedOut),
+                size: 32
+            )
             VStack(alignment: .leading, spacing: 2) {
                 // name and status read as one element, "My Files, Up to date" (finding 158)
                 VStack(alignment: .leading, spacing: 2) {
@@ -246,6 +219,10 @@ struct MenuFooter: View {
                 Button("Import Folder…") { fromMenu { model.beginImport() } }
                     .disabled(model.accounts.isEmpty)
                     .accessibilityIdentifier(A11yID.Menu.importFolder)
+                Button("Search Files…") { fromMenu { model.show(WindowID.search) } }
+                    .disabled(model.accounts.isEmpty)
+                Button("Recent Activity…") { fromMenu { model.show(WindowID.activity) } }
+                    .disabled(model.accounts.isEmpty)
                 if !model.accounts.isEmpty { // finding 89
                     Button("Add Account…") { fromMenu { model.showSignIn(nil) } }
                         .accessibilityIdentifier(A11yID.Menu.addAccount)
