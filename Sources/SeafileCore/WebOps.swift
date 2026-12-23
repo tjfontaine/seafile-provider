@@ -284,6 +284,7 @@ extension SeafileClient {
             hashed = enc.hashed
             sourceRanges = enc.sourceRanges
         } else {
+            try requirePlaintextRepo(repo)
             hashed = try await ContentHasher().hashInBackground(source) // not on the client actor (finding 29)
         }
         try await pushBlocks(repo, hashed: hashed, source: source, maxInFlight: maxInFlight,

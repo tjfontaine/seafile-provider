@@ -25,10 +25,44 @@ public struct ChangeFeed: Sendable {
         public var direct = false
     }
 
+    static func parseHistory(_ data: Data, repo: RepoID, head: ObjectID, known: ObjectID, limit: Int) throws -> [Commit]? {
+        guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              rows.count >= 2, rows.count <= 65, rows.count - 1 <= limit else { return nil }
+        var expected = head, seen = Set<ObjectID>(), history: [Commit] = []
+        for row in rows {
+            let c = try Commit.parse(JSONSerialization.data(withJSONObject: row))
+            guard c.repoID == repo, c.id == expected, seen.insert(c.id).inserted else { return nil }
+            history.append(c)
+            if c.id == known { return history.count == rows.count ? history : nil }
+            guard c.secondParentID == nil, let parent = c.parentID else { return nil }
+            expected = parent
+        }
+        return nil
+    }
+
+    private func history(head: ObjectID, known: ObjectID?) async throws -> [ObjectID: Commit] {
+        guard let known, await client.journalSupport else { return [:] }
+        let query = [URLQueryItem(name: "head", value: head.hex), URLQueryItem(name: "known", value: known.hex)]
+        do {
+            let response = try await client.send("seafhttp/repo/\(repo.value)/provider-journal/", query: query,
+                                                 auth: .sync(repo), maxResponseBytes: 65536)
+            let rows = try Self.parseHistory(response.body, repo: repo, head: head, known: known, limit: maxSteps) ?? []
+            return Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        } catch {
+            try Task.checkCancellation()
+            return [:] // A merge, a racing head or an older server uses the original walk.
+        }
+    }
+
     public func changes(since known: ObjectID?, to head: ObjectID) async throws -> [Step] {
         if known == head { return [] }
         try await source.prefetch(head: head, known: known)
-        let headCommit = try await client.commit(repo, head)
+        let batch = try await history(head: head, known: known)
+        func commit(_ id: ObjectID) async throws -> Commit {
+            if let c = batch[id] { return c }
+            return try await client.commit(repo, id)
+        }
+        let headCommit = try await commit(head)
         guard let known else {
             return [Step(from: nil, to: head, changes: try await TreeDiff(source: source).diff(old: nil, new: headCommit.rootID))]
         }
@@ -38,11 +72,11 @@ public struct ChangeFeed: Sendable {
         var linear = true
         while cur.parentID != known {
             guard cur.secondParentID == nil, let p = cur.parentID, chain.count < maxSteps else { linear = false; break }
-            cur = try await client.commit(repo, p)
+            cur = try await commit(p)
             chain.append(cur)
         }
         if linear && cur.secondParentID != nil { linear = false }
-        let knownCommit = try await client.commit(repo, known)
+        let knownCommit = try await commit(known)
         guard linear else {
             return [Step(from: known, to: head, changes: try await TreeDiff(source: source).diff(old: knownCommit.rootID, new: headCommit.rootID), direct: true)]
         }

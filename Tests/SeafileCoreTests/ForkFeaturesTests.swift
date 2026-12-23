@@ -164,8 +164,14 @@ struct ForkFeaturesScratchTests {
     final class Recorded: Sendable {
         let ids = Mutex<[String?]>([])
         let putBytes = Mutex(0)
-        var resume: SessionResume { SessionResume(sessionID: nil) { id in self.ids.withLock { $0.append(id) } } }
-        func resume(from id: String?) -> SessionResume { SessionResume(sessionID: id) { id in self.ids.withLock { $0.append(id) } } }
+        let binding = Mutex<String?>(nil)
+        var resume: SessionResume { resume(from: nil) }
+        func resume(from id: String?) -> SessionResume {
+            SessionResume(sessionID: id, sha256: binding.withLock { $0 }) { id, digest in
+                self.binding.withLock { $0 = digest }
+                self.ids.withLock { $0.append(id) }
+            }
+        }
     }
 
     static func random(_ n: Int) -> Data { Data((0..<n).map { _ in UInt8.random(in: 0...255) }) }

@@ -182,6 +182,7 @@ extension SeafileClient {
             return try await uploadByBlocks(repo, parentDir: dir, name: name, source: source, mtime: options.mtime,
                                             replace: isUpdate, crypt: crypt, progress: options.progress)
         }
+        try requirePlaintextRepo(repo)
         let chunkSize = min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize)
         if let resume = options.session, source.size > Int64(chunkSize), options.probeExpectedFileID == nil {
             switch precondition {
@@ -207,12 +208,17 @@ extension SeafileClient {
         }
         let url = try await link(isUpdate ? "update" : "upload", repo, dir)
         try await options.beforePost?()
+        try requirePlaintextRepo(repo)
         let q = [URLQueryItem(name: "ret-json", value: "1")]
 
         var last: HTTPResponse
         if source.size <= Int64(chunkSize) {
-            let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: try source.read(offset: 0, count: Int(source.size)))
-            last = try await post(url, query: q, headers: ["Content-Type": ct], body: body)
+            let data = try source.read(offset: 0, count: Int(source.size))
+            guard data.count == source.size else { throw SeafileError.corrupt("short upload read") }
+            let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: data)
+            var headers = ["Content-Type": ct]
+            if checksumsEnabled(repo) { headers["X-Seafile-Content-SHA256"] = try FileChecksum.digest(DataSource(data)) }
+            last = try await post(url, query: q, headers: headers, body: body)
             options.progress?(source.size)
         } else {
             var off: Int64 = 0 // an update always starts at the beginning; creates take the block path above
@@ -222,8 +228,9 @@ extension SeafileClient {
                 let end = off + Int64(chunk.count) - 1
                 let (body, ct) = Multipart.encode(fields: fields, fileName: name, content: chunk)
                 let disp = "attachment; filename=\"\(name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? name)\""
-                last = try await post(url, query: q, headers: ["Content-Type": ct, "Content-Range": "bytes \(off)-\(end)/\(source.size)",
-                                                                "Content-Disposition": disp], body: body)
+                // Legacy ranges have no shared session binding; v1 rejects the digest header here.
+                let headers = ["Content-Type": ct, "Content-Range": "bytes \(off)-\(end)/\(source.size)", "Content-Disposition": disp]
+                last = try await post(url, query: q, headers: headers, body: body)
                 off = end + 1
                 options.progress?(Int64(chunk.count))
             } while off < source.size

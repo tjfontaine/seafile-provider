@@ -87,7 +87,9 @@ public actor UploadAgent {
         }
         guard !paused, runs.count < limit, let open = try? await store.journal(states: [.pending, .sent]) else { return }
         let leases = (try? await store.uploadLeases()) ?? [:]
-        let readOnly = Set(((try? await store.libraries()) ?? []).filter(\.isReadOnly).map(\.id))
+        guard let libraries = try? await store.libraries() else { return }
+        await client.rememberEncryption(libraries)
+        let readOnly = Set(libraries.filter(\.isReadOnly).map(\.id))
         for e in open where runs.count < limit {
             guard e.answeredEarly, [.createFile, .modify].contains(e.kind), runs[e.opID] == nil, !readOnly.contains(e.repo) else { continue }
             // a handoff (landed, or a cancel asked) is for the extension to settle, whoever holds it
@@ -177,7 +179,7 @@ public actor UploadAgent {
         var ctx = OperationExecutor.Context(mtime: SyncEngine.modificationDate(e.stagedFile))
         let store = self.store, counters = sentBytes, diagnostics = self.diagnostics
         if executor.features.uploadSessions {
-            var resume = SessionResume(sessionID: e.uploadSession) { sid in try? await store.setUploadSession(id, sid) }
+            var resume = SessionResume(entry: e) { sid, digest in try? await store.setUploadSession(id, sid, sha256: digest) }
             resume.largeChunks = true // the app has no extension memory limit: as large as the server takes
             let (dir, _) = OperationExecutor.split(e.path), repo = e.repo, update = e.kind == .modify, client = self.client
             resume.abandon = { sid in
@@ -230,7 +232,7 @@ public actor UploadAgent {
                 return
             }
             let row = try? await store.journalEntry(id)
-            if let row { e.uploadSession = row.uploadSession }
+            if let row { e.uploadSession = row.uploadSession; e.sessionSHA256 = row.sessionSHA256 }
             // the extension closed the write (a delete or trash) while this run had a session open: dropped
             // on the server from here too, recorded first (AbandonedSessions), whatever the extension did;
             // a second DELETE of a session already gone is answered 404 and settles the record

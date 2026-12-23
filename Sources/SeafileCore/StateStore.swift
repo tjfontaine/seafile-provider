@@ -117,6 +117,9 @@ public actor StateStore {
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("upload_session")) {
             try db.exec("ALTER TABLE journal ADD COLUMN upload_session TEXT")
         }
+        if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("session_sha256")) {
+            try db.exec("ALTER TABLE journal ADD COLUMN session_sha256 TEXT")
+        }
         // v10: journal.answered_early, a large write the system was told was done before its upload
         // finished ("Large uploads and cancellation", ARCHITECTURE.md); an older build reads it as 0
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("answered_early")) {
@@ -402,8 +405,9 @@ public actor StateStore {
     public func journal(itemID: ItemID, limit: Int = 50) throws -> [JournalEntry] {
         try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE item_id=? ORDER BY created DESC LIMIT ?", [.text(itemID.raw), .int(Int64(limit))]).compactMap(JournalEntry.init(row:))
     }
-    public func setUploadSession(_ opID: String, _ session: String?) throws {
-        try db.query("UPDATE journal SET upload_session=? WHERE op_id=?", [session.map { .text($0) } ?? .null, .text(opID)])
+    public func setUploadSession(_ opID: String, _ session: String?, sha256: String? = nil) throws {
+        try db.query("UPDATE journal SET upload_session=?, session_sha256=? WHERE op_id=?",
+                     [session.map { .text($0) } ?? .null, sha256.map { .text($0) } ?? .null, .text(opID)])
     }
     public func journalEntry(_ id: String) throws -> JournalEntry? {
         try db.query("SELECT \(JournalEntry.columns) FROM journal WHERE op_id=?", [.text(id)]).first.flatMap(JournalEntry.init(row:))

@@ -23,7 +23,12 @@ public struct UploadSessionView: Sendable, Equatable {
 /// entry) and where to record a new one.
 public struct SessionResume: Sendable {
     public var sessionID: String?
+    var sha256: String?
     public var record: @Sendable (String?) async -> Void
+    private var saveBinding: (@Sendable (String?, String?) async -> Void)?
+    func recordCreated(_ id: String, sha256: String?) async {
+        if let saveBinding { await saveBinding(id, sha256) } else { await record(id) }
+    }
     /// Send the chunks detached (a write answered early, with a transport that can): staged as files here
     /// and sent so they outlive the extension (DetachedUpload.swift). nil: in memory, in this process.
     public var detach: DetachHint?
@@ -38,6 +43,16 @@ public struct SessionResume: Sendable {
     public var largeChunks = false
     public init(sessionID: String?, detach: DetachHint? = nil, record: @escaping @Sendable (String?) async -> Void) {
         self.sessionID = sessionID; self.detach = detach; self.record = record
+    }
+    /// Persist the ID and its digest together. Supplying only the ID cannot safely
+    /// resume on a server that verifies whole-file integrity.
+    public init(sessionID: String?, sha256: String?, detach: DetachHint? = nil,
+                record: @escaping @Sendable (String?, String?) async -> Void) {
+        self.sessionID = sessionID; self.sha256 = sha256; self.detach = detach
+        self.record = { id in await record(id, nil) }; saveBinding = record
+    }
+    init(entry: JournalEntry, detach: DetachHint? = nil, record: @escaping @Sendable (String?, String?) async -> Void) {
+        self.init(sessionID: entry.uploadSession, sha256: entry.sessionSHA256, detach: detach, record: record)
     }
 }
 
@@ -70,7 +85,22 @@ extension SeafileClient {
         // never retried blindly: every step is checked against the session's state on the next attempt
         var req = HTTPRequest(method: method, url: url, headers: h, body: body, timeout: 600)
         req.bodyFile = bodyFile; req.detached = detached
-        let r = try await transport.send(req)
+        // Only a read or the same session's idempotent commit can be repeated.
+        // Never replay creation, cancellation, multipart data, or a chunk here.
+        let repeatable = id != nil && (method == "GET" || (method == "POST" && url.lastPathComponent == "commit"))
+        var attempt = 1
+        let r: HTTPResponse
+        while true {
+            if repeatable { try Task.checkCancellation() }
+            do {
+                r = try await transport.send(req)
+                break
+            } catch let error as URLError where repeatable && attempt < retry.maxAttempts &&
+                (error.code == .networkConnectionLost || error.code == .timedOut) {
+                try await Task.sleep(for: retry.delay(afterAttempt: attempt))
+                attempt += 1
+            }
+        }
         if (200..<300).contains(r.status) { return r }
         let o = (try? JSONSerialization.jsonObject(with: r.body.prefix(4096))) as? [String: Any]
         let code = o?["error_code"] as? String
@@ -93,6 +123,9 @@ extension SeafileClient {
     /// checks it inside the commit); nil: a create, refused with `nameTaken` when the name is in use.
     func uploadInSession(_ repo: RepoID, dir: String, name: String, source: any UploadSource, expected: ObjectID?,
                          options: UploadOptions, resume: SessionResume) async throws -> UploadResult {
+        // Hash off the client actor before acquiring the expiring link. A legacy session
+        // has no binding to the staged bytes, even when its size and offset look right.
+        let digest = checksumsEnabled(repo) ? try await FileChecksum.stream(source) : nil
         let link = try await link(expected == nil ? "upload" : "update", repo, dir)
         guard let url = Self.sessionURL(link) else { throw SeafileError.corrupt("unexpected upload link") }
         // detached chunks (an early answer's upload, DetachedUpload.swift): only through a transport that can
@@ -103,23 +136,29 @@ extension SeafileClient {
             if let detacher { await detacher.settleEarlier(key: DetachedTransfer.key(sessionID: id)) }
             do { view = UploadSessionView(try json(try await session("GET", url, id: id)) as? [String: Any]) }
             catch UploadSessionError.noSession { view = nil }
-            if let v = view, v.size != source.size { // not this content: drop it
-                await drop(v.sessionID, url, resume)
+            if let v = view, v.sessionID != id || v.size != source.size || v.offset < 0 || v.offset > source.size || resume.sha256 != digest {
+                await drop(id, url, resume)
+                await resume.record(nil)
                 view = nil
             }
         }
         if view == nil {
+            try requirePlaintextRepo(repo)
             var o: [String: Any] = ["parent_dir": dir, "file_name": name, "size": source.size]
+            if let digest { o["sha256"] = digest }
             if let expected { o["expected_file_id"] = expected.hex } else { o["replace"] = false }
             if let m = options.mtime { o["last_modify"] = ISO8601DateFormatter.seafileFormat(m) }
             let r = try await session("POST", url, id: nil, headers: ["Content-Type": "application/json"],
                                       body: try JSONSerialization.data(withJSONObject: o))
-            guard let v = UploadSessionView(try json(r) as? [String: Any]) else { throw SeafileError.corrupt("no upload session id") }
-            await resume.record(v.sessionID)
+            guard let v = UploadSessionView(try json(r) as? [String: Any]), v.offset == 0, v.size == source.size else {
+                throw SeafileError.corrupt("invalid new upload session")
+            }
+            await resume.recordCreated(v.sessionID, sha256: digest)
             view = v
         }
         guard var v = view else { throw SeafileError.corrupt("no upload session") }
         try await options.beforePost?()
+        try requirePlaintextRepo(repo)
         // detached chunks are files, not memory: as large as the server takes (64 MiB by default), so a
         // reaped extension leaves as much as possible in flight
         var chunk = detacher != nil || resume.largeChunks ? ChunkFiles.maximum : Int64(min(max(options.chunkSize, 1 << 20), UploadOptions.maxChunkSize))
@@ -127,6 +166,7 @@ extension SeafileClient {
             options.progress?(v.offset)
             await resume.resumed?(v.offset, source.size)
         }
+        var recoveries = 0
         while v.offset < source.size {
             try Task.checkCancellation()
             let count = Int(min(chunk, source.size - v.offset))
@@ -151,15 +191,37 @@ extension SeafileClient {
             } catch SeafileError.server(413, _) where (detacher != nil || resume.largeChunks) && chunk > ChunkFiles.minimum {
                 chunk = max(chunk / 2, ChunkFiles.minimum) // a server configured for smaller chunks
                 continue
-            } catch SeafileError.server(409, _) {
-                // offset_mismatch: an earlier PUT landed without its answer; carry on from the server's offset
-                guard let now = UploadSessionView(try json(try await session("GET", url, id: v.sessionID)) as? [String: Any]) else { throw SeafileError.corrupt("no upload session state") }
+            } catch {
+                // A closed connection may have lost just the acknowledgement. Only
+                // resume a foreground PUT after observing this exact session again.
+                let canProbe: Bool
+                switch error {
+                case SeafileError.server(409, _): canProbe = true
+                case let e as URLError:
+                    canProbe = detacher == nil && (e.code == .networkConnectionLost || e.code == .timedOut)
+                default: canProbe = false
+                }
+                guard canProbe, recoveries + 1 < retry.maxAttempts else { throw error }
+                recoveries += 1
+                try await Task.sleep(for: retry.delay(afterAttempt: recoveries))
+                let state = try await session("GET", url, id: v.sessionID)
+                guard let now = UploadSessionView(try json(state) as? [String: Any]),
+                      now.sessionID == v.sessionID, now.size == source.size,
+                      now.offset >= v.offset, now.offset <= v.offset + Int64(count) else {
+                    throw SeafileError.corrupt("invalid upload recovery state")
+                }
+                try requirePlaintextRepo(repo)
+                if now.offset > v.offset { options.progress?(now.offset - v.offset) }
                 v = now
                 continue
             }
             let before = v.offset
-            v = UploadSessionView(try json(r) as? [String: Any]) ?? v
-            if v.offset <= before { throw SeafileError.corrupt("upload session did not advance at \(before)") }
+            guard let next = UploadSessionView(try json(r) as? [String: Any]),
+                  next.sessionID == v.sessionID, next.size == source.size,
+                  next.offset > before, next.offset <= before + Int64(count) else {
+                throw SeafileError.corrupt("invalid upload session acknowledgement")
+            }
+            v = next
             options.progress?(v.offset - before)
         }
         let done: [String: Any]?
@@ -173,10 +235,10 @@ extension SeafileClient {
             await resume.record(nil)
             throw SeafileError.conflict(serverFileID: cur)
         }
+        guard let fid = (done?["id"] as? String).flatMap(ObjectID.init) else { throw SeafileError.corrupt("commit answered no file id") }
         await resume.record(nil)
         if let hint = resume.detach { ChunkChain.remove(key: DetachedTransfer.key(sessionID: v.sessionID), in: hint.directory) }
         detacher?.uploadLanded(key: DetachedTransfer.key(sessionID: v.sessionID))
-        guard let fid = (done?["id"] as? String).flatMap(ObjectID.init) else { throw SeafileError.corrupt("commit answered no file id") }
         let stored = done?["name"] as? String ?? name
         return UploadResult(name: stored, fileID: fid, size: source.size, keptBoth: UploadResult.isKeptBoth(stored: stored, requested: name))
     }

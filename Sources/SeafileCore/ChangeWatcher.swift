@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -111,7 +110,7 @@ extension SeafileClient {
 
 /// Tells the engine which libraries changed: pushed by the notification server when it runs (changes in
 /// seconds), otherwise by polling all heads in one request (`head-commits-multi`) every `pollInterval`.
-/// Push is retried every `pushRetry`; polling keeps going meanwhile, so nothing depends on push working.
+/// Probe for unsupported push every `pushRetry`; reconnect dropped sockets sooner. Polls remain independent.
 public actor ChangeWatcher {
     public enum Mode: String, Sendable { case push, polling }
     public enum Event: Sendable, Equatable { case changed(RepoID), modeChanged(Mode) }
@@ -125,12 +124,13 @@ public actor ChangeWatcher {
     public var pingInterval: Duration
     public var pingTimeout: Duration
     private var repos: [RepoID] = []
-    /// The socket in use, and whether it was closed to subscribe again (library list changed).
+    /// Invalidate even attempts still awaiting JWTs or connect(), before a socket exists.
     private var socket: (any WebSocketConnection)?
-    private var resubscribe = false
+    private var subscriptionRevision = 0
     private var socketGen = 0
     private var heads: [RepoID: ObjectID] = [:]
     public private(set) var mode: Mode = .polling
+    private var connectedAt: ContinuousClock.Instant?
     private var continuation: AsyncStream<Event>.Continuation?
     private var tasks: [Task<Void, Never>] = []
     /// The wait before the next push attempt: ended early when the library list changes (finding 72b).
@@ -160,16 +160,16 @@ public actor ChangeWatcher {
     /// The libraries to watch. A change while push is connected reconnects at once with the new list, so
     /// a library added later is pushed too (review finding 34).
     public func setRepos(_ r: [RepoID]) {
-        let changed = Set(r) != Set(repos)
+        guard Set(r) != Set(repos) else { return }
         repos = r
-        if changed, let socket { resubscribe = true; socket.close() }
-        // not connected (no libraries yet, or a failed attempt): try now with the new list rather than
-        // after `pushRetry` (finding 72b: the app started with none and waited five minutes)
-        else if changed, socket == nil, !r.isEmpty { retryNap?.cancel() }
+        subscriptionRevision += 1
+        socket?.close()
+        retryNap?.cancel()
     }
 
     /// Starts watching; the stream ends when `stop()` is called.
     public func start() -> AsyncStream<Event> {
+        if continuation != nil { stop() }
         let (stream, cont) = AsyncStream<Event>.makeStream(bufferingPolicy: .bufferingNewest(256))
         continuation = cont
         if polls { tasks.append(Task { await self.pollLoop() }) }
@@ -181,6 +181,9 @@ public actor ChangeWatcher {
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
         retryNap?.cancel(); retryNap = nil
+        pollNap?.cancel(); pollNap = nil
+        mode = .polling
+        connectedAt = nil
         socket?.close()
         socket = nil
         continuation?.finish()
@@ -191,7 +194,7 @@ public actor ChangeWatcher {
     @discardableResult
     public func pollOnce() async -> Bool {
         guard !repos.isEmpty else { return true }
-        guard let now = try? await client.headCommits(repos) else { return false }
+        guard let now = try? await client.headCommits(repos), !Task.isCancelled else { return false }
         for (r, c) in now where heads[r] != c {
             let first = heads[r] == nil
             heads[r] = c
@@ -218,12 +221,15 @@ public actor ChangeWatcher {
     private func pollLoop() async {
         var last: Duration?
         while !Task.isCancelled {
-            pollFailures = await pollOnce() ? 0 : pollFailures + 1
+            let ok = await pollOnce()
+            guard !Task.isCancelled else { return }
+            pollFailures = ok ? 0 : pollFailures + 1
             let d = Self.pollDelay(pollInterval, push: mode == .push, failures: pollFailures)
             if d != last { pollLog?(Self.pollLine(d, push: mode == .push, failures: pollFailures)); last = d }
             let nap = Task { _ = try? await Task.sleep(for: d) }
             pollNap = nap
             await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+            guard !Task.isCancelled else { return }
             pollNap = nil
         }
     }
@@ -239,38 +245,54 @@ public actor ChangeWatcher {
     private func setMode(_ m: Mode) {
         guard m != mode else { return }
         mode = m
+        connectedAt = m == .push ? .now : nil
         if m == .push { serverAnswered() } // push connected: the server is back (266)
+        if m == .polling { pollNap?.cancel() } // reconcile missed changes now, not after the long safety interval
         continuation?.yield(.modeChanged(m))
     }
 
     private func pushLoop() async {
+        // A dropped connection (often after sleep) deserves a quick retry. A server that
+        // never offered push keeps the slow probe interval; repeated drops back off too.
+        var retry: Duration?
         while !Task.isCancelled {
-            do {
-                try await runPush()
-            } catch {
-                if resubscribe && !Task.isCancelled { resubscribe = false; continue } // reconnect now with the new list
-                setMode(.polling)
+            let revision = subscriptionRevision
+            try? await runPush(revision: revision)
+            guard !Task.isCancelled else { return }
+            if let connectedAt, retry == nil || connectedAt.duration(to: .now) >= pingInterval {
+                retry = min(.seconds(2), pushRetry)
             }
-            let d = pushRetry
+            setMode(.polling)
+            if revision != subscriptionRevision { retry = nil; continue }
+            let d = retry ?? pushRetry
+            if retry != nil { retry = min(d * 2, pushRetry) }
             let nap = Task { _ = try? await Task.sleep(for: d) }
             retryNap = nap
             await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+            guard !Task.isCancelled else { return }
             retryNap = nil
         }
     }
 
     /// Pings `ws` every `pingInterval`; closes it when a pong does not come back in `pingTimeout`.
     nonisolated func keepAlive(_ ws: any WebSocketConnection, interval: Duration, timeout: Duration) async {
+        // Continuous time includes system sleep. A missed deadline fires on wake, and
+        // closing the socket breaks receive even if the ping callback never arrives.
+        let clock = ContinuousClock()
         while !Task.isCancelled {
-            try? await Task.sleep(for: interval)
-            if Task.isCancelled { return }
-            let answered = Mutex(false)
-            let ping = Task { do { try await ws.ping(); answered.withLock { $0 = true } } catch {} }
-            let deadline = ContinuousClock.now + timeout
-            while !answered.withLock({ $0 }), ContinuousClock.now < deadline, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(10))
+            do { try await clock.sleep(for: interval) } catch { return }
+            let deadline = clock.now + timeout
+            let watchdog = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                ws.close()
             }
-            if !answered.withLock({ $0 }) { ping.cancel(); ws.close(); return }
+            defer { watchdog.cancel() }
+            do {
+                try await withTaskCancellationHandler { try await ws.ping() } onCancel: { watchdog.cancel() }
+            } catch {
+                if !Task.isCancelled { ws.close() }
+                return
+            }
         }
     }
 
@@ -294,30 +316,41 @@ public actor ChangeWatcher {
         return zip(repos, out).map { ($0, $1!) }
     }
 
-    func runPush() async throws {
+    private func runPush(revision: Int) async throws {
+        func stillCurrent() throws {
+            guard revision == subscriptionRevision, !Task.isCancelled else { throw CancellationError() }
+        }
         guard let websockets, !repos.isEmpty else { throw CancellationError() }
         let client = self.client
         let subs = try await Self.fetchAll(repos, maxInFlight: Self.jwtInFlight) { try await client.notificationJWT($0) }
+        try stillCurrent()
         let base = try await client.endpoints.select()
+        try stillCurrent()
         var c = URLComponents(url: base.appending(path: "notification"), resolvingAgainstBaseURL: false)!
         c.scheme = c.scheme == "https" ? "wss" : "ws"
         let ws = try await websockets.connect(c.url!, headers: ["User-Agent": client.userAgent])
+        do { try stillCurrent() } catch { ws.close(); throw error }
         socket = ws
         socketGen += 1
         let gen = socketGen
         let pinger = Task { [pingInterval, pingTimeout] in await self.keepAlive(ws, interval: pingInterval, timeout: pingTimeout) }
         defer { pinger.cancel(); ws.close(); if socketGen == gen { socket = nil } }
         try await ws.send(NotificationMessage.subscribe(subs))
+        try stillCurrent()
         setMode(.push)
         while !Task.isCancelled {
             // a receive that ignores cancellation is ended by closing the socket (review finding 34)
             let text = try await withTaskCancellationHandler { try await ws.receive() } onCancel: { ws.close() }
+            try stillCurrent()
             switch NotificationMessage.parse(text) {
             case .repoUpdate(let r, let commit)?:
                 if let commit { heads[r] = commit }
                 continuation?.yield(.changed(r))
             case .jwtExpired(let r)?:
-                try await ws.send(NotificationMessage.subscribe([(r, try await client.notificationJWT(r))]))
+                guard repos.contains(r) else { continue }
+                let jwt = try await client.notificationJWT(r)
+                try stillCurrent()
+                try await ws.send(NotificationMessage.subscribe([(r, jwt)]))
             case .folderPermChanged(let r)?, .fileLockChanged(let r)?:
                 continuation?.yield(.changed(r))
             default:

@@ -38,6 +38,7 @@ public struct ServerInfo: Sendable, Equatable {
     /// The house fork's conditional rename, move and delete (`expected_id`, 412 precondition_failed;
     /// finding 245, the fork's client contract).
     public var supportsConditionalOps: Bool { features.contains("conditional-ops") }
+    public var supportsFileSHA256: Bool { features.contains("file-sha256-v1") }
     /// The fork's resumable upload sessions keyed by session id.
     public var supportsUploadSessions: Bool { features.contains("upload-sessions") }
     /// Libraries may be set to treat names that differ only in case as one (409 name_collision).
@@ -135,6 +136,22 @@ public actor SeafileClient {
     let retry: RetryPolicy
     private var accountToken: String?
     private var syncTokens: [RepoID: String] = [:]
+    private var checksumSupport = false
+    private(set) var journalSupport = false
+    private var encryptedRepos: Set<RepoID> = []
+
+    func rememberEncryption(_ libraries: [Library]) {
+        for library in libraries where library.encrypted { encryptedRepos.insert(library.id) }
+    }
+
+    func requirePlaintextRepo(_ repo: RepoID) throws {
+        guard !encryptedRepos.contains(repo), repoCrypt(repo) == nil else { throw EngineError.encryptedLibrary }
+    }
+
+    func checksumsEnabled(_ repo: RepoID) -> Bool {
+        checksumSupport && !encryptedRepos.contains(repo) && repoCrypt(repo) == nil
+    }
+
     private var repoCrypts: [RepoID: SeafileCrypt] = [:]
     let credentials: ClientCredentials?
     /// `seafile-provider/<marketing> (<build>; <sha>)` from the bundle (BuildInfo), so the server log names the build.
@@ -154,13 +171,16 @@ public actor SeafileClient {
 
     /// Sets or clears the in-memory decryption key for an encrypted library.
     public func setRepoCrypt(_ repo: RepoID, _ crypt: SeafileCrypt?) {
+        if crypt != nil { encryptedRepos.insert(repo) }
         repoCrypts[repo] = crypt
     }
 
     /// Returns the decryption key for an encrypted library (in-memory first, then shared Keychain).
     public func repoCrypt(_ repo: RepoID) -> SeafileCrypt? {
         if let c = repoCrypts[repo] { return c }
-        return credentials?.repoCrypt(repo)
+        let crypt = credentials?.repoCrypt(repo)
+        if crypt != nil { encryptedRepos.insert(repo) }
+        return crypt
     }
 
     // MARK: plumbing
@@ -273,8 +293,11 @@ public actor SeafileClient {
 
     public func serverInfo() async throws -> ServerInfo {
         let o = try json(try await send("api2/server-info/", auth: .none)) as? [String: Any] ?? [:]
-        return ServerInfo(version: o["version"] as? String ?? "", features: o["features"] as? [String] ?? [],
+        let info = ServerInfo(version: o["version"] as? String ?? "", features: o["features"] as? [String] ?? [],
                           fileIDVersion: (o["file_id_version"] as? NSNumber)?.intValue)
+        checksumSupport = info.supportsFileSHA256
+        journalSupport = info.features.contains("provider-journal-v1")
+        return info
     }
 
     /// Username/password sign-in (with optional TOTP/2FA code and trusted-device session token).
@@ -409,6 +432,7 @@ public actor SeafileClient {
         return list.compactMap { o in
             guard let id = (o["id"] as? String).flatMap(RepoID.init) else { return nil }
             let enc: Bool = (o["encrypted"] as? Bool) ?? ((o["encrypted"] as? NSNumber)?.boolValue ?? false)
+            if enc { encryptedRepos.insert(id) }
             return Library(id: id, name: o["name"] as? String ?? "", type: o["type"] as? String ?? "",
                            permission: o["permission"] as? String ?? "r", encrypted: enc,
                            headCommitID: (o["head_commit_id"] as? String).flatMap(ObjectID.init),
@@ -424,6 +448,7 @@ public actor SeafileClient {
         // kept from an earlier launch: each download-info call makes the server issue (and keep) a new one
         if let t = credentials?.syncTokens()[repo.value], !t.isEmpty { syncTokens[repo] = t; return t }
         let o = try json(try await send("api2/repos/\(repo.value)/download-info/")) as? [String: Any]
+        if (o?["encrypted"] as? NSNumber)?.boolValue == true { encryptedRepos.insert(repo) }
         guard let t = o?["token"] as? String, !t.isEmpty else { throw SeafileError.forbidden }
         syncTokens[repo] = t
         credentials?.setSyncToken(repo, t)
@@ -440,6 +465,7 @@ public actor SeafileClient {
         }
         let isEncrypted = (o["encrypted"] as? Bool) ?? (((o["encrypted"] as? NSNumber)?.intValue ?? 0) != 0)
         guard isEncrypted else { return nil }
+        encryptedRepos.insert(repo)
         let encVersion = (o["enc_version"] as? NSNumber)?.intValue ?? 2
         return EncryptedRepoInfo(
             repoID: repo,

@@ -179,7 +179,9 @@ public actor SyncEngine {
         pins = try await store.pinned()
         localMeta = try await store.localMetadata()
         keptCopies = KeptCopies.keys(try await store.openConflicts())
-        for l in try await store.libraries() { libraries[l.id] = l }
+        let cachedLibraries = try await store.libraries()
+        await client.rememberEncryption(cachedLibraries)
+        for l in cachedLibraries { libraries[l.id] = l }
         for t in try await store.trashRecords() { trashed[t.id] = t }
         for k in try await store.trashKids() { trashKids[k.id] = k } // finding 177
         plainFolders = Set(((try? await store.meta(Self.plainFoldersKey)) ?? "").split(separator: ",").map { ItemID(raw: String($0)) })
@@ -907,6 +909,10 @@ public actor SyncEngine {
                     }
                 }
             }
+            if !isEncrypted, libraries[repo]?.encrypted != true, let fid = item.fileID {
+                _ = await fileIDOn() // shared, cached server-info probe, also on a cold fetch
+                try await client.verifyDownload(repo, path: path, fileID: fid, url: url)
+            }
         } catch {
             try? FileManager.default.removeItem(at: url) // a half-written file is nobody's (review finding 35)
             throw error
@@ -1092,8 +1098,8 @@ public actor SyncEngine {
     }
 
     /// What the executor needs that the journal row doesn't carry.
-    func recordUploadSession(_ opID: String, _ id: String?) async {
-        do { try await store.setUploadSession(opID, id) }
+    func recordUploadSession(_ opID: String, _ id: String?, _ digest: String?) async {
+        do { try await store.setUploadSession(opID, id, sha256: digest) }
         catch { await diagnostics.log(.warning, "write", "could not record the upload session: \(Redact.error(error))") }
     }
 
@@ -1120,7 +1126,9 @@ public actor SyncEngine {
             // an early answer's upload runs with no call open: its chunks are sent detached, for the item
             // the system has (the system is told the transfer is that item's)
             let detach = e.answeredEarly ? chunkDirectory.map { DetachHint(directory: $0, itemID: e.itemID, source: e.stagedFile) } : nil
-            c.uploadSession = SessionResume(sessionID: e.uploadSession, detach: detach) { [weak self] id in await self?.recordUploadSession(op, id) }
+            c.uploadSession = SessionResume(entry: e, detach: detach) { [weak self] id, digest in
+                await self?.recordUploadSession(op, id, digest)
+            }
             let entry = e
             c.uploadSession?.abandon = { [weak self] sid in await self?.abandonSession(sid, entry) }
             let kind = e.kind.rawValue, diagnostics = self.diagnostics
@@ -1178,7 +1186,7 @@ public actor SyncEngine {
                 // the item was renamed or moved on the server before any sync told us (finding 190b)
                 await diagnostics.log(.info, "write", "\(e.path) is now \(p) on the server; the \(e.kind.rawValue) follows it")
                 e.path = p; e.updated = Date()
-                if let row = try? await store.journalEntry(e.opID) { e.uploadSession = row.uploadSession }
+                if let row = try? await store.journalEntry(e.opID) { e.uploadSession = row.uploadSession; e.sessionSHA256 = row.sessionSHA256 }
                 try await store.journalUpdate(e)
                 onJournalChange?()
                 ctx.relocate = nil // once
@@ -1191,7 +1199,7 @@ public actor SyncEngine {
             return out
         } catch {
             // an upload session recorded while this ran is kept for the retry (245)
-            if let row = try? await store.journalEntry(e.opID) { e.uploadSession = row.uploadSession }
+            if let row = try? await store.journalEntry(e.opID) { e.uploadSession = row.uploadSession; e.sessionSHA256 = row.sessionSHA256 }
             if !Self.isCancellation(error), let rec = try? await recoverOwn(e), case .alreadyDone(let out) = rec {
                 try await finish(&e, out)
                 await diagnostics.log(.info, "write", "\(e.kind.rawValue) \(e.path) landed despite \(error)")

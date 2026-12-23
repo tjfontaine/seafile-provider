@@ -285,7 +285,15 @@ public struct RetryPolicy: Sendable {
             do {
                 let r = try await op()
                 if idempotent, Self.transientStatuses.contains(r.status), attempt < maxAttempts {
-                    try await Task.sleep(for: delay(afterAttempt: attempt)); continue
+                    var wait = delay(afterAttempt: attempt)
+                    // Seahub's per-user limiter returns whole seconds. Exponential
+                    // backoff alone can exhaust every attempt in the same window.
+                    if r.status == 429, let raw = r.headers.first(where: { $0.key.lowercased() == "retry-after" })?.value {
+                        let value = raw.trimmingCharacters(in: .whitespaces)
+                        guard let seconds = Int(value), (0...60).contains(seconds) else { return r }
+                        wait = max(wait, .seconds(seconds))
+                    }
+                    try await Task.sleep(for: wait); continue
                 }
                 return r
             } catch let e where SeafileClient.isCancellation(e) {

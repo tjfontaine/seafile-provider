@@ -561,7 +561,8 @@ struct LifecycleScratchTests {
             let removed = Mutex(false)
             env.hooks.set(before: { r in
                 if r.method == "GET", r.url.rawPath.hasSuffix("/api2/repos/") { return .answer(HTTPResponse(status: 200, body: Data("[]".utf8))) }
-                if r.url.path.contains("/commit/"), !r.url.path.hasSuffix("HEAD"), !removed.withLock({ $0 }) {
+                let readingHistory = r.url.path.contains("/provider-journal") || r.url.path.contains("/commit/")
+                if readingHistory, !r.url.path.hasSuffix("HEAD"), !removed.withLock({ $0 }) {
                     removed.withLock { $0 = true }
                     _ = try await e.refreshLibraries(); _ = try await e.refreshLibraries() // missing twice: removed
                 }
