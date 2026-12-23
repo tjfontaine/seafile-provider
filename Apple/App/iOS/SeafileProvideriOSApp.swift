@@ -43,22 +43,32 @@ struct SeafileProvideriOSApp: App {
     }
 
     private static func registerBackgroundRefresh() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshTaskID, using: nil) { task in
+        // The launch handler inherits App's MainActor; nil selects a private queue.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshTaskID, using: .main) { task in
             guard let refresh = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
             scheduleBackgroundRefresh()
             let work = Task {
-                guard let accounts = try? AppGroup.accounts.loadIfPresent() else { return }
-                for a in accounts {
-                    await DomainController.signal(a)
+                guard !Task.isCancelled else { return false }
+                do {
+                    let accounts = try AppGroup.accounts.loadIfPresent() ?? []
+                    var success = true
+                    for account in accounts {
+                        guard !Task.isCancelled else { return false }
+                        if await !DomainController.signal(account) { success = false }
+                    }
+                    return success
+                } catch {
+                    return false
                 }
             }
-            refresh.expirationHandler = { work.cancel() }
+            // Expiration can arrive off the launch queue. Only capture the task handle.
+            refresh.expirationHandler = { @Sendable in work.cancel() }
             Task {
-                await work.value
-                refresh.setTaskCompleted(success: !work.isCancelled)
+                let success = await work.value
+                refresh.setTaskCompleted(success: success && !work.isCancelled)
             }
         }
     }
