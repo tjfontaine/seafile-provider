@@ -346,7 +346,8 @@ struct OnboardingView: View {
         summary = nil; added = nil; problem = nil; password = ""; otpCode = ""; needsOTP = false; trustDevice = true; offerSignInAgain = nil; busy = false
         showOptions = false; offerPlainHTTP = false
         guard let a else {
-            server = ""; alternate = ""; username = ""; name = ""; allowHTTP = false; allowHTTPAlternate = false
+            server = ManagedConfiguration.serverURL() ?? ""
+            alternate = ""; username = ""; name = ""; allowHTTP = false; allowHTTPAlternate = false
             deviceName = OnboardingView.defaultDeviceName()
             return
         }
