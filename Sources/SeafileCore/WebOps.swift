@@ -26,8 +26,17 @@ extension SeafileClient {
     }
     static let formHeaders = ["Content-Type": "application/x-www-form-urlencoded"]
 
-    public func createLibrary(name: String) async throws -> RepoID {
-        let r = try await send("api2/repos/", method: "POST", headers: Self.formHeaders, body: form([("name", name)]), idempotent: false)
+    /// Creates a new library via `POST /api2/repos/`. Pass `description` for an optional description
+    /// and `password` to create an encrypted library.
+    public func createLibrary(name: String, description: String? = nil, password: String? = nil) async throws -> RepoID {
+        var fields: [(String, String)] = [("name", name)]
+        if let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+            fields.append(("desc", desc))
+        }
+        if let passwd = password, !passwd.isEmpty {
+            fields.append(("passwd", passwd))
+        }
+        let r = try await send("api2/repos/", method: "POST", headers: Self.formHeaders, body: form(fields), idempotent: false)
         guard let id = ((try json(r) as? [String: Any])?["repo_id"] as? String).flatMap(RepoID.init) else { throw SeafileError.corrupt("no repo id") }
         return id
     }

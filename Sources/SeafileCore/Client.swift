@@ -62,11 +62,15 @@ public struct Library: Sendable, Equatable {
     /// The fork's per-library case setting as the library list carries it (finding 245); nil when the
     /// list says nothing (stock, or an older fork), and then repo info is asked.
     public var caseInsensitiveNames: Bool? = nil
+    /// Display name or email of the library's owner (`owner_name` or `owner` from `/api2/repos/`).
+    public var owner: String? = nil
     /// For callers outside the module (the app's SwiftUI previews); the engine builds these from the server.
     public init(id: RepoID, name: String, type: String, permission: String, encrypted: Bool = false,
-                headCommitID: ObjectID? = nil, version: Int = 1, mtime: Int64? = nil, caseInsensitiveNames: Bool? = nil) {
+                headCommitID: ObjectID? = nil, version: Int = 1, mtime: Int64? = nil, caseInsensitiveNames: Bool? = nil,
+                owner: String? = nil) {
         self.id = id; self.name = name; self.type = type; self.permission = permission; self.encrypted = encrypted
         self.headCommitID = headCommitID; self.version = version; self.mtime = mtime; self.caseInsensitiveNames = caseInsensitiveNames
+        self.owner = owner
     }
     public var isReadOnly: Bool { permission != "rw" }
     /// The signed-in person's own library (api2/repos/ type "repo"). Shared and group libraries, and a list
@@ -433,11 +437,14 @@ public actor SeafileClient {
             guard let id = (o["id"] as? String).flatMap(RepoID.init) else { return nil }
             let enc: Bool = (o["encrypted"] as? Bool) ?? ((o["encrypted"] as? NSNumber)?.boolValue ?? false)
             if enc { encryptedRepos.insert(id) }
+            let ownerName = (o["owner_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ownerRaw = (o["owner"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let owner = (ownerName?.isEmpty == false ? ownerName : nil) ?? (ownerRaw?.isEmpty == false ? ownerRaw : nil)
             return Library(id: id, name: o["name"] as? String ?? "", type: o["type"] as? String ?? "",
                            permission: o["permission"] as? String ?? "r", encrypted: enc,
                            headCommitID: (o["head_commit_id"] as? String).flatMap(ObjectID.init),
                            version: (o["version"] as? NSNumber)?.intValue ?? 1, mtime: Library.decodeMtime(o),
-                           caseInsensitiveNames: o["case_insensitive_names"] as? Bool)
+                           caseInsensitiveNames: o["case_insensitive_names"] as? Bool, owner: owner)
         }
     }
 

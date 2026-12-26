@@ -795,6 +795,15 @@ public enum SettingsText {
         if existing.contains(where: { nfc($0).lowercased() == nfc(n).lowercased() }) { return "There is already a library named “\(n)”." }
         return nil
     }
+
+    /// Why a new encrypted library's password can't be used, or nil.
+    public static func newLibraryPasswordProblem(_ password: String, confirm: String, encrypted: Bool) -> String? {
+        guard encrypted else { return nil }
+        if password.isEmpty { return "Enter a password for the encrypted library." }
+        if password.count < 8 { return "Use a password of at least 8 characters." }
+        if password != confirm { return "The passwords don't match." }
+        return nil
+    }
 }
 
 public enum OnboardingText {

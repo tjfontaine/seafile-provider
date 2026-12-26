@@ -131,6 +131,95 @@ import AppKit
         #expect(StatusPresentation.moreActions("Budget.numbers") == "More Actions: Budget.numbers")
         #expect(StatusPresentation.more == "More")
     }
+    @Test func groupedLibrariesAndBadges() {
+        let own1 = Library(id: RepoID("6f1c2d3e-0000-4000-8000-000000000001")!, name: "Documents", type: "repo", permission: "rw", owner: "me@example.com")
+        let sharedRW = Library(id: RepoID("6f1c2d3e-0000-4000-8000-000000000002")!, name: "Team", type: "srepo", permission: "rw", owner: "Alice")
+        let sharedRO = Library(id: RepoID("6f1c2d3e-0000-4000-8000-000000000003")!, name: "Archive", type: "grepo", permission: "r", owner: "Ops")
+        let own2 = Library(id: RepoID("6f1c2d3e-0000-4000-8000-000000000004")!, name: "Photos", type: "repo", permission: "rw")
+
+        let groups = StatusPresentation.groupedLibraries([own1, sharedRW, sharedRO, own2])
+        #expect(groups.count == 2)
+        #expect(groups[0].kind == .owned)
+        #expect(groups[0].title == "My Libraries")
+        #expect(groups[0].libraries.map(\.name) == ["Documents", "Photos"])
+        #expect(groups[1].kind == .shared)
+        #expect(groups[1].title == "Shared with Me")
+        #expect(groups[1].libraries.map(\.name) == ["Team", "Archive"])
+
+        // Omits empty groups
+        let ownedOnly = StatusPresentation.groupedLibraries([own1])
+        #expect(ownedOnly.count == 1 && ownedOnly[0].kind == .owned)
+        let sharedOnly = StatusPresentation.groupedLibraries([sharedRO])
+        #expect(sharedOnly.count == 1 && sharedOnly[0].kind == .shared)
+        #expect(StatusPresentation.groupedLibraries([]).isEmpty)
+
+        // Permission badges and owner lines
+        #expect(StatusPresentation.libraryPermissionBadge(sharedRW) == "Read-Write")
+        #expect(StatusPresentation.libraryPermissionBadge(sharedRO) == "Read-Only")
+        #expect(StatusPresentation.libraryOwnerLine(own1) == nil)
+        #expect(StatusPresentation.libraryOwnerLine(sharedRW) == "Shared by Alice")
+        #expect(StatusPresentation.libraryOwnerLine(sharedRO) == "Group · Ops")
+        let noOwner = Library(id: RepoID("6f1c2d3e-0000-4000-8000-000000000005")!, name: "Anon", type: "srepo", permission: "r", owner: "   ")
+        #expect(StatusPresentation.libraryOwnerLine(noOwner) == nil)
+    }
+    @Test func newLibraryPasswordValidation() {
+        #expect(SettingsText.newLibraryPasswordProblem("", confirm: "", encrypted: false) == nil)
+        #expect(SettingsText.newLibraryPasswordProblem("", confirm: "", encrypted: true) != nil)
+        #expect(SettingsText.newLibraryPasswordProblem("short", confirm: "short", encrypted: true) != nil)
+        #expect(SettingsText.newLibraryPasswordProblem("secret123", confirm: "secret124", encrypted: true) != nil)
+        #expect(SettingsText.newLibraryPasswordProblem("secret123", confirm: "secret123", encrypted: true) == nil)
+    }
+    @Test func createLibraryEncodingAndDecoding() async throws {
+        final class MockTransport: HTTPTransport, @unchecked Sendable {
+            var lastRequest: HTTPRequest?
+            var responseBody: Data
+            init(_ body: Data) { self.responseBody = body }
+            func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+                if request.url.absoluteString.hasSuffix("/api2/ping/") {
+                    return HTTPResponse(status: 200, headers: [:], body: Data("\"pong\"".utf8))
+                }
+                lastRequest = request
+                return HTTPResponse(status: 200, headers: [:], body: responseBody)
+            }
+        }
+        let repoID = "6f1c2d3e-0000-4000-8000-000000000099"
+        let transport = MockTransport(Data("{\"repo_id\":\"\(repoID)\"}".utf8))
+        let base = URL(string: "https://files.example.org")!
+        let client = SeafileClient(
+            endpoints: EndpointSelector(candidates: [base], transport: transport),
+            transport: transport,
+            accountToken: "tok"
+        )
+
+        // Plain library (no desc, no passwd)
+        let id1 = try await client.createLibrary(name: "Notes")
+        #expect(id1.value == repoID)
+        #expect(transport.lastRequest?.method == "POST")
+        #expect(transport.lastRequest?.url.absoluteString.hasSuffix("/api2/repos/") == true)
+        let body1 = String(decoding: transport.lastRequest?.body ?? Data(), as: UTF8.self)
+        #expect(body1 == "name=Notes")
+
+        // Encrypted library with description
+        let id2 = try await client.createLibrary(name: "Vault", description: "Private docs", password: "correct-horse-battery")
+        #expect(id2.value == repoID)
+        let body2 = String(decoding: transport.lastRequest?.body ?? Data(), as: UTF8.self)
+        #expect(body2.contains("name=Vault"))
+        #expect(body2.contains("desc=Private%20docs") || body2.contains("desc=Private+docs"))
+        #expect(body2.contains("passwd=correct-horse-battery"))
+
+        // Libraries decoding owner_name and owner fallback
+        let listJSON = """
+        [
+          {"id":"6f1c2d3e-0000-4000-8000-000000000001","name":"Mine","type":"repo","permission":"rw","owner":"me@example.org"},
+          {"id":"6f1c2d3e-0000-4000-8000-000000000002","name":"Shared","type":"srepo","permission":"r","owner":"alice@example.org","owner_name":"Alice"}
+        ]
+        """
+        transport.responseBody = Data(listJSON.utf8)
+        let libs = try await client.libraries()
+        #expect(libs.count == 2)
+        #expect(libs[0].isOwned && libs[0].owner == "me@example.org")
+        #expect(!libs[1].isOwned && libs[1].isReadOnly && libs[1].owner == "Alice")
+    }
     #if canImport(AppKit)
     @Test func everySymbolExists() {
         for name in StatusPresentation.allSymbols {

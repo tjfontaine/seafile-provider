@@ -157,8 +157,6 @@ struct AccountDetail: View {
     @State private var libraries: [Library] = []
     @State private var load: LoadState
     @State private var naming = false
-    @State private var newName = ""
-    @State private var newProblem: String?
     private struct UnlockSheetItem: Identifiable {
         let library: Library
         var id: String { library.id.value }
@@ -323,81 +321,24 @@ struct AccountDetail: View {
                     if libraries.isEmpty {
                         Text(SettingsText.librariesEmpty).accessibilityIdentifier(A11yID.Settings.librariesState(account.id))
                     }
-                    ForEach(libraries, id: \.id.value) { l in
-                        Toggle(isOn: Binding(
-                            get: { !account.hiddenLibraries.contains(l.id.value) },
-                            set: { show in
-                                var a = account
-                                if show { a.hiddenLibraries.remove(l.id.value) } else { a.hiddenLibraries.insert(l.id.value) }
-                                model.update(a)
-                            })) {
-                            Label {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(l.name)
-                                    // read-only has no row below, so its kind is said here, not by the lock alone
-                                    if l.isReadOnly {
-                                        Text(StatusPresentation.libraryKind(l)).font(.caption).secondaryText()
-                                    }
-                                }
-                            } icon: {
-                                // one column for every symbol, so the names line up
-                                Image(systemName: StatusPresentation.librarySymbol(l)).frame(width: 20, alignment: .center)
-                            }
-                            .help(StatusPresentation.libraryKind(l))
-                        }
-                        .checkboxStyleIfMac() // a list of choices, not settings that switch modes (finding 120)
-                        // the icon's meaning in words; the value stays the checkbox's on or off
-                        .accessibilityLabel("\(l.name), \(StatusPresentation.libraryKind(l))")
-                        .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
-                        // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
-                        // read-only libraries get no row: the caption and the label say so
-                        if l.encrypted {
-                            let isUnlocked = unlockedRepoIDs.contains(l.id.value) || model.isLibraryUnlocked(l.id)
-                            HStack(spacing: 8) {
-                                Label(
-                                    isUnlocked ? "Decryption key saved locally" : "Locked",
-                                    systemImage: isUnlocked ? "lock.open.fill" : "lock.fill"
-                                )
-                                .font(.caption)
+                    let groups = StatusPresentation.groupedLibraries(libraries)
+                    ForEach(groups) { group in
+                        if groups.count > 1 || group.kind == .shared {
+                            Text(group.title)
+                                .font(.caption.weight(.semibold))
                                 .secondaryText()
-                                Spacer()
-                                if isUnlocked {
-                                    Button("Lock") {
-                                        model.lockEncryptedLibrary(l.id, account: account)
-                                        unlockedRepoIDs.remove(l.id.value)
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                                } else {
-                                    Button("Unlock…") {
-                                        unlockingLibrary = UnlockSheetItem(library: l)
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                                }
-                            }
-                            .padding(.leading, 28)
+                                .padding(.vertical, 2)
                         }
-                        if !l.isOwned && !l.isReadOnly {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Toggle(SettingsText.allowChanges, isOn: Binding(
-                                    get: { account.writableSharedLibraries.contains(l.id.value) },
-                                    set: { on in
-                                        var a = account
-                                        if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
-                                        model.update(a)
-                                    }))
-                                .checkboxStyleIfMac()
-                                .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
-                                Text(SettingsText.sharedFooter).font(.callout).secondaryText()
-                            }
+                        ForEach(group.libraries, id: \.id.value) { l in
+                            libraryRow(l)
                         }
                     }
-                    Button(SettingsText.newLibrary) { newName = ""; newProblem = nil; naming = true }
-                        .accessibilityIdentifier(A11yID.Settings.newLibrary(account.id))
-                    if let p = newProblem {
-                        Label(p, systemImage: "exclamationmark.triangle.fill").font(.callout)
+                    Button {
+                        naming = true
+                    } label: {
+                        Label(SettingsText.newLibrary, systemImage: "plus")
                     }
+                    .accessibilityIdentifier(A11yID.Settings.newLibrary(account.id))
                     if !libraries.isEmpty {
                         // deleted files are in each library's trash on the website (finding 133)
                         Menu("Restore Deleted Files") { // labelled with the account (finding 158)
@@ -419,12 +360,10 @@ struct AccountDetail: View {
             }
         }
         .formStyle(.grouped)
-        .alert(SettingsText.newLibraryTitle, isPresented: $naming) {
-            TextField("Name", text: $newName)
-            Button("Create") { createLibrary() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(SettingsText.newLibraryMessage)
+        .sheet(isPresented: $naming) {
+            NewLibrarySheet(model: model, account: account, existingNames: libraries.map(\.name)) {
+                Task { await reload() }
+            }
         }
         .sheet(item: $unlockingLibrary) { item in
             EncryptedLibraryUnlockView(model: model, account: account, library: item.library)
@@ -456,12 +395,87 @@ struct AccountDetail: View {
         }
     }
 
-    func createLibrary() {
-        if let p = SettingsText.newLibraryProblem(newName, existing: libraries.map(\.name)) { newProblem = p; return }
-        let name = newName
-        Task {
-            do { try await model.createLibrary(named: name, for: account); newProblem = nil; await reload() }
-            catch { newProblem = SettingsText.newLibraryFailed }
+    @ViewBuilder
+    private func libraryRow(_ l: Library) -> some View {
+        Toggle(isOn: Binding(
+            get: { !account.hiddenLibraries.contains(l.id.value) },
+            set: { show in
+                var a = account
+                if show { a.hiddenLibraries.remove(l.id.value) } else { a.hiddenLibraries.insert(l.id.value) }
+                model.update(a)
+            })) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(l.name)
+                        if !l.isOwned {
+                            Text(StatusPresentation.libraryPermissionBadge(l))
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(l.isReadOnly ? Color.secondary : Color.accentColor)
+                        }
+                    }
+                    if let ownerLine = StatusPresentation.libraryOwnerLine(l) {
+                        Text(ownerLine).font(.caption).secondaryText()
+                    } else if l.isReadOnly {
+                        // read-only has no row below, so its kind is said here, not by the lock alone
+                        Text(StatusPresentation.libraryKind(l)).font(.caption).secondaryText()
+                    }
+                }
+            } icon: {
+                // one column for every symbol, so the names line up
+                Image(systemName: StatusPresentation.librarySymbol(l)).frame(width: 20, alignment: .center)
+            }
+            .help(StatusPresentation.libraryKind(l))
+        }
+        .checkboxStyleIfMac() // a list of choices, not settings that switch modes (finding 120)
+        // the icon's meaning in words; the value stays the checkbox's on or off
+        .accessibilityLabel("\(l.name), \(StatusPresentation.libraryKind(l))")
+        .accessibilityIdentifier(A11yID.Settings.library(account.id, repoID: l.id.value))
+        // a library the person doesn't own is read-only in Finder unless they allow changes (P0)
+        // read-only libraries get no row: the caption and the label say so
+        if l.encrypted {
+            let isUnlocked = unlockedRepoIDs.contains(l.id.value) || model.isLibraryUnlocked(l.id)
+            HStack(spacing: 8) {
+                Label(
+                    isUnlocked ? "Decryption key saved locally" : "Locked",
+                    systemImage: isUnlocked ? "lock.open.fill" : "lock.fill"
+                )
+                .font(.caption)
+                .secondaryText()
+                Spacer()
+                if isUnlocked {
+                    Button("Lock") {
+                        model.lockEncryptedLibrary(l.id, account: account)
+                        unlockedRepoIDs.remove(l.id.value)
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                } else {
+                    Button("Unlock…") {
+                        unlockingLibrary = UnlockSheetItem(library: l)
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.leading, 28)
+        }
+        if !l.isOwned && !l.isReadOnly {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(SettingsText.allowChanges, isOn: Binding(
+                    get: { account.writableSharedLibraries.contains(l.id.value) },
+                    set: { on in
+                        var a = account
+                        if on { a.writableSharedLibraries.insert(l.id.value) } else { a.writableSharedLibraries.remove(l.id.value) }
+                        model.update(a)
+                    }))
+                .checkboxStyleIfMac()
+                .accessibilityIdentifier(A11yID.Settings.allowChanges(account.id, repoID: l.id.value))
+                Text(SettingsText.sharedFooter).font(.callout).secondaryText()
+            }
         }
     }
 
@@ -486,6 +500,85 @@ struct AccountDetail: View {
             load = model.isSignedOut(account) ? .signedOut : .failed
         }
         storageInfo = await storage
+    }
+}
+
+struct NewLibrarySheet: View {
+    let model: AppModel
+    let account: AccountConfig
+    let existingNames: [String]
+    let onCreated: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var description = ""
+    @State private var encrypted = false
+    @State private var password = ""
+    @State private var confirmPassword = ""
+    @State private var creating = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(SettingsText.newLibraryTitle).font(.headline)
+            Text(SettingsText.newLibraryMessage).font(.callout).secondaryText()
+            Form {
+                TextField("Name", text: $name)
+                TextField("Description", text: $description, prompt: Text("Optional"))
+                Toggle("Encrypted library", isOn: $encrypted)
+                if encrypted {
+                    SecureField("Password (at least 8 characters)", text: $password)
+                    SecureField("Confirm password", text: $confirmPassword)
+                    Text("Encrypted libraries are protected with a password that isn't stored on the server.")
+                        .font(.caption)
+                        .secondaryText()
+                }
+            }
+            .formStyle(.grouped)
+            if let p = problem {
+                Label(p, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .disabled(creating)
+                Button("Create") { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(creating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        #if os(macOS) || os(Linux)
+        .frame(minWidth: 380, idealWidth: 420)
+        #endif
+    }
+
+    private func submit() {
+        if let p = SettingsText.newLibraryProblem(name, existing: existingNames) {
+            problem = p
+            return
+        }
+        if let p = SettingsText.newLibraryPasswordProblem(password, confirm: confirmPassword, encrypted: encrypted) {
+            problem = p
+            return
+        }
+        problem = nil
+        creating = true
+        let libName = name
+        let libDesc = description
+        let libPassword = encrypted ? password : nil
+        Task {
+            do {
+                try await model.createLibrary(named: libName, description: libDesc, password: libPassword, for: account)
+                creating = false
+                onCreated()
+                dismiss()
+            } catch {
+                creating = false
+                problem = SettingsText.newLibraryFailed
+            }
+        }
     }
 }
 

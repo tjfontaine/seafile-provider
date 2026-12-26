@@ -123,6 +123,45 @@ public enum StatusPresentation {
         return kind.prefix(1).uppercased() + kind.dropFirst()
     }
 
+    public struct LibraryGroup: Equatable, Sendable, Identifiable {
+        public enum Kind: String, Equatable, Sendable {
+            case owned
+            case shared
+        }
+        public let kind: Kind
+        public let title: String
+        public let libraries: [Library]
+        public var id: String { kind.rawValue }
+    }
+
+    /// Splits libraries into "My Libraries" (owned) and "Shared with Me" (shared/group),
+    /// omitting empty groups and preserving order within each group.
+    public static func groupedLibraries(_ libraries: [Library]) -> [LibraryGroup] {
+        let owned = libraries.filter(\.isOwned)
+        let shared = libraries.filter { !$0.isOwned }
+        var groups: [LibraryGroup] = []
+        if !owned.isEmpty {
+            groups.append(LibraryGroup(kind: .owned, title: "My Libraries", libraries: owned))
+        }
+        if !shared.isEmpty {
+            groups.append(LibraryGroup(kind: .shared, title: "Shared with Me", libraries: shared))
+        }
+        return groups
+    }
+
+    /// Short permission badge label for a library ("Read-Only" vs "Read-Write").
+    public static func libraryPermissionBadge(_ l: Library) -> String {
+        l.isReadOnly ? "Read-Only" : "Read-Write"
+    }
+
+    /// Owner caption for a shared library (e.g. "Shared by Alice"), or nil for owned libraries or unknown owner.
+    public static func libraryOwnerLine(_ l: Library) -> String? {
+        guard !l.isOwned, let owner = l.owner?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty else {
+            return nil
+        }
+        return l.type == "grepo" ? "Group · \(owner)" : "Shared by \(owner)"
+    }
+
     /// A Needs a Look row's bold title: the file's name, or for an account- or library-level item (path "/")
     /// the account or library.
     public static func lookTitle(_ item: NeedsALookItem, accountName: String) -> String {

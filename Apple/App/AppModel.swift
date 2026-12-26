@@ -949,10 +949,15 @@ final class AppModel {
     }
 
     /// Makes a library on the server (finding 205: the only place one is made) and tells the extension.
-    func createLibrary(named name: String, for account: AccountConfig) async throws {
+    func createLibrary(named name: String, description: String? = nil, password: String? = nil, for account: AccountConfig) async throws {
         if isPreview { return }
         guard let c = client(for: account.id) else { throw NotSignedIn() }
-        _ = try await c.createLibrary(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await c.createLibrary(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            description: trimmedDesc?.isEmpty == true ? nil : trimmedDesc,
+            password: password?.isEmpty == true ? nil : password
+        )
         post(.refreshLibraries, to: account) // Finder shows it now, not at the next 5-minute refresh
     }
 

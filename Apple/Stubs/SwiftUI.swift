@@ -296,6 +296,7 @@ public struct SymbolEffectOptions: Sendable { public static let `default` = Symb
 public struct MenuBarExtraStyle: Sendable { public static let window = MenuBarExtraStyle(), menu = MenuBarExtraStyle() }
 
 extension View {
+    public func sheet<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: () -> Content) -> StubView { StubView() }
     public func sheet<Item: Identifiable, Content: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content) -> StubView { StubView() }
     public func overlay<V: View>(_ overlay: V, alignment: Alignment = .center) -> StubView { StubView() }
     public func shadow(color: Color, radius: CGFloat, x: CGFloat = 0, y: CGFloat = 0) -> StubView { StubView() }
