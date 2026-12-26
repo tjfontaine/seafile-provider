@@ -113,7 +113,7 @@ final class AppModel {
             let rootCapKey = "SeafileRootCapabilitiesVersion"
             if UserDefaults.standard.integer(forKey: rootCapKey) < 2, !self.accounts.isEmpty {
                 for a in self.accounts {
-                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(a.id.rawValue), displayName: a.displayName)
+                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(a.id), displayName: a.displayName)
                     if let mgr = NSFileProviderManager(for: domain) {
                         try? await mgr.reimportItems(below: .rootContainer)
                         try? await mgr.signalEnumerator(for: .rootContainer)
