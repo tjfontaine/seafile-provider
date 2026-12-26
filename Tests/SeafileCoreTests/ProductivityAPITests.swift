@@ -83,6 +83,39 @@ struct ProductivityAPITests {
         try await client.deleteShareLink(token: created.token)
     }
 
+    @Test func shareAndUnshareWithUser() async throws {
+        let client = makeClient { req in
+            if req.method == "PUT", req.url.path.contains("api2/repos/\(Self.repoID.value)/dir/shared_items") {
+                let query = URLComponents(url: req.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                #expect(query.first(where: { $0.name == "p" })?.value == "/Docs")
+                let body = String(decoding: req.body ?? Data(), as: UTF8.self)
+                #expect(body.contains("share_type=user"))
+                #expect(body.contains("username=alice%40example.org"))
+                #expect(body.contains("permission=rw"))
+                return HTTPResponse(status: 200, body: Data(#"{"success":true}"#.utf8))
+            }
+            if req.method == "DELETE", req.url.path.contains("api2/repos/\(Self.repoID.value)/dir/shared_items") {
+                let query = URLComponents(url: req.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                #expect(query.first(where: { $0.name == "p" })?.value == "/")
+                #expect(query.first(where: { $0.name == "share_type" })?.value == "user")
+                #expect(query.first(where: { $0.name == "username" })?.value == "alice@example.org")
+                return HTTPResponse(status: 200, body: Data(#"{"success":true}"#.utf8))
+            }
+            return HTTPResponse(status: 404)
+        }
+
+        try await client.shareWithUser(repo: Self.repoID, path: "Docs", email: " alice@example.org ", permission: .readWrite)
+        try await client.unshareWithUser(repo: Self.repoID, path: "/", email: "alice@example.org")
+        #expect(SharePermission.readOnly.rawValue == "r")
+        #expect(SharePermission.readWrite.rawValue == "rw")
+        #expect(SharePermission.readOnly.displayName == "Read-Only")
+        #expect(SharePermission.readWrite.displayName == "Read-Write")
+
+        await #expect(throws: SeafileError.self) {
+            try await client.shareWithUser(repo: Self.repoID, path: "/", email: "not-an-email", permission: .readOnly)
+        }
+    }
+
     @Test func fileRevisionsAndRevert() async throws {
         let revHex = String(repeating: "a", count: 40)
         let client = makeClient { req in

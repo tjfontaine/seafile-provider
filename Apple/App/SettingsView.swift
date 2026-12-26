@@ -165,6 +165,7 @@ struct AccountDetail: View {
     @State private var unlockedRepoIDs: Set<String> = []
     @State private var storageInfo: SeafileClient.AccountStorageInfo?
     @State private var deviceDisk: DiskReading?
+    @State private var localCacheBytes: Int64?
 
     enum LoadState: Equatable { case loading, loaded, signedOut, failed }
 
@@ -235,7 +236,7 @@ struct AccountDetail: View {
                         .accessibilityIdentifier(A11yID.Settings.remove(account.id))
                 }
             }
-            if storageInfo != nil || deviceDisk != nil {
+            if storageInfo != nil || deviceDisk != nil || localCacheBytes != nil {
                 Section("Storage") {
                     if let s = storageInfo {
                         VStack(alignment: .leading, spacing: 6) {
@@ -247,7 +248,7 @@ struct AccountDetail: View {
                                     .font(.subheadline.weight(.medium))
                                 Spacer()
                                 if let avail = s.available {
-                                    Text("\(ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)) free")
+                                    Text("\(DiskReading.formattedByteCount(avail)) free")
                                         .font(.caption)
                                         .secondaryText()
                                 } else {
@@ -263,23 +264,57 @@ struct AccountDetail: View {
                         }
                         .padding(.vertical, 2)
                     }
+                    if let cacheBytes = localCacheBytes {
+                        HStack(spacing: 8) {
+                            Image(systemName: "archivebox")
+                                .secondaryText()
+                                .accessibilityHidden(true)
+                            Text("Local cache: \(DiskReading.formattedByteCount(cacheBytes))")
+                                .font(.callout)
+                                .secondaryText()
+                            Spacer()
+                            if let freeing = model.freeingSpace[account.id] {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text(freeing).font(.caption).secondaryText()
+                                }
+                            } else {
+                                Button("Free Up Space") { model.freeUpSpace(account) }
+                                    .buttonStyle(.bordered)
+                            }
+                        }
+                    }
                     if let disk = deviceDisk {
                         HStack(spacing: 8) {
                             Image(systemName: "internaldrive")
                                 .secondaryText()
                                 .accessibilityHidden(true)
-                            Text("\(ByteCountFormatter.string(fromByteCount: disk.available, countStyle: .file)) free on \(HostPlatform.current.devicePhrase)")
+                            Text("\(DiskReading.formattedByteCount(disk.available)) free on \(HostPlatform.current.devicePhrase)")
                                 .font(.callout)
                                 .secondaryText()
-                            #if os(macOS) || os(Linux)
-                            Spacer()
-                            if model.freeingSpace[account.id] != nil {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Button("Free Up Space") { model.freeUpSpace(account) }
-                                    .buttonStyle(.bordered)
+                            if localCacheBytes == nil {
+                                Spacer()
+                                if model.freeingSpace[account.id] != nil {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Button("Free Up Space") { model.freeUpSpace(account) }
+                                        .buttonStyle(.bordered)
+                                }
                             }
-                            #endif
+                        }
+                    }
+                    if let r = model.spaceResult, r.accountID == account.id {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: r.level == .success ? "checkmark.circle.fill" : "info.circle.fill")
+                                .tinted(r.level == .success ? .ok : .active)
+                                .accessibilityHidden(true)
+                            Text(r.level == .success ? "\(r.text) Files remain safely on Seafile." : r.text)
+                                .font(.callout)
+                                .secondaryText()
+                            Spacer()
+                            Button("Dismiss") { model.spaceResult = nil }
+                                .buttonStyle(.borderless)
+                                .font(.caption)
                         }
                     }
                 }
@@ -379,6 +414,14 @@ struct AccountDetail: View {
             alternate = account.alternateURL?.absoluteString ?? ""
             alternateProblem = nil
             await reload()
+        }
+        .onChange(of: model.freeingSpace[account.id]) { oldValue, newValue in
+            if oldValue != nil && newValue == nil {
+                Task {
+                    localCacheBytes = await model.localCacheBytes(for: account)
+                    deviceDisk = DiskReading.of(AppGroup.container)
+                }
+            }
         }
     }
 
@@ -491,6 +534,7 @@ struct AccountDetail: View {
         deviceDisk = DiskReading.of(AppGroup.container)
         #endif
         async let storage = model.fetchStorage(for: account)
+        async let cacheSize = model.localCacheBytes(for: account)
         do {
             libraries = try await model.loadLibraries(for: account, writableOnly: false)
             load = .loaded
@@ -500,6 +544,7 @@ struct AccountDetail: View {
             load = model.isSignedOut(account) ? .signedOut : .failed
         }
         storageInfo = await storage
+        localCacheBytes = await cacheSize
     }
 }
 

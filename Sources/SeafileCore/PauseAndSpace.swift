@@ -54,6 +54,42 @@ public struct DiskReading: Sendable, Equatable {
               let free = (fs[.systemFreeSize] as? NSNumber)?.int64Value, let size = (fs[.systemSize] as? NSNumber)?.int64Value else { return nil }
         return DiskReading(available: free, total: size)
     }
+
+    /// Human-readable file-style byte count (clamped to >= 0).
+    public static func formattedByteCount(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(bytes, 0), countStyle: .file)
+    }
+
+    /// Sums the size of regular files under `url` (0 if missing or unreadable).
+    public static func directorySize(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return 0 }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileAllocatedSizeKey, .fileSizeKey]
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: keys,
+            options: [.skipsPackageDescendants]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let vals = try? fileURL.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true else { continue }
+            if let alloc = vals.fileAllocatedSize {
+                total += Int64(alloc)
+            } else if let size = vals.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    /// Status line after Free Up Space completes, reassuring the user that server files are untouched.
+    public static func spaceFreedFeedback(bytesFreed: Int64?) -> String {
+        if let bytes = bytesFreed, bytes > 0 {
+            return "Freed \(formattedByteCount(bytes)) — files remain safely on Seafile."
+        }
+        return "Local cache cleared — files remain safely on Seafile."
+    }
 }
 
 /// Whether downloads may go on: what is in flight and what is asked for must leave `margin` free.

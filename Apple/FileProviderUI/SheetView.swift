@@ -19,8 +19,9 @@ final class SheetModel {
     /// Link to open in Safari from the iOS action sheet.
     var browserURL: URL?
 
-    // Share Link state
+    // Share Link & Share with User state
     var itemName = ""
+    var isDirectory = false
     var shareLinks: [ShareLinkInfo] = []
     var sharePassword = ""
     var useSharePassword = false
@@ -29,6 +30,9 @@ final class SheetModel {
     var copiedToken: String?
     var createShareLink: (@MainActor () async -> Void)?
     var deleteShareLink: (@MainActor (ShareLinkInfo) async -> Void)?
+    var shareUserEmail = ""
+    var shareUserPermission: SharePermission = .readOnly
+    var shareWithUser: (@MainActor () async -> Void)?
 
     // Version History state
     var revisions: [FileRevision] = []
@@ -211,6 +215,27 @@ struct SheetView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(model.working || (model.useSharePassword && model.sharePassword.isEmpty))
                     }
+                }
+            }
+            if model.isDirectory, let shareUser = model.shareWithUser {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Share with Seafile User")
+                        .font(.subheadline.weight(.semibold))
+                    TextField("User email", text: $model.shareUserEmail)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Permission", selection: $model.shareUserPermission) {
+                        ForEach(SharePermission.allCases, id: \.self) { perm in
+                            Text(perm.displayName).tag(perm)
+                        }
+                    }
+                    Button {
+                        Task { await shareUser() }
+                    } label: {
+                        Label("Share with User", systemImage: "person.badge.plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(model.working || !model.shareUserEmail.trimmingCharacters(in: .whitespacesAndNewlines).contains("@"))
                 }
             }
         }

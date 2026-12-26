@@ -93,6 +93,19 @@ public struct ShareLinkInfo: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Permission level when sharing a library or folder with another Seafile user.
+public enum SharePermission: String, Sendable, Equatable, CaseIterable {
+    case readOnly = "r"
+    case readWrite = "rw"
+
+    public var displayName: String {
+        switch self {
+        case .readOnly: "Read-Only"
+        case .readWrite: "Read-Write"
+        }
+    }
+}
+
 /// Options for creating a share link (`POST api/v2.1/share-links/`).
 public struct ShareLinkOptions: Sendable, Equatable {
     public var password: String?
@@ -150,6 +163,56 @@ extension SeafileClient {
             throw SeafileError.corrupt("invalid share link token")
         }
         _ = try await send("api/v2.1/share-links/\(token)/", method: "DELETE")
+    }
+
+    /// Shares an owned library (`path == "/"`) or folder with another Seafile user via
+    /// `PUT api2/repos/<id>/dir/shared_items/?p=<path>`.
+    public func shareWithUser(
+        repo: RepoID,
+        path: String = "/",
+        email: String,
+        permission: SharePermission
+    ) async throws {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("@") else {
+            throw SeafileError.corrupt("invalid recipient email")
+        }
+        let normalizedPath = path.isEmpty ? "/" : (path.hasPrefix("/") ? path : "/" + path)
+        _ = try await send(
+            "api2/repos/\(repo.value)/dir/shared_items/",
+            method: "PUT",
+            query: [.init(name: "p", value: normalizedPath)],
+            headers: Self.formHeaders,
+            body: form([
+                ("share_type", "user"),
+                ("username", trimmed),
+                ("permission", permission.rawValue),
+            ]),
+            idempotent: false
+        )
+    }
+
+    /// Removes a user share on an owned library or folder via
+    /// `DELETE api2/repos/<id>/dir/shared_items/?p=<path>&share_type=user&username=<email>`.
+    public func unshareWithUser(
+        repo: RepoID,
+        path: String = "/",
+        email: String
+    ) async throws {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("@") else {
+            throw SeafileError.corrupt("invalid recipient email")
+        }
+        let normalizedPath = path.isEmpty ? "/" : (path.hasPrefix("/") ? path : "/" + path)
+        _ = try await send(
+            "api2/repos/\(repo.value)/dir/shared_items/",
+            method: "DELETE",
+            query: [
+                .init(name: "p", value: normalizedPath),
+                .init(name: "share_type", value: "user"),
+                .init(name: "username", value: trimmed),
+            ]
+        )
     }
 }
 

@@ -763,6 +763,17 @@ final class AppModel {
         DiskReading.of(URL(fileURLWithPath: NSHomeDirectory()))?.available
     }
 
+    /// Local cache and state directory size for an account (in bytes).
+    func localCacheBytes(for account: AccountConfig) async -> Int64 {
+        #if DEBUG
+        if isPreview { return 48_200_000 }
+        #endif
+        let stateDir = AppGroup.stateDirectory(account.id)
+        return await Task.detached(priority: .utility) {
+            DiskReading.directorySize(at: stateDir)
+        }.value
+    }
+
     func openInFinder(_ account: AccountConfig) {
         if isPreview { return }
         #if os(macOS) || os(Linux)

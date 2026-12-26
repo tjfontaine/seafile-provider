@@ -417,4 +417,25 @@ import Testing
         let s = try? dec.decode(StatusSnapshot.self, from: Data(old.utf8))
         #expect(s?.downloads == nil && s?.lowDiskSpace == nil)
     }
+
+    @Test func localCacheSizeAndSpaceFreedFeedback() throws {
+        #expect(DiskReading.formattedByteCount(-10) == DiskReading.formattedByteCount(0))
+        #expect(!DiskReading.formattedByteCount(1_500_000).isEmpty)
+        #expect(DiskReading.spaceFreedFeedback(bytesFreed: 5_000_000).contains("files remain safely on Seafile."))
+        #expect(DiskReading.spaceFreedFeedback(bytesFreed: 5_000_000).hasPrefix("Freed "))
+        #expect(DiskReading.spaceFreedFeedback(bytesFreed: 0) == "Local cache cleared — files remain safely on Seafile.")
+        #expect(DiskReading.spaceFreedFeedback(bytesFreed: nil) == "Local cache cleared — files remain safely on Seafile.")
+
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("seafile-cache-test-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        #expect(DiskReading.directorySize(at: dir) == 0)
+        try Data(repeating: 0x41, count: 4096).write(to: dir.appendingPathComponent("a.bin"))
+        let sub = dir.appendingPathComponent("sub")
+        try fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data(repeating: 0x42, count: 2048).write(to: sub.appendingPathComponent("b.bin"))
+        #expect(DiskReading.directorySize(at: dir) >= 6144)
+        #expect(DiskReading.directorySize(at: dir.appendingPathComponent("missing")) == 0)
+    }
 }

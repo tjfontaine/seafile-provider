@@ -197,8 +197,29 @@ final class ActionViewController: FPUIActionExtensionViewController {
         model.mode = .shareLink
         model.title = "Share “\(target.name)”"
         model.itemName = target.name
+        model.isDirectory = target.isDirectory
+        model.shareUserEmail = ""
         model.message = ""
         model.working = true
+        if target.isDirectory {
+            model.shareWithUser = { [weak self] in
+                guard let self else { return }
+                let email = self.model.shareUserEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+                let perm = self.model.shareUserPermission
+                self.model.working = true
+                self.model.message = ""
+                do {
+                    try await client.shareWithUser(repo: target.repo, path: target.path, email: email, permission: perm)
+                    self.model.shareUserEmail = ""
+                    self.model.message = "Shared with \(email) (\(perm.displayName))."
+                } catch {
+                    self.model.message = "Couldn't share with user: \(Redact.code(error))"
+                }
+                self.model.working = false
+            }
+        } else {
+            model.shareWithUser = nil
+        }
         model.createShareLink = { [weak self] in
             guard let self else { return }
             self.model.working = true
