@@ -243,6 +243,19 @@ public final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Se
     public var namespacePolicy: NSFileProviderNamespacePolicy { item.namespacePolicy.fileProvider }
     public var isUploaded: Bool { !item.hasLocalChanges }
     public var isUploading: Bool { item.hasLocalChanges }
+    public var isShared: Bool { item.kind == .library && !item.isOwned }
+    public var ownerNameComponents: PersonNameComponents? {
+        guard isShared, let raw = item.ownerName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        #if !os(Linux)
+        if !raw.contains("@"), let parsed = PersonNameComponentsFormatter().personNameComponents(from: raw),
+           parsed.givenName != nil || parsed.familyName != nil || parsed.nickname != nil {
+            return parsed
+        }
+        #endif
+        var components = PersonNameComponents()
+        components.nickname = raw
+        return components
+    }
     /// Read by the custom-action activation rules in the extension's Info.plist.
     public var userInfo: [AnyHashable: Any]? {
         ["pinned": item.pinned, "kind": "\(item.kind)", "readOnly": item.readOnly, "keptCopy": item.keptCopy]

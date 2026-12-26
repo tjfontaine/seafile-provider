@@ -21,6 +21,7 @@ public struct ProviderItem: Sendable, Equatable {
     public var metadataVersion: Data
     public var readOnly: Bool
     public var isOwned: Bool = true     // for libraries: owned ("repo") vs shared/group ("srepo"/"grepo")
+    public var ownerName: String? = nil // for shared libraries: display name or email of owner
     public var pinned: Bool             // "Keep on this Mac" (contentPolicy downloadEagerlyAndKeepDownloaded)
     public var hasLocalChanges: Bool    // in the journal, not yet on the server
     public var repo: RepoID?
@@ -44,10 +45,10 @@ public struct ProviderItem: Sendable, Equatable {
     public init(id: ItemID, parent: ItemID, filename: String, kind: Kind, size: Int64, mtime: Date,
                 contentVersion: Data, metadataVersion: Data, readOnly: Bool, pinned: Bool, hasLocalChanges: Bool,
                 repo: RepoID?, path: String, fileID: ObjectID?, local: StateStore.LocalMetadata = .init(),
-                isOwned: Bool = true) {
+                isOwned: Bool = true, ownerName: String? = nil) {
         self.id = id; self.parent = parent; self.filename = filename; self.kind = kind; self.size = size
         self.mtime = mtime; self.contentVersion = contentVersion; self.metadataVersion = metadataVersion
-        self.readOnly = readOnly; self.isOwned = isOwned; self.pinned = pinned; self.hasLocalChanges = hasLocalChanges
+        self.readOnly = readOnly; self.isOwned = isOwned; self.ownerName = ownerName; self.pinned = pinned; self.hasLocalChanges = hasLocalChanges
         self.repo = repo; self.path = path; self.fileID = fileID
         tagData = local.tagData; lastUsedDate = local.lastUsedDate; favoriteRank = local.favoriteRank
     }
@@ -284,7 +285,7 @@ public actor SyncEngine {
                             mtime: Date(timeIntervalSince1970: TimeInterval(l.mtime ?? Int64(Date().timeIntervalSince1970))),
                             contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(filename)\u{0}\(l.permission)\u{0}\(l.mtime ?? 0)".utf8))),
                             readOnly: isReadOnly(l), pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
-                            local: localMeta[id] ?? .init(), isOwned: l.isOwned)
+                            local: localMeta[id] ?? .init(), isOwned: l.isOwned, ownerName: l.owner)
     }
 
     /// Which names are packages (finding 257). The system keeps a package as one document, so what is in

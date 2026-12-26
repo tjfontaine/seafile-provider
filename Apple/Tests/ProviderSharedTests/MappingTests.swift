@@ -49,6 +49,48 @@ import Testing
         }
     }
 
+    @Test func sharedLibraryIndicators() {
+        let repo = RepoID("0f0e0d0c-0b0a-4908-8706-050403020100")!
+        let t = Date(timeIntervalSince1970: 1_797_548_640)
+        let owned = FileProviderItem(ProviderItem(
+            id: .library(repo), parent: .root, filename: "Personal", kind: .library, size: 0, mtime: t,
+            contentVersion: Data(), metadataVersion: Data(), readOnly: false, pinned: false, hasLocalChanges: false,
+            repo: repo, path: "/", fileID: nil, isOwned: true, ownerName: "Alice Smith"
+        ))
+        #expect(owned.isShared == false)
+        #expect(owned.ownerNameComponents == nil)
+
+        let sharedNamed = FileProviderItem(ProviderItem(
+            id: .library(repo), parent: .root, filename: "Team Docs", kind: .library, size: 0, mtime: t,
+            contentVersion: Data(), metadataVersion: Data(), readOnly: false, pinned: false, hasLocalChanges: false,
+            repo: repo, path: "/", fileID: nil, isOwned: false, ownerName: "Alice Smith"
+        ))
+        #expect(sharedNamed.isShared == true)
+        #expect(sharedNamed.ownerNameComponents != nil)
+        #if !os(Linux)
+        #expect(sharedNamed.ownerNameComponents?.givenName == "Alice")
+        #expect(sharedNamed.ownerNameComponents?.familyName == "Smith")
+        #else
+        #expect(sharedNamed.ownerNameComponents?.nickname == "Alice Smith")
+        #endif
+
+        let sharedEmail = FileProviderItem(ProviderItem(
+            id: .library(repo), parent: .root, filename: "Shared", kind: .library, size: 0, mtime: t,
+            contentVersion: Data(), metadataVersion: Data(), readOnly: true, pinned: false, hasLocalChanges: false,
+            repo: repo, path: "/", fileID: nil, isOwned: false, ownerName: "bob@example.com"
+        ))
+        #expect(sharedEmail.isShared == true)
+        #expect(sharedEmail.ownerNameComponents?.nickname == "bob@example.com")
+
+        let sharedNoOwner = FileProviderItem(ProviderItem(
+            id: .library(repo), parent: .root, filename: "Group", kind: .library, size: 0, mtime: t,
+            contentVersion: Data(), metadataVersion: Data(), readOnly: true, pinned: false, hasLocalChanges: false,
+            repo: repo, path: "/", fileID: nil, isOwned: false, ownerName: "   "
+        ))
+        #expect(sharedNoOwner.isShared == true)
+        #expect(sharedNoOwner.ownerNameComponents == nil)
+    }
+
     #if !os(Linux)
     @Test func errorsMapToFileProviderCodes() {
         let e = ProviderErrorMapping.nsError(SeafileError.unauthorized)

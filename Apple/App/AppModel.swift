@@ -111,7 +111,7 @@ final class AppModel {
             for a in self.accounts where !self.unreachable.contains(a.id) && !self.paused { await DomainController.serverReachable(a, why: "launch") }
             #if os(macOS) || os(iOS)
             let rootCapKey = "SeafileRootCapabilitiesVersion"
-            if UserDefaults.standard.integer(forKey: rootCapKey) < 3, !self.accounts.isEmpty {
+            if UserDefaults.standard.integer(forKey: rootCapKey) < 4, !self.accounts.isEmpty {
                 for a in self.accounts {
                     let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(a.id), displayName: a.displayName)
                     if let mgr = NSFileProviderManager(for: domain) {
@@ -119,7 +119,7 @@ final class AppModel {
                         try? await mgr.signalEnumerator(for: .rootContainer)
                     }
                 }
-                UserDefaults.standard.set(3, forKey: rootCapKey)
+                UserDefaults.standard.set(4, forKey: rootCapKey)
             }
             #endif
             #if os(macOS) || os(Linux)

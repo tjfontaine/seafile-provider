@@ -205,6 +205,8 @@ extension NSFileProviderItemProtocol {
     public var namespacePolicy: NSFileProviderNamespacePolicy? { nil }
     public var isUploaded: Bool? { nil }
     public var isUploading: Bool? { nil }
+    public var isShared: Bool? { nil }
+    public var ownerNameComponents: PersonNameComponents?? { nil }
     public var userInfo: [AnyHashable: Any]?? { nil }
     public var lastUsedDate: Date?? { nil }
     public var tagData: Data?? { nil }
