@@ -75,6 +75,52 @@ import Testing
         #expect(up.shown(serverUnreachable: false, systemPending: 0, now: now).state == .upToDate)
     }
 
+    @Test func deadExtensionPIDClearsStaleInFlightTransfers() throws {
+        let now = Date()
+        let dl = DownloadProgress(files: 2, bytesLeft: 1024)
+        let ghost = StatusSnapshot(accountID: "a", state: .syncing, pendingUploads: 0, activeTransfers: 3,
+                                   updated: now.addingTimeInterval(-5), downloads: dl, pid: Int32.max)
+        // Dead writer clears activeTransfers/downloads immediately without waiting for staleAfter.
+        let cleared = ghost.shown(serverUnreachable: false, systemPending: 0, writerAlive: false, now: now)
+        #expect(cleared.state == .upToDate)
+        #expect(cleared.activeTransfers == 0)
+        #expect(cleared.downloads == nil)
+
+        // With real pendingUploads still in the journal, stale activeTransfers from a dead PID do not inflate the count.
+        var withPending = ghost; withPending.pendingUploads = 2; withPending.activeTransfers = 5
+        let reconciled = withPending.shown(serverUnreachable: false, systemPending: 0, writerAlive: false, now: now)
+        #expect(reconciled.state == .syncing)
+        #expect(reconciled.activeTransfers == 0)
+        #expect(reconciled.pendingUploads == 2)
+        #expect(reconciled.downloads == nil)
+        #expect(reconciled.line(now: now) == "Syncing 2 items")
+
+        // Process liveness helper: nil falls back to true, current PID is alive, invalid/non-existent PIDs are dead.
+        #expect(StatusSnapshot.isProcessAlive(nil))
+        #expect(StatusSnapshot.isProcessAlive(ProcessInfo.processInfo.processIdentifier))
+        #expect(!StatusSnapshot.isProcessAlive(0))
+        #expect(!StatusSnapshot.isProcessAlive(-1))
+        #expect(!StatusSnapshot.isProcessAlive(Int32.max))
+
+        // StatusFile round-trips pid and overwriting on startup/refresh clears stale in-flight counts.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("status-pid-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = StatusFile(directory: dir, accountID: "a")
+        try file.write(ghost)
+        let readStale = try #require(file.read())
+        #expect(readStale.pid == Int32.max)
+        #expect(!StatusSnapshot.isProcessAlive(readStale.pid))
+
+        let livePID = ProcessInfo.processInfo.processIdentifier
+        let fresh = StatusSnapshot(accountID: "a", state: .upToDate, pendingUploads: 0, activeTransfers: 0, updated: now, pid: livePID)
+        try file.write(fresh)
+        let readFresh = try #require(file.read())
+        #expect(readFresh.state == .upToDate)
+        #expect(readFresh.activeTransfers == 0)
+        #expect(readFresh.pid == livePID)
+        #expect(StatusSnapshot.isProcessAlive(readFresh.pid))
+    }
+
     // 204: the journal summary, by state, with redacted errors that leave out the file's name; older status
     // files (no summary) still decode.
     @Test func f204_journalSummary() throws {

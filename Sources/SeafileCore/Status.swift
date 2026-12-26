@@ -118,15 +118,17 @@ public struct StatusSnapshot: Codable, Sendable, Equatable {
     public var lowDiskSpace: Bool?
     /// Downloads refused since Pause began (PausedFetches); nil when none, and in older files.
     public var pausedRefusals: Int?
+    /// Process ID of the extension that wrote this snapshot; nil in older files.
+    public var pid: Int32?
 
     public init(accountID: String, state: State, pendingUploads: Int = 0, activeTransfers: Int = 0, lastSync: Date? = nil,
                 endpoint: String? = nil, path: PathReport? = nil, pushConnected: Bool = false, needsALook: [NeedsALookItem] = [],
                 message: String? = nil, updated: Date = Date(), journal: JournalSummary? = nil, downloads: DownloadProgress? = nil,
-                lowDiskSpace: Bool? = nil, pausedRefusals: Int? = nil) {
+                lowDiskSpace: Bool? = nil, pausedRefusals: Int? = nil, pid: Int32? = nil) {
         self.accountID = accountID; self.state = state; self.pendingUploads = pendingUploads; self.activeTransfers = activeTransfers
         self.lastSync = lastSync; self.endpoint = endpoint; self.path = path; self.pushConnected = pushConnected
         self.needsALook = needsALook; self.message = message; self.updated = updated; self.journal = journal
-        self.downloads = downloads; self.lowDiskSpace = lowDiskSpace; self.pausedRefusals = pausedRefusals
+        self.downloads = downloads; self.lowDiskSpace = lowDiskSpace; self.pausedRefusals = pausedRefusals; self.pid = pid
     }
 
     /// One line for the menu bar, in plain words (finding 106): no route jargon ("direct", "connected");
@@ -220,7 +222,7 @@ extension SyncEngine {
     /// `signedOut`: the extension's AuthGate is closed; the state is then always signedOut, never "Up to
     /// date" (finding 91), and "Sign in again" leads the Needs-a-look list.
     public func statusSnapshot(accountID: String, online: Bool, pushConnected: Bool, path: PathReport?, lastSync: Date?, active: Int,
-                               signedOut: Bool = false) async -> StatusSnapshot {
+                               signedOut: Bool = false, pid: Int32? = nil) async -> StatusSnapshot {
         let all = (try? await store.journal(states: [.pending, .sent, .failed, .cancelled, .conflict])) ?? []
         let open = all.filter { $0.state == .pending || $0.state == .sent }
         let pending = open.count
@@ -246,7 +248,8 @@ extension SyncEngine {
                               message: message,
                               journal: JournalSummary(all, recent: await diagnostics.recent(20, minimum: .warning)),
                               downloads: downloadProgress(), lowDiskSpace: low == nil ? nil : true,
-                              pausedRefusals: paused && pausedRefusals > 0 ? pausedRefusals : nil)
+                              pausedRefusals: paused && pausedRefusals > 0 ? pausedRefusals : nil,
+                              pid: pid)
     }
 
     /// "Can't upload N items (<reason>)" for the refused-here rows (252), nil when there are none.

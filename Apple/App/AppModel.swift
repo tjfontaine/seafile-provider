@@ -441,9 +441,11 @@ final class AppModel {
             let snap = raw ?? (refused ? StatusSnapshot(accountID: a.id, state: .signedOut) : nil)
             let base = snap ?? (paused ? StatusSnapshot(accountID: a.id, state: .paused) : nil)
                 ?? (extensionOff.contains(a.id) ? StatusSnapshot(accountID: a.id, state: .error) : nil)
+            let alive = StatusSnapshot.isProcessAlive(raw?.pid)
             s[a.id] = base?
                 .shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
-                       systemPending: systemPending[a.id], paused: paused, extensionOff: extensionOff.contains(a.id))
+                       systemPending: systemPending[a.id], paused: paused, extensionOff: extensionOff.contains(a.id),
+                       writerAlive: alive)
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -703,7 +705,11 @@ final class AppModel {
         Task { await DomainController.signal(account) }
     }
 
-    func syncNow() { for a in accounts { post(.syncNow, to: a) } }
+    func syncNow() {
+        for a in accounts { post(.syncNow, to: a) }
+        pendingCheckedAt = .distantPast
+        readStatus()
+    }
 
     /// Pause Syncing / Resume Syncing (the menu's footer): no download or upload until Resume, also after
     /// a restart. The flag file is the switch (the extensions read it at every request and every second);

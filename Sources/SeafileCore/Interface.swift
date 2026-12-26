@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 // HIG review findings 100-136: the decisions and words behind the app's interface, kept here so they are
 // tested on Linux. The app and the extensions only show them.
@@ -938,7 +943,8 @@ extension StatusSnapshot {
     /// request, so a "Syncing" with nothing waiting stayed on screen (73 minutes on the Mac); and "Up to
     /// date" ignored what the system had not handed us yet.
     public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil,
-                      systemPending: Int? = nil, paused: Bool = false, extensionOff: Bool = false, now: Date = Date()) -> StatusSnapshot {
+                      systemPending: Int? = nil, paused: Bool = false, extensionOff: Bool = false,
+                      writerAlive: Bool = true, now: Date = Date()) -> StatusSnapshot {
         // the extension is missing or off: nothing syncs, whatever its last status file said
         if extensionOff {
             var s = self; s.state = .error; s.message = ExtensionHealth.statusLine; s.downloads = nil; s.activeTransfers = 0
@@ -953,8 +959,13 @@ extension StatusSnapshot {
         // "Can't reach the server" (nothing is meant to move); signed out still wins
         if paused, s.state != .signedOut { s.state = .paused; s.message = nil; s.downloads = nil; return s }
         let waiting = systemPending ?? 0
-        if s.state == .syncing, s.pendingUploads == 0, waiting == 0, now.timeIntervalSince(s.updated) > Self.staleAfter {
-            s.state = .upToDate; s.activeTransfers = 0 // written while something ran, and nothing is waiting now
+        // If the writer extension process died or the snapshot is stale, its in-flight transfers are gone.
+        if !writerAlive || now.timeIntervalSince(s.updated) > Self.staleAfter {
+            s.activeTransfers = 0
+            s.downloads = nil
+            if s.state == .syncing, s.pendingUploads == 0, waiting == 0 {
+                s.state = .upToDate // written while something ran, and nothing is waiting now
+            }
         }
         if s.state == .upToDate, waiting > 0 { s.state = .syncing }
         // the count is what the system still holds when that is more than our journal has been handed
@@ -963,6 +974,15 @@ extension StatusSnapshot {
         guard serverUnreachable, s.state == .upToDate || s.state == .syncing || s.state == .paused else { return s }
         s.state = .offline
         return s
+    }
+
+    /// Whether the extension process that wrote a status snapshot is still alive.
+    /// Returns `true` when `pid` is nil (older status files without a PID) so callers fall back to `staleAfter`.
+    public static func isProcessAlive(_ pid: Int32?) -> Bool {
+        guard let pid else { return true }
+        guard pid > 0 else { return false }
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
     }
 
     /// How old a "Syncing" with nothing waiting may be before it is taken as over.

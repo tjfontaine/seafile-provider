@@ -209,6 +209,8 @@ actor ExtensionRuntime {
         }
         startBackground(engine, client)
         engineReady = true
+        // Immediately reconcile any stale status file left by a previous/killed extension process.
+        await writeStatus(engine)
         log.info("engine ready for domain \(self.accountID, privacy: .public)")
         return engine
     }
@@ -303,6 +305,8 @@ actor ExtensionRuntime {
 
     /// Catch up with the server before answering a change enumeration, waiting at most `catchUpWait`.
     func catchUp(_ engine: SyncEngine) async {
+        // Pick up any manual commands (e.g. Sync Now) immediately instead of waiting for the 15 s loop.
+        Task { await self.drainInbox(engine) }
         let work = Task { () -> Int in
             do { let n = try await engine.catchUp(); self.noteSynced(); return n } catch { self.noteError(error); return 0 }
         }
@@ -368,7 +372,7 @@ actor ExtensionRuntime {
                               checked: Date())
         }
         let s = await engine.statusSnapshot(accountID: accountID, online: online, pushConnected: pushConnected, path: path, lastSync: lastSync, active: active,
-                                                signedOut: gate.signedOut)
+                                                signedOut: gate.signedOut, pid: ProcessInfo.processInfo.processIdentifier)
         try? AppGroup.status(accountID).write(s)
     }
 
