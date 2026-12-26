@@ -109,6 +109,19 @@ final class AppModel {
             }
             // a pause on serverUnreachable from before this launch is cleared (a trial Mac, 2026-12-20)
             for a in self.accounts where !self.unreachable.contains(a.id) && !self.paused { await DomainController.serverReachable(a, why: "launch") }
+            #if os(macOS) || os(iOS)
+            let rootCapKey = "SeafileRootCapabilitiesVersion"
+            if UserDefaults.standard.integer(forKey: rootCapKey) < 2, !self.accounts.isEmpty {
+                for a in self.accounts {
+                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(a.id.rawValue), displayName: a.displayName)
+                    if let mgr = NSFileProviderManager(for: domain) {
+                        try? await mgr.reimportItems(below: .rootContainer)
+                        try? await mgr.signalEnumerator(for: .rootContainer)
+                    }
+                }
+                UserDefaults.standard.set(2, forKey: rootCapKey)
+            }
+            #endif
             #if os(macOS) || os(Linux)
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110);
