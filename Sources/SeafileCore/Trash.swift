@@ -119,7 +119,7 @@ extension SyncEngine {
     /// Move to Trash: deletes on the server (into the library trash) and keeps a record. Returns the item
     /// as it now is, in the trash container. A delete the server refused (changed since) throws.
     public func trash(_ id: ItemID, baseContentVersion: Data? = nil) async throws -> ProviderItem {
-        if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
+        if let repo = id.libraryRepo { return try await deleteLibrary(repo) }
         try await holdDeleteIfUnproven(id) // 269c
         let r = try record(id)
         var t = TrashRecord(id: id, repo: r.repo, path: r.path, isDirectory: r.entry.isDirectory, size: r.entry.size,

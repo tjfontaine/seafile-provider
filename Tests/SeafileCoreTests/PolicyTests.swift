@@ -24,12 +24,15 @@ import Synchronization
     }
 
     @Test func capabilitiesAndContentPolicy() {
-        #expect(Self.item(.library).capabilities == [.read, .enumerate, .addSubItems, .rename, .evict])
+        #expect(Self.item(.library).capabilities == [.read, .enumerate, .addSubItems, .rename, .trash, .delete, .evict])
         #expect(!Self.item(.library, isOwned: false).capabilities.contains(.rename))
+        #expect(!Self.item(.library, isOwned: false).capabilities.contains(.trash))
+        #expect(!Self.item(.library, isOwned: false).capabilities.contains(.delete))
         #expect(Self.item(.library, isOwned: false).capabilities == [.read, .enumerate, .addSubItems, .evict])
         #expect(!Self.item(.library, readOnly: true).capabilities.contains(.rename))
+        #expect(!Self.item(.library, readOnly: true).capabilities.contains(.trash))
+        #expect(!Self.item(.library, readOnly: true).capabilities.contains(.delete))
         #expect(Self.item(.library, readOnly: true).capabilities == [.read, .enumerate, .evict])
-        #expect(!Self.item(.library).capabilities.contains(.delete))
         #expect(Self.item(.folder, readOnly: true).capabilities == [.read, .enumerate, .evict])
         #expect(Self.item(.file).capabilities.isSuperset(of: [.read, .write, .rename, .reparent, .delete, .evict]))
         #expect(!Self.item(.file, pinned: true).capabilities.contains(.evict))

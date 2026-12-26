@@ -168,11 +168,13 @@ import FoundationNetworking
         #expect(ProviderContainers.answer(for: .trash) == .items(.trash))
         #expect(ProviderContainers.answer(for: .root) == .items(.root))
         #expect(ProviderContainers.syncsTrash == true)
-        func item(_ kind: ProviderItem.Kind, parent: ItemID = .root, readOnly: Bool = false) -> ProviderItem {
+        func item(_ kind: ProviderItem.Kind, parent: ItemID = .root, readOnly: Bool = false, isOwned: Bool = true) -> ProviderItem {
             ProviderItem(id: .mint(), parent: parent, filename: "x", kind: kind, size: 0, mtime: Date(), contentVersion: Data(),
-                         metadataVersion: Data(), readOnly: readOnly, pinned: false, hasLocalChanges: false, repo: repo, path: "/x", fileID: nil)
+                         metadataVersion: Data(), readOnly: readOnly, pinned: false, hasLocalChanges: false, repo: repo, path: "/x", fileID: nil, isOwned: isOwned)
         }
-        #expect(!item(.library).capabilities.contains(.trash))
+        #expect(item(.library).capabilities.contains(.trash))
+        #expect(!item(.library, isOwned: false).capabilities.contains(.trash))
+        #expect(!item(.library, readOnly: true).capabilities.contains(.trash))
         #expect(item(.folder).capabilities.contains(.trash) && item(.file).capabilities.contains(.trash))
         #expect(!item(.file, readOnly: true).capabilities.contains(.trash))
         let inTrash = item(.file, parent: .trash).capabilities

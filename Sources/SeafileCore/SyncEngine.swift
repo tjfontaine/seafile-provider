@@ -1879,6 +1879,9 @@ public actor SyncEngine {
         // paused: renames, moves and deletes still go (no bulk data; an error here would hold every read, 081c225)
         var heldEdit: String?
         if let repo = id.libraryRepo {
+            if toParent == .trash {
+                return try await deleteLibrary(repo)
+            }
             return try await renameLibrary(repo, toParent: toParent, newName: newName)
         }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
@@ -2003,6 +2006,29 @@ public actor SyncEngine {
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 
+    /// Soft-deletes an owned writable library into Seafile's 30-day Deleted Libraries trash
+    /// (`DELETE /api2/repos/<id>/`), removes it from local state, and signals changes.
+    /// Shared/group and read-only libraries are rejected.
+    func deleteLibrary(_ repo: RepoID) async throws -> ProviderItem {
+        let id = ItemID.library(repo)
+        guard let lib = libraries[repo] else { throw EngineError.noSuchItem(id) }
+        guard lib.isOwned else { throw EngineError.notAllowed("\(lib.name) is shared with you and cannot be deleted") }
+        guard !isReadOnly(lib) else { throw EngineError.notAllowed("\(lib.name) is read-only") }
+        var snapshot = libraryItem(lib)
+        snapshot.parent = .trash
+        try await client.deleteLibrary(repo)
+        map.removeLibrary(repo)
+        try? await store.setAnchor(repo, nil)
+        try await persist(extra: [id])
+        libraries[repo] = nil
+        missingSince[repo] = nil
+        try await store.saveLibraries(Array(libraries.values))
+        await diagnostics.log(.info, "write", "deleted library \(lib.name) (\(repo.value))",
+                              public: "deleted library \(repo.value)")
+        onChange?()
+        return snapshot
+    }
+
     /// A move into another library: Seafile moves it server-side (sync-batch-move), then renames it if the
     /// name changed. The item and everything below it keep their ids (review finding 42). A lost answer is
     /// settled by looking: gone from the source and present at the target means it happened.
@@ -2050,7 +2076,10 @@ public actor SyncEngine {
     public func delete(_ id: ItemID, baseContentVersion: Data?, recursive: Bool = true) async throws -> Bool {
         // paused: renames, moves and deletes still go (no bulk data; an error here would hold every read, 081c225)
         await clearRefusals([id.raw])
-        if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are deleted in the web UI") }
+        if let repo = id.libraryRepo {
+            _ = try await deleteLibrary(repo)
+            return true
+        }
         // deleting from Finder's Trash forgets our record; the server's trash keeps its copy (finding 151)
         if isTrashed(id) { try await removeFromTrash(id); return true }
         // inside a trashed folder (finding 171): it goes with the folder; the server's trash keeps it

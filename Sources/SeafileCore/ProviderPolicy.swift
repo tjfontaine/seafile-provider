@@ -132,9 +132,10 @@ extension ProviderItem {
         let evict: ItemCapabilities = pinned ? [] : [.evict]
         switch kind {
         case .library:
-            // Owned writable libraries can be renamed from Finder; shared/group and read-only ones cannot.
+            // Owned writable libraries can be renamed, trashed, and deleted from Finder;
+            // shared/group and read-only ones cannot.
             var base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems]
-            if !readOnly && isOwned { base.insert(.rename) }
+            if !readOnly && isOwned { base.formUnion([.rename, .trash, .delete]) }
             return base.union(evict)
         case .folder:
             let base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems, .rename, .reparent, .trash, .delete]

@@ -320,6 +320,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if refused { rt.log.notice("move to trash refused: \(id.raw, privacy: .public) answered in its folder") }
                 done.value(FileProviderItem(current), [], refused && current.contentVersion != base, nil)
                 rt.signalWorkingSetSoon()
+                if id.libraryRepo != nil { await rt.signalRootContainer() }
             } catch {
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
             }
@@ -365,6 +366,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 // Refused (the server copy changed, or a library): the system brings the item back.
                 done.value(deleted ? nil : NSFileProviderError(.deletionRejected) as NSError)
                 rt.signalWorkingSetSoon()
+                if deleted, id.libraryRepo != nil { await rt.signalRootContainer() }
             } catch {
                 if case .notAllowed = ProviderErrors.classify(error) { done.value(NSFileProviderError(.deletionRejected) as NSError) }
                 else { done.value(ProviderErrorMapping.nsError(error)) }

@@ -292,6 +292,140 @@ import Testing
         #expect(transport.renameRequests.withLock { $0 }.count == 1)
     }
 
+    @Test func ownedLibraryDeleteLifecycleAndEdgeCases() async throws {
+        let newID = RepoID("44444444-5555-6666-7777-888888888888")!
+        let newID2 = RepoID("44444444-5555-6666-7777-888888888889")!
+        let sharedID = RepoID("55555555-6666-7777-8888-999999999999")!
+        let roID = RepoID("66666666-7777-8888-9999-aaaaaaaaaaaa")!
+
+        final class DeleteTransport: HTTPTransport, Sendable {
+            let newID: RepoID
+            let newID2: RepoID
+            let sharedID: RepoID
+            let roID: RepoID
+            let createdCount = Mutex<Int>(0)
+            let ownedLibs = Mutex<[RepoID: String]>([:])
+            let deleteRequests = Mutex<[(method: String, path: String)]>([])
+
+            init(newID: RepoID, newID2: RepoID, sharedID: RepoID, roID: RepoID) {
+                self.newID = newID; self.newID2 = newID2; self.sharedID = sharedID; self.roID = roID
+            }
+
+            func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+                let p = request.url.path.hasSuffix("/") ? String(request.url.path.dropLast()) : request.url.path
+                if request.method == "GET", p.hasSuffix("/api2/ping") {
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("\"pong\"".utf8))
+                }
+                if request.method == "GET", p.hasSuffix("/api2/server-info") {
+                    let json = try JSONSerialization.data(withJSONObject: ["version": "13.0.0"])
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                if request.method == "POST", p.hasSuffix("/api2/repos") {
+                    let body = String(data: request.body ?? Data(), encoding: .utf8) ?? ""
+                    let name = URLComponents(string: "https://x?\(body)")?.queryItems?.first(where: { $0.name == "name" })?.value ?? "untitled folder"
+                    let id = createdCount.withLock { c -> RepoID in
+                        c += 1
+                        return c == 1 ? newID : newID2
+                    }
+                    ownedLibs.withLock { $0[id] = name }
+                    let json = try JSONSerialization.data(withJSONObject: ["repo_id": id.value])
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                if request.method == "POST", p.contains("/api2/repos/") {
+                    let body = String(data: request.body ?? Data(), encoding: .utf8) ?? ""
+                    if let renamed = URLComponents(string: "https://x?\(body)")?.queryItems?.first(where: { $0.name == "repo_name" })?.value {
+                        for id in [newID, newID2] where p.hasSuffix("/api2/repos/\(id.value)") {
+                            ownedLibs.withLock { $0[id] = renamed }
+                        }
+                    }
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("\"success\"".utf8))
+                }
+                if request.method == "DELETE", p.contains("/api2/repos/") {
+                    deleteRequests.withLock { $0.append((request.method, request.url.absoluteString)) }
+                    for id in [newID, newID2] where p.hasSuffix("/api2/repos/\(id.value)") {
+                        ownedLibs.withLock { $0[id] = nil }
+                    }
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("\"success\"".utf8))
+                }
+                if request.method == "GET", p.hasSuffix("/api2/repos") {
+                    var list: [[String: Any]] = [
+                        ["id": sharedID.value, "name": "Shared Lib", "type": "srepo", "permission": "rw", "encrypted": false],
+                        ["id": roID.value, "name": "Read Only Lib", "type": "repo", "permission": "r", "encrypted": false],
+                    ]
+                    for (id, name) in ownedLibs.withLock({ $0 }) {
+                        list.append(["id": id.value, "name": name, "type": "repo", "permission": "rw", "encrypted": false])
+                    }
+                    let json = try JSONSerialization.data(withJSONObject: list)
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                return HTTPResponse(status: 404, headers: [:], body: Data())
+            }
+        }
+
+        let transport = DeleteTransport(newID: newID, newID2: newID2, sharedID: sharedID, roID: roID)
+        let client = SeafileClient(endpoints: EndpointSelector(candidates: [URL(string: "https://example.invalid")!], transport: transport),
+                                   transport: transport, accountToken: "tok")
+        let store = try StateStore(path: nil)
+        let engine = try await SyncEngine(client: client, store: store, deviceName: "TestMac")
+        let changedCount = Mutex<Int>(0)
+        await engine.setOnChange { changedCount.withLock { $0 += 1 } }
+        _ = try await engine.refreshLibraries()
+
+        // Capabilities: shared and read-only libraries must NOT have .delete or .trash.
+        let sharedItem = try #require(await engine.item(.library(sharedID)))
+        #expect(!sharedItem.capabilities.contains(.delete))
+        #expect(!sharedItem.capabilities.contains(.trash))
+        let roItem = try #require(await engine.item(.library(roID)))
+        #expect(!roItem.capabilities.contains(.delete))
+        #expect(!roItem.capabilities.contains(.trash))
+
+        // Full Finder lifecycle: create("untitled folder") -> rename("A Whole New Library") -> Move to Trash.
+        let created = try await engine.create(in: .root, name: "untitled folder", isDirectory: true, stagedFile: nil, mtime: nil)
+        #expect(created.id == .library(newID))
+        #expect(created.capabilities.contains(.delete))
+        #expect(created.capabilities.contains(.trash))
+
+        let renamed = try await engine.move(created.id, toParent: .root, newName: "A Whole New Library")
+        #expect(renamed.filename == "A Whole New Library")
+
+        let beforeDeleteChanges = changedCount.withLock { $0 }
+        let trashed = try await engine.move(renamed.id, toParent: .trash, newName: renamed.filename)
+        #expect(trashed.id == .library(newID))
+        #expect(trashed.parent == .trash)
+        #expect(await engine.item(.library(newID)) == nil)
+        #expect(try await engine.children(of: .root).contains { $0.id == .library(newID) } == false)
+        #expect(changedCount.withLock { $0 } > beforeDeleteChanges)
+
+        // Direct delete (iOS Files / Delete Immediately) on a second created library.
+        let created2 = try await engine.create(in: .root, name: "Temporary Library", isDirectory: true, stagedFile: nil, mtime: nil)
+        #expect(created2.id == .library(newID2))
+        let deleted2 = try await engine.delete(created2.id, baseContentVersion: nil)
+        #expect(deleted2)
+        #expect(await engine.item(.library(newID2)) == nil)
+        #expect(try await engine.children(of: .root).contains { $0.id == .library(newID2) } == false)
+
+        // Verify DELETE /api2/repos/<id>/ was called for both libraries.
+        let reqs = transport.deleteRequests.withLock { $0 }
+        #expect(reqs.count == 2)
+        #expect(reqs[0].method == "DELETE" && reqs[0].path.hasSuffix("/api2/repos/\(newID.value)/"))
+        #expect(reqs[1].method == "DELETE" && reqs[1].path.hasSuffix("/api2/repos/\(newID2.value)/"))
+
+        // Deleting or trashing a shared or read-only library is rejected cleanly, with no HTTP DELETE sent.
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.delete(.library(sharedID), baseContentVersion: nil)
+        }
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.move(.library(sharedID), toParent: .trash, newName: "Shared Lib")
+        }
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.delete(.library(roID), baseContentVersion: nil)
+        }
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.move(.library(roID), toParent: .trash, newName: "Read Only Lib")
+        }
+        #expect(transport.deleteRequests.withLock { $0 }.count == 2)
+    }
+
     // 207: polls that fail back off.
     @Test func f207_pollBackoff() {
         let i = Duration.seconds(30)
