@@ -407,7 +407,8 @@ final class RootItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     var contentType: UTType { .folder }
     // root allows adding sub-items: creating a folder at root creates a new Seafile library
     var capabilities: NSFileProviderItemCapabilities { RootContainer.capabilities.fileProvider }
-    var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8)) }
+    var fileSystemFlags: NSFileProviderFileSystemFlags { [.userReadable, .userWritable, .userExecutable] }
+    var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root-v2".utf8)) }
 }
 
 /// Finder's Trash for this domain, asked for by identifier like the root (finding 160).
