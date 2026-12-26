@@ -464,7 +464,19 @@ final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchec
     private var finished: Int?? = nil
     private var waiter: CheckedContinuation<Int?, Never>?
 
-    func didEnumerate(_ updatedItems: [NSFileProviderItem]) { lock.lock(); count += updatedItems.count; lock.unlock() }
+    func didEnumerate(_ updatedItems: [NSFileProviderItem]) {
+        // Items parked with NSFileProviderError.cannotSynchronize (e.g. keptLocal ignored files)
+        // stay in the OS pending set permanently and are never going to upload.
+        let active = updatedItems.filter { item in
+            if let err = item.uploadingError as? NSError,
+               err.domain == NSFileProviderErrorDomain,
+               err.code == NSFileProviderError.cannotSynchronize.rawValue {
+                return false
+            }
+            return true
+        }
+        lock.lock(); count += active.count; lock.unlock()
+    }
     func finishEnumerating(upTo nextPage: NSFileProviderPage?) { end(count) } // one page is enough to know "some"
     func finishEnumeratingWithError(_ error: any Error) { end(nil) }
 
