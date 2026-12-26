@@ -60,6 +60,12 @@ actor ExtensionRuntime {
         try? await m?.signalEnumerator(for: .trashContainer)
     }
 
+    /// Tells the system the domain root's children changed (e.g. after creating a library at root).
+    nonisolated func signalRootContainer() async {
+        let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))
+        try? await m?.signalEnumerator(for: .rootContainer)
+    }
+
     /// Tells the system an error it was given is resolved, so it retries what failed with it (Apple:
     /// signalErrorResolved). Logged publicly.
     nonisolated func signalResolved(_ error: NSError) async {

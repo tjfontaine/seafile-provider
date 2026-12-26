@@ -1529,13 +1529,27 @@ public actor SyncEngine {
             }
         }
         if parent == .root {
-            // a library of that name is already there (a re-import, finding 82, or a replay): merge into it,
-            // as a folder create does, never a second library of the same name
-            if isDirectory, let lib = visibleLibraries.first(where: { nfc($0.name) == nfc(name) }), let i = item(.library(lib.id)) { return i }
-            // Nothing new is made at the top level (finding 205): a folder there became a library the person
-            // could neither rename nor delete from Finder, and a file failed quietly. Libraries are created
-            // in the app; the root no longer allows adding (RootContainer.capabilities).
-            await diagnostics.log(.info, "write", "refused at the top level: \(isDirectory ? "folder" : "file")")
+            if isDirectory, stagedFile == nil {
+                // a library of that name is already there (a re-import, finding 82, or a replay): merge into it,
+                // as a folder create does, never a second library of the same name
+                if let lib = visibleLibraries.first(where: { nfc($0.name) == nfc(name) }), let i = item(.library(lib.id)) { return i }
+                // A new folder at the domain root creates a new Seafile library.
+                let repoID = try await client.createLibrary(name: name)
+                _ = try? await refreshLibraries()
+                if libraries[repoID] == nil {
+                    let lib = Library(id: repoID, name: name, type: "repo", permission: "rw", encrypted: false,
+                                      mtime: Int64(Date().timeIntervalSince1970))
+                    libraries[repoID] = lib
+                    try? await store.saveLibraries(Array(libraries.values))
+                    try? await store.logChanges([.library(repoID)])
+                    onChange?()
+                }
+                await diagnostics.log(.info, "write", "created library at the top level: \(name) (\(repoID.value))")
+                guard let created = item(.library(repoID)) else { throw EngineError.noSuchItem(.library(repoID)) }
+                return created
+            }
+            // Loose files (or packages with contents) are refused at the top level: only libraries live here.
+            await diagnostics.log(.info, "write", "refused at the top level: file")
             // the row's Show in Finder asks for the system's own identifier (the template)
             await noteRefusal(Refusal(key: refusalKey, why: .topLevel, library: "", path: "/\(name)", itemID: template))
             throw EngineError.notAllowed(RootContainer.addRefusal)

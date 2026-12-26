@@ -37,13 +37,13 @@ struct Round2MacDScratchTests {
         try await R.withEngine("f252") { env in
             let e = env.engine
             await #expect(throws: EngineError.self) {
-                _ = try await e.create(in: .root, name: "Loose", isDirectory: true, stagedFile: nil, mtime: nil, template: "tmpl-root")
+                _ = try await e.create(in: .root, name: "Loose.txt", isDirectory: false, stagedFile: nil, mtime: nil, template: "tmpl-root")
             }
             await #expect(throws: EngineError.self) { // the system's retry: still one row
-                _ = try await e.create(in: .root, name: "Loose", isDirectory: true, stagedFile: nil, mtime: nil, template: "tmpl-root")
+                _ = try await e.create(in: .root, name: "Loose.txt", isDirectory: false, stagedFile: nil, mtime: nil, template: "tmpl-root")
             }
             var look = try await e.needsALook().filter { $0.kind == .refusedHere }
-            #expect(look.count == 1 && look.first?.path == "/Loose" && look.first?.itemID == "tmpl-root")
+            #expect(look.count == 1 && look.first?.path == "/Loose.txt" && look.first?.itemID == "tmpl-root")
             #expect(look.first?.headline.contains("only libraries can be at the top level") == true)
             var snap = await e.statusSnapshot(accountID: "a", online: true, pushConnected: false, path: nil, lastSync: Date(), active: 0)
             #expect(snap.state == .error && snap.message == "Can't upload 1 item (only libraries can be at the top level)")

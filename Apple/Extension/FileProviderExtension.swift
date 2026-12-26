@@ -233,6 +233,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 done.value(FileProviderItem(await engine.item(item.id) ?? item), [], false, nil)
                 rt.log.notice("create answered: template \(template, privacy: .public) is \(item.id.raw, privacy: .public)\(item.hasLocalChanges ? " (upload continues in the background)" : "", privacy: .public)")
                 rt.signalWorkingSetSoon()
+                if parent == .root { await rt.signalRootContainer() }
             } catch {
                 rt.log.notice("create answered with an error: template \(template, privacy: .public) \(Redact.code(error), privacy: .public)")
                 done.value(nil, [], false, ProviderErrorMapping.nsError(error))
@@ -404,7 +405,7 @@ final class RootItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     var parentItemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
     var filename: String { "Seafile" }
     var contentType: UTType { .folder }
-    // no adding at the root (finding 205): a folder made there became a library Finder could not rename
+    // root allows adding sub-items: creating a folder at root creates a new Seafile library
     var capabilities: NSFileProviderItemCapabilities { RootContainer.capabilities.fileProvider }
     var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8)) }
 }

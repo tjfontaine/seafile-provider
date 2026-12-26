@@ -17,6 +17,9 @@ import Testing
         #expect(c.contains(.allowsReading) && c.contains(.allowsWriting) && c.contains(.allowsRenaming))
         #expect(c.contains(.allowsReparenting) && c.contains(.allowsDeleting))
         #expect(!ItemCapabilities([.read]).fileProvider.contains(.allowsDeleting))
+        #expect(RootContainer.capabilities.fileProvider.contains(.allowsAddingSubItems))
+        #expect(RootContainer.capabilities.fileProvider.contains(.allowsReading))
+        #expect(RootContainer.capabilities.fileProvider.contains(.allowsContentEnumerating))
         // allowsEvicting is deprecated but still checked by evictItem and Finder's Remove Download (the
         // incident on a trial Mac): set for .evict by its value, 1 << 6, and only for it
         #expect(c.rawValue & (1 << 6) != 0)

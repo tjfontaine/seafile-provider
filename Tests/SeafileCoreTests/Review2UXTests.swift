@@ -105,14 +105,72 @@ import Testing
         #expect(try dec.decode(StatusSnapshot.self, from: JSONSerialization.data(withJSONObject: plain)).journal == nil)
     }
 
-    // 205: nothing can be added at the root; new libraries are named in the app.
-    @Test func f205_rootAddsNothing() {
-        #expect(!RootContainer.capabilities.contains(.addSubItems))
+    // Root container allows adding sub-items (creating a folder at root creates a new Seafile library);
+    // loose files at root are still refused.
+    @Test func f205_rootAllowsAddingSubItems() {
+        #expect(RootContainer.capabilities.contains(.addSubItems))
         #expect(RootContainer.capabilities.contains(.read) && RootContainer.capabilities.contains(.enumerate))
         #expect(SettingsText.newLibraryProblem("  ", existing: []) != nil)
         #expect(SettingsText.newLibraryProblem("a/b", existing: []) != nil)
         #expect(SettingsText.newLibraryProblem("Photos", existing: ["photos"]) != nil)
         #expect(SettingsText.newLibraryProblem("Photos 2", existing: ["Photos"]) == nil)
+    }
+
+    @Test func rootFolderCreateCallsCreateLibraryAndRejectsFiles() async throws {
+        let newID = RepoID("11111111-2222-3333-4444-555555555555")!
+        final class StubTransport: HTTPTransport, Sendable {
+            let newID: RepoID
+            let createdNames = Mutex<[String]>([])
+            init(newID: RepoID) { self.newID = newID }
+            func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+                let p = request.url.path.hasSuffix("/") ? String(request.url.path.dropLast()) : request.url.path
+                if request.method == "GET", p.hasSuffix("/api2/ping") {
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("\"pong\"".utf8))
+                }
+                if request.method == "POST", p.hasSuffix("/api2/repos") {
+                    let body = String(data: request.body ?? Data(), encoding: .utf8) ?? ""
+                    createdNames.withLock { $0.append(body) }
+                    let json = try JSONSerialization.data(withJSONObject: ["repo_id": newID.value])
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                if request.method == "GET", p.hasSuffix("/api2/repos") {
+                    let created = createdNames.withLock { !$0.isEmpty }
+                    let list: [[String: Any]] = created ? [[
+                        "id": newID.value,
+                        "name": "Projects",
+                        "type": "repo",
+                        "permission": "rw",
+                        "encrypted": false,
+                    ]] : []
+                    let json = try JSONSerialization.data(withJSONObject: list)
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                if request.method == "GET", p.hasSuffix("/api2/server-info") {
+                    let json = try JSONSerialization.data(withJSONObject: ["version": "13.0.0"])
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                return HTTPResponse(status: 404, headers: [:], body: Data())
+            }
+        }
+        let transport = StubTransport(newID: newID)
+        let client = SeafileClient(endpoints: EndpointSelector(candidates: [URL(string: "https://example.invalid")!], transport: transport),
+                                   transport: transport, accountToken: "tok")
+        let store = try StateStore(path: nil)
+        let engine = try await SyncEngine(client: client, store: store, deviceName: "TestMac")
+
+        let item = try await engine.create(in: .root, name: "Projects", isDirectory: true, stagedFile: nil, mtime: nil)
+        #expect(item.id == .library(newID))
+        #expect(item.parent == .root)
+        #expect(item.filename == "Projects")
+        #expect(item.isDirectory)
+        #expect(item.capabilities.contains(.addSubItems))
+        let posts = transport.createdNames.withLock { $0 }
+        #expect(posts.count == 1 && posts[0].contains("name=Projects"))
+
+        // Non-folder file at root is still rejected.
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.create(in: .root, name: "loose.txt", isDirectory: false, stagedFile: nil, mtime: nil)
+        }
     }
 
     // 207: polls that fail back off.
