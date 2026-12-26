@@ -173,6 +173,125 @@ import Testing
         }
     }
 
+    @Test func ownedLibraryRenameAndEdgeCases() async throws {
+        let newID = RepoID("11111111-2222-3333-4444-555555555556")!
+        let sharedID = RepoID("22222222-3333-4444-5555-666666666666")!
+        let roID = RepoID("33333333-4444-5555-6666-777777777777")!
+
+        struct RecordedRequest: Sendable {
+            let method: String
+            let url: URL
+            let body: String
+        }
+
+        final class RenameTransport: HTTPTransport, Sendable {
+            let newID: RepoID
+            let sharedID: RepoID
+            let roID: RepoID
+            let libraryName = Mutex<String?>(nil)
+            let renameRequests = Mutex<[RecordedRequest]>([])
+
+            init(newID: RepoID, sharedID: RepoID, roID: RepoID) {
+                self.newID = newID; self.sharedID = sharedID; self.roID = roID
+            }
+
+            func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+                let p = request.url.path.hasSuffix("/") ? String(request.url.path.dropLast()) : request.url.path
+                if request.method == "GET", p.hasSuffix("/api2/ping") {
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("\"pong\"".utf8))
+                }
+                if request.method == "GET", p.hasSuffix("/api2/server-info") {
+                    let json = try JSONSerialization.data(withJSONObject: ["version": "13.0.0"])
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                if request.method == "POST", p.hasSuffix("/api2/repos") {
+                    let body = String(data: request.body ?? Data(), encoding: .utf8) ?? ""
+                    let name = URLComponents(string: "https://x?\(body)")?.queryItems?.first(where: { $0.name == "name" })?.value ?? "untitled folder"
+                    libraryName.withLock { $0 = name }
+                    let json = try JSONSerialization.data(withJSONObject: ["repo_id": newID.value])
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                if request.method == "POST", p.hasSuffix("/api2/repos/\(newID.value)") {
+                    let body = String(data: request.body ?? Data(), encoding: .utf8) ?? ""
+                    renameRequests.withLock { $0.append(RecordedRequest(method: request.method, url: request.url, body: body)) }
+                    if let renamed = URLComponents(string: "https://x?\(body)")?.queryItems?.first(where: { $0.name == "repo_name" })?.value {
+                        libraryName.withLock { $0 = renamed }
+                    }
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: Data("\"success\"".utf8))
+                }
+                if request.method == "GET", p.hasSuffix("/api2/repos") {
+                    var list: [[String: Any]] = [
+                        ["id": sharedID.value, "name": "Shared Lib", "type": "srepo", "permission": "rw", "encrypted": false],
+                        ["id": roID.value, "name": "Read Only Lib", "type": "repo", "permission": "r", "encrypted": false],
+                    ]
+                    if let name = libraryName.withLock({ $0 }) {
+                        list.append(["id": newID.value, "name": name, "type": "repo", "permission": "rw", "encrypted": false])
+                    }
+                    let json = try JSONSerialization.data(withJSONObject: list)
+                    return HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: json)
+                }
+                return HTTPResponse(status: 404, headers: [:], body: Data())
+            }
+        }
+
+        let transport = RenameTransport(newID: newID, sharedID: sharedID, roID: roID)
+        let client = SeafileClient(endpoints: EndpointSelector(candidates: [URL(string: "https://example.invalid")!], transport: transport),
+                                   transport: transport, accountToken: "tok")
+        let store = try StateStore(path: nil)
+        let engine = try await SyncEngine(client: client, store: store, deviceName: "TestMac")
+        _ = try await engine.refreshLibraries()
+
+        // Capabilities: shared and read-only libraries must NOT have .rename.
+        let sharedItem = try #require(await engine.item(.library(sharedID)))
+        #expect(!sharedItem.capabilities.contains(.rename))
+        let roItem = try #require(await engine.item(.library(roID)))
+        #expect(!roItem.capabilities.contains(.rename))
+
+        // Finder's exact sequence: New Folder ("untitled folder") -> rename to "A Whole New Library".
+        let created = try await engine.create(in: .root, name: "untitled folder", isDirectory: true, stagedFile: nil, mtime: nil)
+        #expect(created.id == .library(newID))
+        #expect(created.filename == "untitled folder")
+        #expect(created.capabilities.contains(.rename))
+
+        let renamed = try await engine.move(created.id, toParent: .root, newName: "A Whole New Library")
+        #expect(renamed.id == .library(newID))
+        #expect(renamed.parent == .root)
+        #expect(renamed.filename == "A Whole New Library")
+        #expect(await engine.item(.library(newID))?.filename == "A Whole New Library")
+
+        // Verify SeafileClient.renameLibrary request URL (?op=rename) and repo_name form encoding.
+        let reqs = transport.renameRequests.withLock { $0 }
+        #expect(reqs.count == 1)
+        #expect(reqs[0].method == "POST")
+        #expect(reqs[0].url.absoluteString.contains("/api2/repos/\(newID.value)/?op=rename"))
+        #expect(URLComponents(url: reqs[0].url, resolvingAgainstBaseURL: false)?.queryItems?.contains(.init(name: "op", value: "rename")) == true)
+        #expect(reqs[0].body == "repo_name=A%20Whole%20New%20Library")
+
+        // Shared library rename is rejected.
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.move(.library(sharedID), toParent: .root, newName: "Hijacked")
+        }
+
+        // Read-only library rename is rejected.
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.move(.library(roID), toParent: .root, newName: "Hijacked RO")
+        }
+
+        // Reparenting a library into another folder is rejected.
+        await #expect(throws: EngineError.self) {
+            _ = try await engine.move(.library(newID), toParent: .library(sharedID), newName: "A Whole New Library")
+        }
+
+        // Blank and slash names are rejected.
+        for bad in ["", "   ", "a/b", "a\\b", ".", ".."] {
+            await #expect(throws: EngineError.self) {
+                _ = try await engine.move(.library(newID), toParent: .root, newName: bad)
+            }
+        }
+        // No extra rename requests were sent for rejected calls.
+        #expect(transport.renameRequests.withLock { $0 }.count == 1)
+    }
+
     // 207: polls that fail back off.
     @Test func f207_pollBackoff() {
         let i = Duration.seconds(30)

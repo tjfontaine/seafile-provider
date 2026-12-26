@@ -41,6 +41,12 @@ extension SeafileClient {
         return id
     }
 
+    /// Renames an owned library via `POST /api2/repos/<id>/?op=rename`.
+    public func renameLibrary(_ repo: RepoID, name: String) async throws {
+        _ = try await send("api2/repos/\(repo.value)/", method: "POST", query: [.init(name: "op", value: "rename")],
+                           headers: Self.formHeaders, body: form([("repo_name", name)]), idempotent: false)
+    }
+
     /// Deletes a whole library (it goes to the server's library trash). Only used by tests and by an
     /// explicit person action in the app.
     public func deleteLibrary(_ repo: RepoID) async throws {

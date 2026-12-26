@@ -20,6 +20,7 @@ public struct ProviderItem: Sendable, Equatable {
     public var contentVersion: Data
     public var metadataVersion: Data
     public var readOnly: Bool
+    public var isOwned: Bool = true     // for libraries: owned ("repo") vs shared/group ("srepo"/"grepo")
     public var pinned: Bool             // "Keep on this Mac" (contentPolicy downloadEagerlyAndKeepDownloaded)
     public var hasLocalChanges: Bool    // in the journal, not yet on the server
     public var repo: RepoID?
@@ -42,10 +43,11 @@ public struct ProviderItem: Sendable, Equatable {
 
     public init(id: ItemID, parent: ItemID, filename: String, kind: Kind, size: Int64, mtime: Date,
                 contentVersion: Data, metadataVersion: Data, readOnly: Bool, pinned: Bool, hasLocalChanges: Bool,
-                repo: RepoID?, path: String, fileID: ObjectID?, local: StateStore.LocalMetadata = .init()) {
+                repo: RepoID?, path: String, fileID: ObjectID?, local: StateStore.LocalMetadata = .init(),
+                isOwned: Bool = true) {
         self.id = id; self.parent = parent; self.filename = filename; self.kind = kind; self.size = size
         self.mtime = mtime; self.contentVersion = contentVersion; self.metadataVersion = metadataVersion
-        self.readOnly = readOnly; self.pinned = pinned; self.hasLocalChanges = hasLocalChanges
+        self.readOnly = readOnly; self.isOwned = isOwned; self.pinned = pinned; self.hasLocalChanges = hasLocalChanges
         self.repo = repo; self.path = path; self.fileID = fileID
         tagData = local.tagData; lastUsedDate = local.lastUsedDate; favoriteRank = local.favoriteRank
     }
@@ -282,7 +284,7 @@ public actor SyncEngine {
                             mtime: Date(timeIntervalSince1970: TimeInterval(l.mtime ?? Int64(Date().timeIntervalSince1970))),
                             contentVersion: Data(), metadataVersion: Data(SHA1.digest(Data("\(filename)\u{0}\(l.permission)\u{0}\(l.mtime ?? 0)".utf8))),
                             readOnly: isReadOnly(l), pinned: pins.contains(id), hasLocalChanges: false, repo: l.id, path: "/", fileID: nil,
-                            local: localMeta[id] ?? .init())
+                            local: localMeta[id] ?? .init(), isOwned: l.isOwned)
     }
 
     /// Which names are packages (finding 257). The system keeps a package as one document, so what is in
@@ -1876,7 +1878,9 @@ public actor SyncEngine {
     public func move(_ id: ItemID, toParent: ItemID, newName: String) async throws -> ProviderItem {
         // paused: renames, moves and deletes still go (no bulk data; an error here would hold every read, 081c225)
         var heldEdit: String?
-        if id.libraryRepo != nil { throw EngineError.notAllowed("libraries are renamed in the web UI") }
+        if let repo = id.libraryRepo {
+            return try await renameLibrary(repo, toParent: toParent, newName: newName)
+        }
         if trashKid(id) != nil { throw EngineError.notAllowed(TrashChild.readOnlyReason) } // finding 171
         // P0: an item with a local-only name is never moved or renamed on the server, nor is one renamed to
         // such a name (it would leave Finder and stay on the server)
@@ -1965,6 +1969,37 @@ public actor SyncEngine {
         try await begin(e, keeping: heldEdit.map { [$0] } ?? [])
         _ = try await run(e, mtime: nil)
         if let h = heldEdit { try await followMove(h, id) }
+        return try item(id).orThrow(EngineError.noSuchItem(id))
+    }
+
+    /// Renames an owned writable library at the domain root. Reparenting, shared/group/read-only
+    /// libraries, and blank or invalid names are rejected.
+    private func renameLibrary(_ repo: RepoID, toParent: ItemID, newName: String) async throws -> ProviderItem {
+        let id = ItemID.library(repo)
+        guard let lib = libraries[repo] else { throw EngineError.noSuchItem(id) }
+        guard toParent == .root else { throw EngineError.notAllowed("libraries are top-level and cannot be moved") }
+        guard lib.isOwned else { throw EngineError.notAllowed("\(lib.name) is shared with you and cannot be renamed") }
+        guard !isReadOnly(lib) else { throw EngineError.notAllowed("\(lib.name) is read-only") }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || newName.contains("/") || newName.contains("\\") || trimmed == "." || trimmed == ".." {
+            throw EngineError.notAllowed("invalid library name")
+        }
+        try await checkNameAccepted(newName)
+        if nfc(newName) == nfc(lib.name) {
+            return try item(id).orThrow(EngineError.noSuchItem(id))
+        }
+        try await client.renameLibrary(repo, name: newName)
+        _ = try? await refreshLibraries()
+        if libraries[repo]?.name != newName {
+            var updated = libraries[repo] ?? lib
+            updated.name = newName
+            libraries[repo] = updated
+            try? await store.saveLibraries(Array(libraries.values))
+            try? await store.logChanges([id])
+            onChange?()
+        }
+        await diagnostics.log(.info, "write", "renamed library \(repo.value) to \(newName)",
+                              public: "renamed library \(repo.value)")
         return try item(id).orThrow(EngineError.noSuchItem(id))
     }
 

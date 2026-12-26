@@ -5,10 +5,10 @@ import Synchronization
 
 @Suite struct PolicyTests {
     static func item(_ kind: ProviderItem.Kind, name: String = "x.jpg", readOnly: Bool = false, pinned: Bool = false, size: Int64 = 10,
-                     path: String = "/Docs/x.jpg") -> ProviderItem {
+                     path: String = "/Docs/x.jpg", isOwned: Bool = true) -> ProviderItem {
         ProviderItem(id: kind == .library ? .library(repo) : .mint(), parent: .root, filename: name, kind: kind, size: size,
                      mtime: Date(), contentVersion: Data(), metadataVersion: Data(), readOnly: readOnly, pinned: pinned,
-                     hasLocalChanges: false, repo: repo, path: kind == .library ? "/" : path, fileID: nil)
+                     hasLocalChanges: false, repo: repo, path: kind == .library ? "/" : path, fileID: nil, isOwned: isOwned)
     }
 
     @Test func errorClassification() {
@@ -24,7 +24,11 @@ import Synchronization
     }
 
     @Test func capabilitiesAndContentPolicy() {
-        #expect(Self.item(.library).capabilities == [.read, .enumerate, .addSubItems, .evict])
+        #expect(Self.item(.library).capabilities == [.read, .enumerate, .addSubItems, .rename, .evict])
+        #expect(!Self.item(.library, isOwned: false).capabilities.contains(.rename))
+        #expect(Self.item(.library, isOwned: false).capabilities == [.read, .enumerate, .addSubItems, .evict])
+        #expect(!Self.item(.library, readOnly: true).capabilities.contains(.rename))
+        #expect(Self.item(.library, readOnly: true).capabilities == [.read, .enumerate, .evict])
         #expect(!Self.item(.library).capabilities.contains(.delete))
         #expect(Self.item(.folder, readOnly: true).capabilities == [.read, .enumerate, .evict])
         #expect(Self.item(.file).capabilities.isSuperset(of: [.read, .write, .rename, .reparent, .delete, .evict]))

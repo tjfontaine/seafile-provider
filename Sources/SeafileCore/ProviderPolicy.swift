@@ -132,8 +132,9 @@ extension ProviderItem {
         let evict: ItemCapabilities = pinned ? [] : [.evict]
         switch kind {
         case .library:
-            // Libraries can be renamed by their owner only through the web UI; Finder may add into them.
-            let base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems]
+            // Owned writable libraries can be renamed from Finder; shared/group and read-only ones cannot.
+            var base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems]
+            if !readOnly && isOwned { base.insert(.rename) }
             return base.union(evict)
         case .folder:
             let base: ItemCapabilities = readOnly ? [.read, .enumerate] : [.read, .enumerate, .addSubItems, .rename, .reparent, .trash, .delete]
