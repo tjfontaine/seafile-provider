@@ -72,8 +72,13 @@ code. Use the canvas's Variants control for dark mode and increased contrast.
 ## Architecture
 
 SeafileCore (platform-neutral Swift, tested on Linux) makes every decision: protocols, tree diffs, stable item
-identity, the write journal, conflict handling, change watching. The extension and app are thin glue. Details,
-design decisions and the security model: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+identity, the write journal, conflict handling, change watching. The extension and app are thin glue.
+
+- **[NARRATIVE.md](NARRATIVE.md)** — What we built, why we built it, and how the client and backend forks fit together.
+- **[knowledge/](knowledge/README.md)** — Distilled notes (CC0-1.0) on backend forks, server hardening, `seaf-fuse` vs. `sfro` performance, and Apple File Provider lessons.
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — `SeafileCore` design decisions and security model.
+- **[AGENTS.md](AGENTS.md)** — Operating principles for AI agents maintaining this stack.
+- Related repos: [tjfontaine/seafile-server](https://github.com/tjfontaine/seafile-server) (hardened backend fork) and [tjfontaine/ts932px-linux](https://github.com/tjfontaine/ts932px-linux) (the mainline Linux + ZFS NAS this runs on).
 
 ## Security
 
@@ -83,4 +88,4 @@ a GitHub security advisory on this repository rather than a public issue.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Code is MIT (see [LICENSE](LICENSE)). All documentation in `knowledge/` and `NARRATIVE.md` is dedicated to the public domain under **CC0-1.0**.
