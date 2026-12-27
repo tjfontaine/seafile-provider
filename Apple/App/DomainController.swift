@@ -465,14 +465,18 @@ final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchec
     private var waiter: CheckedContinuation<Int?, Never>?
 
     func didEnumerate(_ updatedItems: [NSFileProviderItem]) {
-        // Items parked with NSFileProviderError.cannotSynchronize (e.g. keptLocal ignored files)
-        // stay in the OS pending set permanently and are never going to upload.
+        // Items parked with NSFileProviderError.cannotSynchronize (keptLocal ignored files) or
+        // NSCocoaErrorDomain 513 (NSFileWriteNoPermissionError on read-only shared libraries)
+        // stay in the OS pending set on backoff and are not actively syncing.
         #if os(macOS) || os(iOS)
         let active = updatedItems.filter { item in
-            if let err = (item.uploadingError ?? nil) as NSError?,
-               err.domain == NSFileProviderErrorDomain,
-               err.code == NSFileProviderError.cannotSynchronize.rawValue {
-                return false
+            if let err = (item.uploadingError ?? nil) as NSError? {
+                if err.domain == NSFileProviderErrorDomain && err.code == NSFileProviderError.cannotSynchronize.rawValue {
+                    return false
+                }
+                if err.domain == NSCocoaErrorDomain && err.code == NSFileWriteNoPermissionError {
+                    return false
+                }
             }
             return true
         }
