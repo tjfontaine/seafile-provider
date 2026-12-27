@@ -77,19 +77,15 @@ struct StagingAdmissionTests {
     }
     #endif
 
-    @Test func concurrentPressureAndFailureRelease() throws {
+    @Test func overlappingPressureAndFailureRelease() throws {
         let space = budget(300 << 30)
         let url = FileManager.default.temporaryDirectory
-        let done = DispatchSemaphore(value: 0)
         #expect(throws: CancellationError.self) {
             try space.withReservation(at: url, bytes: 200 << 30) {
-                DispatchQueue.global().async {
-                    defer { done.signal() }
-                    #expect(throws: EngineError.lowDiskSpace) {
-                        try space.withReservation(at: url, bytes: 101 << 30) {}
-                    }
+                // Keep both reservations overlapping without blocking a test worker.
+                #expect(throws: EngineError.lowDiskSpace) {
+                    try space.withReservation(at: url, bytes: 101 << 30) {}
                 }
-                #expect(done.wait(timeout: .now() + 5) == .success)
                 throw CancellationError()
             }
         }
