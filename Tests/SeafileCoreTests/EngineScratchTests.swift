@@ -308,18 +308,26 @@ struct EngineScratchTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let e = try await SyncEngine(client: c, store: try StateStore(path: nil), deviceName: "Test Mac")
         _ = try await e.refreshLibraries()
-        let name = "engine-root-\(UInt32.random(in: 0...UInt32.max))"
-        // a library is made in the app (finding 205: a folder at the root no longer makes one)
-        await #expect(throws: EngineError.self) { _ = try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil) }
-        let repo = try await c.createLibrary(name: name)
-        defer { Task { try? await c.deleteLibrary(repo) } }
+        let name = "engine-root-\(UUID().uuidString)"
+        await #expect(throws: EngineError.self) {
+            _ = try await e.create(in: .root, name: name, isDirectory: false, stagedFile: nil, mtime: nil)
+        }
+        let created = try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil)
+        let repo = try #require(created.repo)
+        do {
+            _ = try await e.refreshLibraries()
+            let replay = try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil)
+            #expect(replay.kind == .library && replay.id == .library(repo))
+            #expect(try await c.libraries().filter { $0.name == name }.count == 1)
+            #expect(try await e.children(of: .root).contains { $0.id == created.id && $0.filename == name })
+            #expect(try await e.delete(created.id, baseContentVersion: nil))
+        } catch {
+            try? await c.deleteLibrary(repo)
+            throw error
+        }
         _ = try await e.refreshLibraries()
-        let lib = try #require(try await e.create(in: .root, name: name, isDirectory: true, stagedFile: nil, mtime: nil) as ProviderItem?) // merges
-        #expect(lib.kind == .library && lib.repo == repo)
-        #expect(try await e.children(of: .root).contains { $0.filename == name })
-        // deleting a library from Finder is refused
-        await #expect(throws: EngineError.self) { _ = try await e.delete(lib.id, baseContentVersion: nil) }
-        try await c.deleteLibrary(repo)
+        #expect(try await c.libraries().contains { $0.name == name } == false)
+        #expect(await e.item(created.id) == nil)
     }
 
     @Test func importFolderIsResumableAndNeverOverwrites() async throws {
