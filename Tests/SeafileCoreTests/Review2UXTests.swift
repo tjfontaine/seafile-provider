@@ -6,6 +6,22 @@ import Testing
 /// Second review, File Provider and daily use (findings 198-207, docs: seafile-provider-review2/ux-fp-perf.md),
 /// and the 126 nit. 198 is Apple glue only (VERIFY on the Mac).
 @Suite struct Review2UXTests {
+    @Test func pendingLibrarySummary() {
+        var p = PendingSummary()
+        for _ in 0..<2 { p.record(library: true, uploading: false, blocked: false) }
+        #expect(p.total == 2 && p.active == 0)
+        let idle = StatusSnapshot(accountID: "a", state: .upToDate)
+        #expect(idle.shown(serverUnreachable: false, systemPending: p.active, held: p.total).state == .error)
+        #expect(idle.shown(serverUnreachable: true, held: 2).state == .offline)
+        #expect(idle.shown(serverUnreachable: false, paused: true, held: 2).state == .paused)
+        p.record(library: false, uploading: false, blocked: true)
+        p.record(library: false, uploading: false, blocked: false)
+        p.record(library: true, uploading: true, blocked: false)
+        p.record(library: true, uploading: nil, blocked: false)
+        #expect(p.total == 6 && p.active == 3)
+        let mixed = idle.shown(serverUnreachable: false, systemPending: p.active, held: 3)
+        #expect(mixed.state == .syncing && mixed.pendingUploads == 3)
+    }
     // 201: a failure is put in a category that can be shown; the row's sentence follows it.
     @Test func f201_failuresHaveReasons() {
         #expect(WriteFailure.of(SeafileError.server(status: 443, body: "Out of quota.")) == .quota)

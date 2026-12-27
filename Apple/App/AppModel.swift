@@ -396,6 +396,7 @@ final class AppModel {
 
     /// The system's pending set per account (finding 203), counted at most every 30 s (it is enumerated).
     @ObservationIgnored var systemPending: [String: Int] = [:]
+    @ObservationIgnored var pendingActivity: [String: PendingSummary] = [:]
     @ObservationIgnored var pendingCheckedAt: Date = .distantPast
     @ObservationIgnored var pendingCheck: Task<Void, Never>?
     /// When each account's extension was last woken for writes it left waiting (ExtensionWake).
@@ -409,9 +410,10 @@ final class AppModel {
             pendingCheckedAt = Date()
             let list = accounts
             pendingCheck = Task { [weak self] in
-                var n: [String: Int] = [:]
-                for a in list { if let c = await DomainController.systemPending(a) { n[a.id] = c } }
-                self?.systemPending = n
+                var n: [String: PendingSummary] = [:]
+                for a in list { n[a.id] = await DomainController.pendingSummary(a) }
+                self?.systemPending = n.mapValues(\.total)
+                self?.pendingActivity = n
                 // refused-here rows whose item was removed on this Mac go (finding 260): the system tells
                 // the extension nothing about an item it never had
                 for a in list {
@@ -444,8 +446,8 @@ final class AppModel {
             let alive = StatusSnapshot.isProcessAlive(raw?.pid)
             s[a.id] = base?
                 .shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
-                       systemPending: systemPending[a.id], paused: paused, extensionOff: extensionOff.contains(a.id),
-                       writerAlive: alive)
+                       systemPending: pendingActivity[a.id]?.active, paused: paused, extensionOff: extensionOff.contains(a.id),
+                       writerAlive: alive, held: pendingActivity[a.id].map { $0.total - $0.active } ?? 0)
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -652,7 +654,10 @@ final class AppModel {
     }
 
     /// Changes not uploaded yet, for the Remove confirmation (finding 119); nil when unknown.
-    func pendingChanges(_ account: AccountConfig) -> Int? { status[account.id]?.pendingUploads }
+    func pendingChanges(_ account: AccountConfig) -> Int? {
+        guard let system = systemPending[account.id], let journal = status[account.id]?.pendingUploads else { return nil }
+        return max(system, journal)
+    }
     /// Items that couldn't be uploaded, for the same confirmation (272).
     func notUploaded(_ account: AccountConfig) -> Int {
         DomainFormat.unsynced(pendingUploads: 0, needsALook: status[account.id]?.needsALook ?? [])

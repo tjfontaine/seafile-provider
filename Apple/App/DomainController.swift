@@ -413,18 +413,29 @@ enum DomainController {
     /// Items not on the server yet, as the system sees them (its pending set; Apple:
     /// enumeratorForPendingItems, macOS 11.3). nil: could not be read.
     static func systemPending(_ account: AccountConfig) async -> Int? {
+        await pendingSummary(account)?.total
+    }
+
+    static func pendingSummary(_ account: AccountConfig) async -> PendingSummary? {
         guard let m = await manager(account) else { return nil }
         let e = m.enumeratorForPendingItems()
-        let counter = PendingCounter()
-        e.enumerateItems(for: counter, startingAt: NSFileProviderPage(rawValue: Data()))
-        // an enumerator that never answers counts as unknown (the re-import then waits), not a hang: the
-        // timeout ends the counter itself (finding 209: a task group waited for the answer that never came,
-        // and launch stopped there)
-        let timeout = Task { try? await Task.sleep(for: .seconds(10)); counter.end(nil) }
-        let n = await counter.result()
-        timeout.cancel()
-        e.invalidate()
-        return n
+        defer { e.invalidate() }
+        var page = Data(), seen = Set<Data>(), summary = PendingSummary()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while seen.insert(page).inserted, !Task.isCancelled, ContinuousClock.now < deadline {
+            let counter = PendingCounter(summary)
+            let timeout = Task {
+                do { try await Task.sleep(until: deadline, clock: .continuous); counter.end(nil) } catch {}
+            }
+            e.enumerateItems(for: counter, startingAt: NSFileProviderPage(rawValue: page))
+            let result = await counter.result()
+            timeout.cancel()
+            guard let (updated, next) = result else { return nil }
+            guard let next else { return updated }
+            summary = updated
+            page = next
+        }
+        return nil
     }
 
     /// The folder Finder shows for the account's root.
@@ -460,39 +471,34 @@ enum DomainController {
 /// Counts what the pending-set enumerator reports, page by page; nil on an error.
 final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchecked Sendable {
     private let lock = NSLock()
-    private var count = 0
-    private var finished: Int?? = nil
-    private var waiter: CheckedContinuation<Int?, Never>?
+    typealias Page = (PendingSummary, Data?)
+    private var count: PendingSummary
+    private var finished: Page?? = nil
+    private var waiter: CheckedContinuation<Page?, Never>?
+
+    init(_ initial: PendingSummary) { count = initial; super.init() }
 
     func didEnumerate(_ updatedItems: [NSFileProviderItem]) {
-        // Items parked with NSFileProviderError.cannotSynchronize (keptLocal ignored files) or
-        // NSCocoaErrorDomain 513 (NSFileWriteNoPermissionError on read-only shared libraries)
-        // stay in the OS pending set on backoff and are not actively syncing.
-        #if os(macOS) || os(iOS)
-        let active = updatedItems.filter { item in
+        lock.lock(); defer { lock.unlock() }
+        for item in updatedItems {
+            #if os(macOS) || os(iOS)
             let err = (item.uploadingError ?? nil) as NSError?
-            let errDesc = err.map { "\($0.domain):\($0.code)" } ?? "nil"
-            DomainController.log.notice("pending item: id=\(item.itemIdentifier.rawValue, privacy: .public) uploaded=\(item.isUploaded ?? false, privacy: .public) uploading=\(item.isUploading ?? false, privacy: .public) err=\(errDesc, privacy: .public)")
-            if let err {
-                if err.domain == NSFileProviderErrorDomain && err.code == NSFileProviderError.cannotSynchronize.rawValue {
-                    return false
-                }
-                if err.domain == NSCocoaErrorDomain && err.code == NSFileWriteNoPermissionError {
-                    return false
-                }
-            }
-            return true
+            let blocked = (err?.domain == NSFileProviderErrorDomain && err?.code == NSFileProviderError.cannotSynchronize.rawValue)
+                || (err?.domain == NSCocoaErrorDomain && err?.code == NSFileWriteNoPermissionError)
+            count.record(library: item.itemIdentifier.rawValue.hasPrefix("lib:"), uploading: item.isUploading, blocked: blocked)
+            #else
+            count.record(library: false, uploading: nil, blocked: false)
+            #endif
         }
-        #else
-        let active = updatedItems
-        #endif
-        lock.lock(); count += active.count; lock.unlock()
     }
-    func finishEnumerating(upTo nextPage: NSFileProviderPage?) { end(count) } // one page is enough to know "some"
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?) {
+        lock.lock(); let snapshot = count; lock.unlock()
+        end((snapshot, nextPage?.rawValue))
+    }
     func finishEnumeratingWithError(_ error: any Error) { end(nil) }
 
     /// The first call wins: the enumerator's answer, its error, or the timeout.
-    func end(_ n: Int?) {
+    func end(_ n: Page?) {
         lock.lock()
         if finished != nil { lock.unlock(); return }
         finished = .some(n)
@@ -501,7 +507,7 @@ final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchec
         w?.resume(returning: n)
     }
 
-    func result() async -> Int? {
+    func result() async -> Page? {
         await withCheckedContinuation { c in
             lock.lock()
             if let f = finished { lock.unlock(); c.resume(returning: f); return }

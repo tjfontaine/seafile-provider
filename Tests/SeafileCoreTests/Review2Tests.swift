@@ -179,7 +179,7 @@ import Testing
         let src = try String(contentsOf: MacBatchTests.apple.appendingPathComponent("App/DomainController.swift"), encoding: .utf8)
         let body = try #require(src.range(of: "static func systemPending").map { String(src[$0.lowerBound...].prefix(1200)) })
         #expect(body.contains("counter.end(nil)") && !body.contains("withTaskGroup"))
-        #expect(src.contains("    func end(_ n: Int?)") && !src.contains("private func end(_ n: Int?)"))
+        #expect(src.contains("    func end(_ n: Page?)") && !src.contains("private func end(_ n: Page?)"))
     }
 
     // 211: names the server sent that are unsafe to show are never recorded, whoever lists them.

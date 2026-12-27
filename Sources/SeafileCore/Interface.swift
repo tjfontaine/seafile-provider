@@ -933,7 +933,19 @@ public struct Reachability: Sendable, Equatable {
     }
 }
 
+/// Pending containers may represent descendants, not individual transfers.
+public struct PendingSummary: Sendable {
+    public private(set) var total = 0
+    public private(set) var active = 0
+    public init() {}
+    public mutating func record(library: Bool, uploading: Bool?, blocked: Bool) {
+        total += 1
+        if uploading == true || (!blocked && !(library && uploading == false)) { active += 1 }
+    }
+}
+
 extension StatusSnapshot {
+    public static let pendingReview = "Local changes pending — check library permissions"
     /// The status as shown: when the app's watcher can't reach the server, an "Up to date" or "Syncing"
     /// file from the extension is out of date (finding 137).
     /// `tokenRefused`: the app's watcher got a 401 for the account (finding 154): signed out now, whatever
@@ -944,7 +956,7 @@ extension StatusSnapshot {
     /// date" ignored what the system had not handed us yet.
     public func shown(serverUnreachable: Bool, tokenRefused: Bool = false, signedInAt: Date? = nil,
                       systemPending: Int? = nil, paused: Bool = false, extensionOff: Bool = false,
-                      writerAlive: Bool = true, now: Date = Date()) -> StatusSnapshot {
+                      writerAlive: Bool = true, held: Int = 0, now: Date = Date()) -> StatusSnapshot {
         // the extension is missing or off: nothing syncs, whatever its last status file said
         if extensionOff {
             var s = self; s.state = .error; s.message = ExtensionHealth.statusLine; s.downloads = nil; s.activeTransfers = 0
@@ -968,6 +980,10 @@ extension StatusSnapshot {
             }
         }
         if s.state == .upToDate, waiting > 0 { s.state = .syncing }
+        if !serverUnreachable, held > 0, s.state == .upToDate, s.pendingUploads == 0, s.activeTransfers == 0 {
+            s.state = .error
+            s.message = Self.pendingReview
+        }
         // the count is what the system still holds when that is more than our journal has been handed
         // (finding 253, Mac VERIFY 137: 30 files copied read "Syncing 1 item")
         if s.state == .syncing { s.pendingUploads = max(s.pendingUploads, waiting) }
