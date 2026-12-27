@@ -104,6 +104,8 @@ struct LocalOnlyNamesScratchTests {
         try await R.withEngine("p0shared") { env in
             let e = env.engine
             _ = try await R.put(env, "/", "theirs.txt", Data("theirs".utf8))
+            try await env.other.makeDirectory(env.repo, path: "/Existing")
+            _ = try await R.put(env, "/Existing", "keep.txt", Data("keep".utf8))
             // the server lists this library as shared with the person ("srepo"), read-write
             let repo = env.repo.value, inner = env.hooks.inner
             env.hooks.set(before: { req in
@@ -120,6 +122,25 @@ struct LocalOnlyNamesScratchTests {
             let lib = try #require(await e.libraries[env.repo])
             #expect(!lib.isOwned && !lib.isReadOnly)
             #expect(await e.item(env.lib)?.readOnly == true)
+            let original = try #require(await e.map.id(repo: env.repo, path: "/Existing"))
+            let found = try await e.create(in: env.lib, name: "Existing", isDirectory: true, stagedFile: nil,
+                                           mtime: nil, template: "import-folder", systemPackage: false)
+            #expect(found.id == original && found.readOnly)
+            await #expect(throws: EngineError.self) {
+                _ = try await e.create(in: env.lib, name: "Existing", isDirectory: true, stagedFile: nil,
+                                       mtime: nil, template: "different", systemPackage: false)
+            }
+            await #expect(throws: EngineError.self) {
+                _ = try await e.create(in: env.lib, name: "Existing", isDirectory: true, stagedFile: nil,
+                                       mtime: nil, template: "import-folder", systemPackage: true)
+            }
+            for name in ["Missing", "theirs.txt", "existing"] {
+                await #expect(throws: EngineError.self) {
+                    _ = try await e.create(in: env.lib, name: name, isDirectory: true, stagedFile: nil,
+                                           mtime: nil, template: "other", systemPackage: false)
+                }
+            }
+            #expect(try await R.content(env, "/Existing/keep.txt") == Data("keep".utf8))
             let f = try #require(await e.map.id(repo: env.repo, path: "/theirs.txt"))
             #expect(await e.item(f)?.readOnly == true)
             await #expect(throws: EngineError.self) { _ = try await e.delete(f, baseContentVersion: nil, recursive: false) }

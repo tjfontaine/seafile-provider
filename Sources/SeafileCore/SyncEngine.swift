@@ -1558,6 +1558,25 @@ public actor SyncEngine {
             throw EngineError.notAllowed(RootContainer.addRefusal)
         }
         let (repo, path) = try path(in: parent, name: name)
+        // During reimport the system can replay a server folder as a local create.
+        // This is a lookup, never a write. Don't adopt files, packages, ambiguous
+        // templates, or stale mappings. Protect adopted trees even if writes are enabled later.
+        if isDirectory, stagedFile == nil, !packageWithoutContents, !isPackageName(name),
+           let template, let library = libraries[repo], isReadOnly(library), !library.encrypted,
+           let id = map.id(repo: repo, path: path), let record = map.record(id),
+           record.entry.isDirectory, record.path == path,
+           let remote = try await client.dirent(repo, path: path), remote.isDirectory,
+           // A directory hash changes with its children and may be zero in the map.
+           // Match the live path and type, not that mutable content version.
+           remote.name == name,
+           !(await mustNotAnswer(id, template: template, packageWithoutContents: false)),
+           map.id(repo: repo, path: path) == id, let matched = item(id), matched.readOnly,
+           matched.isDirectory, !matched.hasLocalChanges {
+            if await recordedOwner(of: id) == nil {
+                await noteOwner(id, template: template, kind: .adopted)
+            }
+            return matched
+        }
         try await checkWritable(repo)
         let id = ItemID.mint()
         var expected: ObjectID?
