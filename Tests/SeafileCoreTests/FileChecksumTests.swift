@@ -2,7 +2,87 @@ import Foundation
 import Testing
 @testable import SeafileCore
 
+import Synchronization
+
+private final class MeteredShoot: UploadSource {
+    let size: Int64 = (8 << 20) + 37
+    let bytes = Mutex<Int>(0)
+    func read(offset: Int64, count: Int) throws -> Data {
+        let n = min(count, Int(size - offset))
+        bytes.withLock { $0 += n }
+        return Data(repeating: 7, count: n)
+    }
+}
+
 @Suite struct FileChecksumTests {
+    @Test func oneStagedPass() async throws {
+        let src = MeteredShoot()
+        let (id, sha) = try await FileChecksum.staged(src)
+        #expect(src.bytes.withLock { $0 } == Int(src.size))
+        let reference = DataSource(Data(repeating: 7, count: Int(src.size)))
+        let want = try ContentHasher().hash(reference).fileID
+        #expect(id == want)
+        let digest = try FileChecksum.digest(reference)
+        #expect(sha == digest)
+    }
+
+    @Test func changedStageCannotStartSession() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("abc".utf8).write(to: url)
+        let original = try FileSource(url: url)
+        let (id, digest) = try await FileChecksum.staged(original)
+        let store = try StateStore(path: nil)
+        var op = JournalEntry(kind: .createFile, itemID: .mint(), repo: repo, path: "/file",
+                              stagedFile: url.path, expectedFileID: id)
+        op.stagedBinding = digest + ":" + (try original.stamp())
+        #expect(digest == Self.abc)
+        try await store.journalInsert(op)
+        let saved = try #require(try await store.journalEntry(op.opID))
+        let executor = OperationExecutor(client: Self.client(FakeTransport { _ in throw Down() }),
+                                         namer: ConflictNamer(deviceName: "test"))
+        _ = try executor.source(saved)
+        try Data("abd".utf8).write(to: url, options: .atomic)
+        #expect(throws: ExecutorError.self) { _ = try executor.source(saved) }
+    }
+
+    @Test func changedDuringPUTCannotCommit() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = (1 << 20) + 1
+        try Data(count: size).write(to: url)
+        var src = try FileSource(url: url)
+        src.stagedBinding = Self.large + ":" + (try src.stamp())
+        let t = FakeTransport { r in
+            if let p = pong(r) { return p }
+            switch r.url.lastPathComponent {
+            case "server-info": return Self.ok(["features": ["file-sha256-v1", "upload-sessions"]])
+            case "file": return HTTPResponse(status: 404)
+            case "upload-link": return Self.ok("https://seafile.example.org/seafhttp/upload-api/tok")
+            case "commit": return Self.ok(["id": Self.fid])
+            case "tok":
+                if r.method == "POST" {
+                    let json = try JSONSerialization.jsonObject(with: r.body!) as? [String: Any]
+                    #expect(json?["sha256"] as? String == Self.large)
+                    #expect(json?["replace"] as? Bool == false)
+                }
+                let off = r.method == "PUT" ? Int(r.headers["Upload-Offset"]!)! + r.body!.count : 0
+                if off == size { try Data([1]).write(to: url) }
+                return Self.ok(["session_id": "new", "size": size, "offset": off])
+            default: throw Down()
+            }
+        }
+        let c = Self.client(t)
+        _ = try await c.serverInfo()
+        var options = UploadOptions(); options.chunkSize = 1 << 20
+        options.session = SessionResume(sessionID: nil) { _ in }
+        do {
+            _ = try await c.upload(repo, parentDir: "/", name: "file", source: src, precondition: .mustNotExist, options: options)
+            Issue.record("committed changed stage")
+        } catch ExecutorError.resultMismatch { }
+        #expect(!t.requests.contains { $0.url.lastPathComponent == "commit" })
+    }
+
     static let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     static let fid = String(repeating: "a", count: 40)
     static func client(_ t: FakeTransport) -> SeafileClient {

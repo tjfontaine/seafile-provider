@@ -235,7 +235,7 @@ final class Counter: @unchecked Sendable {
         #expect(big.requests.count == 1)
     }
 
-    @Test func stagingCopiesAndCleansOrphans() throws {
+    @Test func stagingCopiesAndCleansOrphans() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("stage-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let src = dir.appendingPathComponent("src.txt")
@@ -247,7 +247,7 @@ final class Counter: @unchecked Sendable {
         #expect(try Data(contentsOf: URL(fileURLWithPath: a)) == Data("x".utf8))
         // the sweep at the next launch (a new process): what the journal keeps stays (files this process
         // still holds are never orphans, finding 81: MacRetestTests)
-        StagingArea(directory: s.directory).removeOrphans(keeping: [a])
+        try await StagingArea(directory: s.directory).removeOrphans { [a] }
         #expect(FileManager.default.fileExists(atPath: a) && !FileManager.default.fileExists(atPath: b))
     }
 }

@@ -117,6 +117,9 @@ public actor StateStore {
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("session_sha256")) {
             try db.exec("ALTER TABLE journal ADD COLUMN session_sha256 TEXT")
         }
+        if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("staged_binding")) {
+            try db.exec("ALTER TABLE journal ADD COLUMN staged_binding TEXT")
+        }
         // v10: journal.answered_early, a large write the system was told was done before its upload
         // finished ("Large uploads and cancellation", ARCHITECTURE.md); an older build reads it as 0
         if !(try db.query("PRAGMA table_info(journal)").compactMap { $0[1].text }.contains("answered_early")) {

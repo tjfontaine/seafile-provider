@@ -14,9 +14,43 @@ import Testing
 
     // MARK: 81
 
+    @Test func startupSkipsStagesReleasedAfterSnapshot() async throws {
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let area = StagingArea(directory: dir.appendingPathComponent("staging"))
+        let src = try Self.file(dir, Data("body".utf8))
+        let early = try area.stage(src)
+        let orphan = try Self.file(area.directory, Data(), "orphan")
+        let kept = try Self.file(area.directory, Data(), "pending")
+        try await area.removeOrphans {
+            let snapshot: Set<String> = [kept.path]
+            // Both journal handoffs happen after the read but before its result reaches the sweep.
+            area.release(early)
+            let late = try area.stage(src)
+            area.release(late)
+            return snapshot
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: area.directory.path)
+        #expect(names.contains(URL(fileURLWithPath: early).lastPathComponent))
+        #expect(names.contains(kept.lastPathComponent))
+        #expect(!names.contains(orphan.lastPathComponent))
+        #expect(names.count == 3)
+    }
+
+    @Test func startupPreservesStagesOnJournalFailure() async throws {
+        let dir = SecurityFixTests.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let area = StagingArea(directory: dir.appendingPathComponent("staging"))
+        let body = try Self.file(area.directory, Data("pending".utf8))
+        await #expect(throws: CocoaError.self) {
+            try await area.removeOrphans { throw CocoaError(.fileReadUnknown) }
+        }
+        #expect(try Data(contentsOf: body) == Data("pending".utf8))
+    }
+
     /// Finding 81: a copy staged by this process (a createItem the system replays at launch, before the
     /// engine is up) survives the start-up sweep; true orphans still go, and so does ours once released.
-    @Test func f81_stagedCopyOutlivesTheStartupSweep() throws {
+    @Test func f81_stagedCopyOutlivesTheStartupSweep() async throws {
         let dir = SecurityFixTests.tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let src = try Self.file(dir, Data("hello".utf8))
@@ -24,11 +58,11 @@ import Testing
         let mine = try staging.stage(src)
         let orphan = staging.directory.appendingPathComponent("left-by-a-killed-process").path
         _ = FileManager.default.createFile(atPath: orphan, contents: Data("x".utf8))
-        staging.removeOrphans(keeping: [])
+        try await staging.removeOrphans { [] }
         #expect(FileManager.default.fileExists(atPath: mine))
         #expect(!FileManager.default.fileExists(atPath: orphan))
         staging.release(mine)
-        staging.removeOrphans(keeping: [])
+        try await staging.removeOrphans { [] }
         #expect(!FileManager.default.fileExists(atPath: mine))
     }
 
@@ -254,8 +288,9 @@ extension MacBringUpScratchTests {
             let staging = StagingArea(directory: dir.appendingPathComponent("staging"))
             let replay = try staging.stage(src)
             let e2 = try await SyncEngine(client: c, store: store, deviceName: "Test Mac")
-            let inUse = Set(try await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile))
-            staging.removeOrphans(keeping: inUse) // as ExtensionRuntime.bootstrap does
+            try await staging.removeOrphans {
+                Set(try await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile))
+            }
             _ = try await e2.refreshLibraries()
             async let recovered: Void = e2.recoverJournal()
             let item = try await e2.create(in: .library(repo), name: "big1g.bin", isDirectory: false, stagedFile: replay, mtime: nil,

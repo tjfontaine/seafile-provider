@@ -37,6 +37,32 @@ public struct FileSource: UploadSource {
     public let url: URL
     public let size: Int64
     let file: Descriptor
+    // Set only when reopening a journaled Finder stage. Metadata detects
+    // replacement; it never replaces server digest and returned-ID checks.
+    var stagedBinding: String?
+
+    func stamp() throws -> String {
+        var st = stat()
+        guard fstat(file.fd, &st) == 0, Int64(st.st_size) == size else {
+            throw ExecutorError.resultMismatch("staged size changed")
+        }
+        #if canImport(Darwin)
+        let m = st.st_mtimespec, c = st.st_ctimespec
+        #else
+        let m = st.st_mtim, c = st.st_ctim
+        #endif
+        return "\(st.st_dev):\(st.st_ino):\(size):\(m.tv_sec):\(m.tv_nsec):\(c.tv_sec):\(c.tv_nsec)"
+    }
+
+    func checkedDigest() throws -> String? {
+        guard let stagedBinding else { return nil }
+        let digest = String(stagedBinding.prefix(64))
+        guard digest.utf8.count == 64, digest.allSatisfy({ $0.isHexDigit }),
+              stagedBinding == digest + ":" + (try stamp()) else {
+            throw ExecutorError.resultMismatch("staged file changed")
+        }
+        return digest
+    }
 
     /// A file below `root` reached without following any symbolic link on the way, and only a regular file
     /// (finding 236: a folder or the file swapped for a link during an import sent whatever it pointed to).

@@ -34,6 +34,7 @@ public struct JournalEntry: Sendable, Equatable {
         didSet { if uploadSession != oldValue { sessionSHA256 = nil } }
     }
     var sessionSHA256: String?
+    var stagedBinding: String?
     /// The system was told this write was done before its upload finished (a large file, "Large uploads
     /// and cancellation" in ARCHITECTURE.md): the engine shows the item as not yet uploaded and finishes it
     /// in the background, and recovery after a relaunch does too (schema 10).
@@ -53,14 +54,14 @@ public struct JournalEntry: Sendable, Equatable {
 
     /// The columns `row` fills, in its order. Named in every insert and select (rollback: a later build may
     /// add a column, and this build must still write and read the table, ARCHITECTURE.md "Updates").
-    static let columns = "op_id,kind,item_id,repo,path,target_path,base_fs_id,staged_file,expected_fs_id,state,attempts,created,updated,last_error,result_fs_id,result_name,target_repo,template_id,fail_reason,upload_session,answered_early,sends,session_sha256"
-    static let placeholders = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+    static let columns = "op_id,kind,item_id,repo,path,target_path,base_fs_id,staged_file,expected_fs_id,state,attempts,created,updated,last_error,result_fs_id,result_name,target_repo,template_id,fail_reason,upload_session,answered_early,sends,session_sha256,staged_binding"
+    static let placeholders = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
 
     var row: [SQLiteDB.Value] {
         func t(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }
         return [.text(opID), .text(kind.rawValue), .text(itemID.raw), .text(repo.value), .text(path), t(targetPath), t(baseFileID?.hex),
                 t(stagedFile), t(expectedFileID?.hex), .text(state.rawValue), .int(Int64(attempts)), .double(created.timeIntervalSinceReferenceDate),
-                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue), t(uploadSession), .int(answeredEarly ? 1 : 0), .int(Int64(sends)), t(sessionSHA256)]
+                .double(updated.timeIntervalSinceReferenceDate), t(lastError), t(resultFileID?.hex), t(resultName), t(targetRepo?.value), t(templateID), t(failReason?.rawValue), t(uploadSession), .int(answeredEarly ? 1 : 0), .int(Int64(sends)), t(sessionSHA256), t(stagedBinding)]
     }
 
     init?(row r: SQLiteDB.Row) {
@@ -78,6 +79,7 @@ public struct JournalEntry: Sendable, Equatable {
         answeredEarly = r.count > 20 ? (r[20].int ?? 0) != 0 : false
         sends = r.count > 21 ? Int(r[21].int ?? 0) : 0
         sessionSHA256 = r.count > 22 ? r[22].text : nil
+        stagedBinding = r.count > 23 ? r[23].text : nil
     }
 }
 
@@ -193,7 +195,10 @@ public struct OperationExecutor: Sendable {
 
     func source(_ e: JournalEntry) throws -> any UploadSource {
         guard let f = e.stagedFile else { throw SeafileError.corrupt("no staged content for \(e.opID)") }
-        return try FileSource(url: URL(fileURLWithPath: f))
+        var src = try FileSource(url: URL(fileURLWithPath: f))
+        src.stagedBinding = e.stagedBinding
+        _ = try src.checkedDigest()
+        return src
     }
 
     /// A dirent for what we just committed, from the server's answer (never a later read-back, which may

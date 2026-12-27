@@ -198,8 +198,13 @@ actor ExtensionRuntime {
         // interrupted writes finish in the background: the first request of a launch is not held behind
         // them (review finding 27)
         await engine.startRecovery()
-        let inUse = (try? await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile)) ?? []
-        staging.removeOrphans(keeping: Set(inUse))
+        do {
+            try await staging.removeOrphans { [store] in
+                Set(try await store.journal(states: [.pending, .sent, .failed]).compactMap(\.stagedFile))
+            }
+        } catch {
+            log.error("Skipping staging cleanup: journal unavailable")
+        }
         // Try Again on a stuck folder's row (268): the system re-offers what is on disk below its parent
         await engine.setReimportBelow { [domainID, displayName] id in
             let m = NSFileProviderManager(for: NSFileProviderDomain(identifier: domainID, displayName: displayName))

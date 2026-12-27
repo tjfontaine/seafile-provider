@@ -46,6 +46,31 @@ extension SeafileClient {
 }
 
 enum FileChecksum {
+    // One immutable block in flight. The file ID needs ordered block IDs;
+    // SHA-256 needs the same bytes, also in order, before session creation.
+    @concurrent
+    static func staged(_ source: any UploadSource) async throws -> (ObjectID, String) {
+        let block = ContentHasher().blockSize
+        let hold = ContentHasher.testHold.withLock { $0[source.size] }
+        var ids: [ObjectID] = []
+        var hash = SHA256()
+        var offset: Int64 = 0
+        while offset < source.size {
+            try Task.checkCancellation()
+            hold?()
+            let count = Int(min(Int64(block), source.size - offset))
+            let data = try source.read(offset: offset, count: count)
+            guard data.count == count else { throw SeafileError.corrupt("short staged read") }
+            async let id = SHA1.objectID(data)
+            hash.update(data: data)
+            ids.append(await id)
+            offset += Int64(count)
+        }
+        try Task.checkCancellation()
+        let file = FSObject.file(FileObject(version: 1, size: source.size, blockIDs: ids))
+        return (file.computedID, Hex.encode(hash.finalize()))
+    }
+
     static func stream(_ source: any UploadSource) async throws -> String { try digest(source) }
 
     static func digest(_ source: any UploadSource) throws -> String {

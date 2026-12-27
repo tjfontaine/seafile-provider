@@ -695,8 +695,8 @@ public enum PermissionText {
     public static var pausedFetch: String { pausedFetch() }
     public static func lowDiskSpace(platform: HostPlatform = .current) -> String {
         platform == .iOS
-            ? "This device is low on space, so Seafile stopped downloading. Free up space, then open the file again."
-            : "This Mac is low on space, so Seafile stopped downloading. Free up space, then open the file again."
+            ? "This device is low on space. Free up local storage, then try again."
+            : "This Mac is low on space. Free up local storage, then try again."
     }
     public static var lowDiskSpace: String { lowDiskSpace() }
 }

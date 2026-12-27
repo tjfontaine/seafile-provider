@@ -19,6 +19,8 @@ import Testing
         struct State {
             var files: [String: (id: ObjectID, size: Int64)] = [:]
             var sessions: [String: Session] = [:]
+            var checksums = false
+            var postedDigest: String?
             /// PUTs at or past this offset wait (nil: none wait)
             var holdFrom: Int?
             var putsStarted = 0, putsCancelled = 0, putBytes = 0, commits = 0
@@ -45,7 +47,7 @@ import Testing
         func send(_ r: HTTPRequest) async throws -> HTTPResponse {
             if let p = pong(r) { return p }
             let path = r.url.rawPath
-            if path.hasSuffix("/api2/server-info/") { return Self.ok(["version": "13.0.32", "features": ["seafile-basic", "upload-sessions"]]) }
+            if path.hasSuffix("/api2/server-info/") { return Self.ok(["version": "13.0.32", "features": ["seafile-basic", "upload-sessions"] + (with { $0.checksums } ? ["file-sha256-v1"] : [])]) }
             if path.hasSuffix("/api2/repos/") {
                 return Self.ok([["id": repo.value, "name": "Lib", "type": "repo", "permission": "rw", "encrypted": false,
                                  "head_commit_id": String(repeating: "a", count: 40), "version": 1, "mtime": 1]])
@@ -88,7 +90,7 @@ import Testing
                 let id = UUID().uuidString.lowercased()
                 let s = Session(dir: o["parent_dir"] as? String ?? "/", name: o["file_name"] as? String ?? "", size: (o["size"] as? NSNumber)?.int64Value ?? 0,
                                 expected: o["expected_file_id"] as? String, token: token)
-                with { $0.sessions[id] = s }
+                with { $0.sessions[id] = s; $0.postedDigest = o["sha256"] as? String }
                 return Self.ok(Self.view(id, s))
             case "GET":
                 guard let sid, let s = with({ $0.sessions[sid] }) else { return HTTPResponse(status: 404) }
@@ -169,6 +171,19 @@ import Testing
 
     /// 10 MiB: two session PUTs (8 MiB and 2 MiB), over the lowered 4 MiB threshold.
     static let big = Data((0..<(10 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+
+    @Test func finderCarriesDigestThroughJournal() async throws {
+        try await Self.withEnv(threshold: nil) { env in
+            env.server.with { $0.checksums = true }
+            _ = await env.engine.fileIDOn()
+            _ = try await env.engine.create(in: .library(repo), name: "shoot.mov", isDirectory: false,
+                                             stagedFile: try env.stage(Self.big), mtime: nil, template: "shoot", background: true)
+            let sha = try FileChecksum.digest(DataSource(Self.big))
+            #expect(try await env.entries().first?.stagedBinding?.hasPrefix(sha + ":") == true)
+            #expect(env.server.with { $0.postedDigest } == sha)
+            #expect(env.server.with { $0.commits } == 1)
+        }
+    }
 
     // the threshold: 64 MiB, inclusive
     @Test func thresholdIs64MiB() {

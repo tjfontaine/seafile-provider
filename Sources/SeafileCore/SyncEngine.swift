@@ -1615,8 +1615,8 @@ public actor SyncEngine {
         }
         try await checkWritable(repo)
         let id = ItemID.mint()
-        var expected: ObjectID?
-        if !isDirectory, let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
+        var expected: ObjectID?, binding: String?
+        if !isDirectory, let f = stagedFile { (expected, binding) = try await stagedIdentity(f, repo: repo) }
         if let x = expected, await declined(repo, path, x) {
             await diagnostics.log(.info, "write", "\(path): not uploaded (Don't Upload was chosen for this version)")
             throw EngineError.excludedFromSync
@@ -1661,6 +1661,7 @@ public actor SyncEngine {
         }
         var e = JournalEntry(kind: isDirectory ? .createDirectory : .createFile, itemID: id, repo: repo, path: path,
                              stagedFile: stagedFile, expectedFileID: expected)
+        e.stagedBinding = binding
         e.templateID = template
         // a large file is answered now and sent in the background: only a plain file, at a name nothing
         // known holds (else the answer could not be exact: a keep-both name, or another item's id)
@@ -1889,7 +1890,7 @@ public actor SyncEngine {
             await diagnostics.log(.warning, "write", "\(r.path): edited an older version")
         }
         let baseID = baseContentVersion.flatMap { ObjectID(String(decoding: $0, as: UTF8.self)) } ?? base
-        let expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: stagedFile))).fileID
+        let (expected, binding) = try await stagedIdentity(stagedFile, repo: r.repo)
         if expected == baseID, baseID == base { // nothing changed in content (e.g. touched): no upload
             return providerItem(r)
         }
@@ -1898,6 +1899,7 @@ public actor SyncEngine {
             throw EngineError.excludedFromSync
         }
         var e = JournalEntry(kind: .modify, itemID: id, repo: r.repo, path: r.path, baseFileID: baseID, stagedFile: stagedFile, expectedFileID: expected)
+        e.stagedBinding = binding
         let size = (try? FileManager.default.attributesOfItem(atPath: stagedFile)[.size] as? NSNumber)?.int64Value ?? 0
         e.answeredEarly = background && !failOnConflict && UploadPolicy.answersEarly(size: size, threshold: paused ? 0 : backgroundThreshold)
         // paused: an edit waits in the journal, answered early, and is sent after Resume

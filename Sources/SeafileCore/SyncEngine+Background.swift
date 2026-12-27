@@ -289,6 +289,19 @@ extension SyncEngine {
         return r
     }
 
+    /// Only use already learned features: an offline Finder create must not wait for a probe.
+    func stagedIdentity(_ path: String, repo: RepoID) async throws -> (ObjectID, String?) {
+        let source = try FileSource(url: URL(fileURLWithPath: path))
+        guard source.size > Int64(UploadOptions.maxChunkSize), executor.features.uploadSessions,
+              await client.checksumsEnabled(repo) else {
+            return (try await ContentHasher().hashInBackground(source).fileID, nil)
+        }
+        let stamp = try source.stamp()
+        let (id, digest) = try await FileChecksum.staged(source)
+        guard try source.stamp() == stamp else { throw ExecutorError.resultMismatch("stage changed while hashing") }
+        return (id, digest + ":" + stamp)
+    }
+
     /// A rename, move or new content for a create answered early that has not landed: the system has the
     /// item under its new name or content now, so the create is aimed there and started again (its upload
     /// session dropped, since a session's name is fixed), never held until the old upload ends. nil: it
@@ -301,8 +314,8 @@ extension SyncEngine {
         if NameRules.isJunk(name) { throw EngineError.notAllowed(NameRules.junkRenameRefusal) }
         let (repo, path) = try self.path(in: parent, name: name)
         try await checkWritable(repo)
-        var expected: ObjectID?
-        if let f = stagedFile { expected = try await ContentHasher().hashInBackground(try FileSource(url: URL(fileURLWithPath: f))).fileID }
+        var expected: ObjectID?, binding: String?
+        if let f = stagedFile { (expected, binding) = try await stagedIdentity(f, repo: repo) }
         await takeBackFromApp(w.opID)
         backgroundRuns[w.opID]?.task.cancel()
         running[w.opID]?.cancel()
@@ -315,7 +328,7 @@ extension SyncEngine {
         e.repo = repo; e.path = path; e.uploadSession = nil
         if let stagedFile, let expected {
             if let old = e.stagedFile, old != stagedFile { try? FileManager.default.removeItem(atPath: old) }
-            e.stagedFile = stagedFile; e.expectedFileID = expected
+            e.stagedFile = stagedFile; e.expectedFileID = expected; e.stagedBinding = binding
         }
         e.state = .pending; e.attempts = 0; e.lastError = nil; e.failReason = nil; e.updated = Date()
         map.reserve(id, repo: repo, path: path)

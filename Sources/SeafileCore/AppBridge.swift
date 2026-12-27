@@ -267,14 +267,38 @@ public struct StagingArea: Sendable {
     final class Live: Sendable {
         let paths = Mutex<Set<String>>([])
     }
-    public init(directory: URL) { self.directory = directory; live = Live() }
+    private let budget: StagingBudget
+    private let clone: @Sendable (URL, URL) -> Bool
+    public init(directory: URL) {
+        self.init(directory: directory, budget: .shared, clone: StagingBudget.cloneOnly)
+    }
+    init(directory: URL, budget: StagingBudget, clone: @escaping @Sendable (URL, URL) -> Bool) {
+        self.directory = directory; live = Live()
+        self.budget = budget; self.clone = clone
+    }
 
     public func stage(_ source: URL) throws -> String {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let dest = directory.appendingPathComponent(UUID().uuidString.lowercased())
         live.paths.withLock { _ = $0.insert(dest.path) }
-        // A copy, not a hard link: the system may reuse its file. On APFS copyItem clones, so it costs nothing.
-        do { try FileManager.default.copyItem(at: source, to: dest) } catch { release(dest.path); throw error }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let item = try StagingBudget.measure(source)
+            // A clone must never silently fall back to a full copy under the metadata allowance.
+            let metadata: Int64 = 1 << 20
+            if item.regular, item.bytes > metadata,
+               try budget.withReservation(at: directory, bytes: metadata, { clone(source, dest) }) {
+                return dest.path
+            }
+            try budget.withReservation(at: directory, bytes: item.bytes) {
+                try FileManager.default.copyItem(at: source, to: dest)
+            }
+        } catch {
+            release(dest.path)
+            let ns = error as NSError
+            if (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError) ||
+                (ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC)) { throw EngineError.lowDiskSpace }
+            throw error
+        }
         return dest.path
     }
 
@@ -290,12 +314,16 @@ public struct StagingArea: Sendable {
     public func release(_ path: String) { live.paths.withLock { _ = $0.remove(path) } }
     public func isLive(_ path: String) -> Bool { live.paths.withLock { $0.contains(path) } }
 
-    /// Removes staged files no open journal entry refers to and this process is not holding.
-    public func removeOrphans(keeping inUse: Set<String>) {
+    /// Freeze candidates before reading the journal. A later release cannot add a candidate,
+    /// and new stages get fresh UUIDs outside the listing.
+    public func removeOrphans(journal: @Sendable () async throws -> Set<String>) async throws {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        // stage registers before copying, so take the live snapshot after listing.
+        let held = live.paths.withLock { $0 }
+        let inUse = try await journal()
         for n in names {
             let p = directory.appendingPathComponent(n).path
-            if !inUse.contains(p), !isLive(p) { try? FileManager.default.removeItem(atPath: p) }
+            if !held.contains(p), !inUse.contains(p), !isLive(p) { try? FileManager.default.removeItem(atPath: p) }
         }
     }
 }

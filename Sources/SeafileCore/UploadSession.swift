@@ -125,7 +125,22 @@ extension SeafileClient {
                          options: UploadOptions, resume: SessionResume) async throws -> UploadResult {
         // Hash off the client actor before acquiring the expiring link. A legacy session
         // has no binding to the staged bytes, even when its size and offset look right.
-        let digest = checksumsEnabled(repo) ? try await FileChecksum.stream(source) : nil
+        let stage = source as? FileSource
+        let bound = try stage?.checkedDigest()
+        let digest: String?
+        if checksumsEnabled(repo) {
+            if let bound, resume.sessionID == nil {
+                digest = bound
+            } else {
+                // Never infer the identity of an already accepted prefix from metadata.
+                digest = try await FileChecksum.stream(source)
+                if let bound, digest != bound { throw ExecutorError.resultMismatch("staged checksum changed") }
+            }
+        } else {
+            guard bound == nil else { throw SeafileError.corrupt("session checksum support lost") }
+            digest = nil
+        }
+        try Task.checkCancellation()
         let link = try await link(expected == nil ? "upload" : "update", repo, dir)
         guard let url = Self.sessionURL(link) else { throw SeafileError.corrupt("unexpected upload link") }
         // detached chunks (an early answer's upload, DetachedUpload.swift): only through a transport that can
@@ -224,6 +239,13 @@ extension SeafileClient {
             v = next
             options.progress?(v.offset - before)
         }
+        if let stage, let bound {
+            _ = try stage.checkedDigest()
+            var current = try FileSource(url: stage.url)
+            current.stagedBinding = stage.stagedBinding
+            guard try current.checkedDigest() == bound else { throw ExecutorError.resultMismatch("stage replaced") }
+        }
+        try Task.checkCancellation()
         let done: [String: Any]?
         do { done = try json(try await session("POST", url.appendingPathComponent("commit"), id: v.sessionID)) as? [String: Any] }
         catch UploadSessionError.nameTaken {
