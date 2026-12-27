@@ -470,7 +470,10 @@ final class PendingCounter: NSObject, NSFileProviderEnumerationObserver, @unchec
         // stay in the OS pending set on backoff and are not actively syncing.
         #if os(macOS) || os(iOS)
         let active = updatedItems.filter { item in
-            if let err = (item.uploadingError ?? nil) as NSError? {
+            let err = (item.uploadingError ?? nil) as NSError?
+            let errDesc = err.map { "\($0.domain):\($0.code)" } ?? "nil"
+            log.notice("pending item: id=\(item.itemIdentifier.rawValue, privacy: .public) uploaded=\(item.isUploaded ?? false, privacy: .public) uploading=\(item.isUploading ?? false, privacy: .public) err=\(errDesc, privacy: .public)")
+            if let err {
                 if err.domain == NSFileProviderErrorDomain && err.code == NSFileProviderError.cannotSynchronize.rawValue {
                     return false
                 }
