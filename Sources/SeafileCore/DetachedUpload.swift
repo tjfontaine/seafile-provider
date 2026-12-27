@@ -91,11 +91,26 @@ public enum ChunkFiles {
             let h = try FileHandle(forWritingTo: f)
             defer { try? h.close() }
             var done = 0
-            while done < count {
-                let d = try source.read(offset: offset + Int64(done), count: min(piece, count - done))
-                guard !d.isEmpty else { throw SeafileError.corrupt("short read at \(offset + Int64(done))") }
-                try h.write(contentsOf: d)
-                done += d.count
+            // Reuse one piece across the whole staged file range instead of allocating
+            // and zeroing another MiB for each read. Never write beyond the bytes read.
+            if let file = source as? FileSource, count > 0 {
+                let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: min(piece, count), alignment: 16)
+                defer { buffer.deallocate() }
+                while done < count {
+                    let start = offset + Int64(done)
+                    let target = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(count - done))
+                    let n = try file.read(offset: start, into: target)
+                    guard n > 0 else { throw SeafileError.corrupt("short read at \(start)") }
+                    try h.write(contentsOf: UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(target).prefix(n)))
+                    done += n
+                }
+            } else {
+                while done < count {
+                    let d = try source.read(offset: offset + Int64(done), count: min(piece, count - done))
+                    guard !d.isEmpty else { throw SeafileError.corrupt("short read at \(offset + Int64(done))") }
+                    try h.write(contentsOf: d)
+                    done += d.count
+                }
             }
         } catch {
             try? FileManager.default.removeItem(at: f)

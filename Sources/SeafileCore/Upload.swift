@@ -76,17 +76,22 @@ public struct FileSource: UploadSource {
 
     public func read(offset: Int64, count: Int) throws -> Data {
         var out = Data(count: count)
-        var got = 0
-        try out.withUnsafeMutableBytes { b in
-            while got < count {
-                let n = pread(file.fd, b.baseAddress! + got, count - got, off_t(offset) + off_t(got))
-                if n < 0 { if errno == EINTR { continue }; throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-                if n == 0 { break }
-                got += n
-            }
-        }
+        let got = try out.withUnsafeMutableBytes { try read(offset: offset, into: $0) }
         out.count = got
         return out
+    }
+
+    /// Fill caller-owned storage; EOF may leave a suffix untouched.
+    func read(offset: Int64, into b: UnsafeMutableRawBufferPointer) throws -> Int {
+        var got = 0
+        while got < b.count {
+            let n = pread(file.fd, b.baseAddress! + got, b.count - got, off_t(offset) + off_t(got))
+            if n < 0 { if errno == EINTR { continue }; throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            if n == 0 { break }
+            got += n
+        }
+        return got
+
     }
 }
 

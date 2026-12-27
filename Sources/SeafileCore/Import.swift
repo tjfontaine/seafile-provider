@@ -112,8 +112,7 @@ public struct ImportJob: Codable, Identifiable, Sendable, Equatable {
     public mutating func restart() { guard outcome == .failed else { return }; outcome = nil; finished = nil; lastError = nil }
 }
 
-/// Runs an ImportPlan. One file at a time per runner (uploads are already parallel inside), optional
-/// bandwidth cap, progress callback, resumable through `manifest`.
+/// Runs an ImportPlan with up to three small creates at once, resumable through `manifest`.
 public actor ImportRunner {
     public struct Progress: Sendable, Equatable {
         public var filesDone: Int, filesTotal: Int, bytesDone: Int64, bytesTotal: Int64, skippedExisting: Int, failed: Int
@@ -152,42 +151,106 @@ public actor ImportRunner {
             done.insert(f + "/")
         }
         saveManifest()
-        for f in plan.files {
+        defer { saveManifest() }
+        // A stale positive must never cause a skip. Refresh matches and only reuse
+        // misses for adjacent siblings; all creates remain non-replacing on the server.
+        var parent: String?
+        var names = Set<String>()
+        var pending = plan.files[...]
+        while let f = pending.popFirst() {
             try Task.checkCancellation()
-            defer { progress?(p) }
-            if done.contains(f.relativePath) { p.filesDone += 1; p.bytesDone += f.size; continue }
+            if done.contains(f.relativePath) {
+                p.filesDone += 1; p.bytesDone += f.size
+                progress?(p)
+                continue
+            }
+            let (dir, name) = OperationExecutor.split(remote(f.relativePath))
+            let lookup: Result<Dirent?, any Error>
             do {
-                let src = try FileSource(root: root, relativePath: f.relativePath) // no links followed (236)
-                // off this actor, and stopped by a cancel (review finding 65)
-                let want = try await ContentHasher().hashInBackground(src).fileID
-                let path = remote(f.relativePath)
-                if let have = try await client.dirent(repo, path: path) {
-                    if have.id == want { p.skippedExisting += 1 }
-                    else {
-                        // a different file already has this name: keep both, never overwrite on import
-                        let (dir, name) = OperationExecutor.split(path)
-                        _ = try await client.upload(repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist)
-                    }
+                if parent == dir && !names.contains(name) {
+                    lookup = .success(nil)
                 } else {
-                    let (dir, name) = OperationExecutor.split(path)
-                    if f.size > 32 << 20 {
-                        _ = try await client.uploadByBlocks(repo, parentDir: dir, name: name, source: src)
-                    } else {
-                        _ = try await client.upload(repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist)
+                    let entries: [Dirent]
+                    do { entries = try await client.listDirectory(repo, path: dir) }
+                    catch SeafileError.notFound { entries = [] }
+                    parent = dir
+                    names = Set(entries.map(\.name))
+                    // Match client.dirent's exact spelling before NFC equivalence.
+                    lookup = .success(entries.first { $0.name.utf8.elementsEqual(name.utf8) }
+                        ?? entries.first { $0.name == name })
+                }
+            } catch {
+                lookup = .failure(error)
+            }
+
+            // Keep large (internally parallel) transfers and collisions serial. Don't
+            // race aliases or a possible server-generated keep-both suffix in a batch.
+            var batch = [(f, name)]
+            if case .success(nil) = lookup, f.size <= 1 << 20, !name.contains("(") {
+                var keys = [NameRules.caseKey(name)]
+                while batch.count < 3, let next = pending.first, next.size <= 1 << 20,
+                      !done.contains(next.relativePath) {
+                    let sibling = OperationExecutor.split(remote(next.relativePath))
+                    let key = NameRules.caseKey(sibling.name)
+                    guard sibling.dir == dir, !names.contains(sibling.name), !keys.contains(key),
+                          !sibling.name.contains("(") else { break }
+                    keys.append(key)
+                    batch.append((next, sibling.name))
+                    pending.removeFirst()
+                }
+            }
+            var cancelled = false
+            await withTaskGroup(of: (ImportPlan.File, Result<String?, any Error>).self) { group in
+                for (file, leaf) in batch {
+                    group.addTask {
+                        do { return (file, .success(try await self.transfer(file, dir: dir, name: leaf, lookup: lookup))) }
+                        catch { return (file, .failure(error)) }
                     }
                 }
-                done.insert(f.relativePath)
-                p.filesDone += 1; p.bytesDone += f.size
-                if p.filesDone % 20 == 0 { saveManifest() }
-            } catch is CancellationError {
-                saveManifest(); throw CancellationError()
-            } catch {
-                failures[f.relativePath] = Redact.error(error)
-                p.failed += 1
+                // Drain accepted writes even when a sibling was cancelled.
+                for await (file, result) in group {
+                    switch result {
+                    case .success(let stored):
+                        if let stored { names.insert(stored) } else { p.skippedExisting += 1 }
+                        done.insert(file.relativePath)
+                        p.filesDone += 1; p.bytesDone += file.size
+                        if p.filesDone % 20 == 0 { saveManifest() }
+                    case .failure(let error) where error is CancellationError || Task.isCancelled:
+                        cancelled = true
+                        group.cancelAll()
+                    case .failure(let error):
+                        parent = nil // an ambiguous write may have landed
+                        failures[file.relativePath] = Redact.error(error)
+                        p.failed += 1
+                    }
+                    progress?(p)
+                }
             }
+            if cancelled { throw CancellationError() }
+            try Task.checkCancellation()
         }
-        saveManifest()
         return p
+    }
+
+    /// Returns the actual stored name, or nil for a verified content match.
+    private nonisolated func transfer(_ file: ImportPlan.File, dir: String, name: String,
+                                      lookup: Result<Dirent?, any Error>) async throws -> String? {
+        try Task.checkCancellation()
+        let src = try FileSource(root: root, relativePath: file.relativePath) // no links followed (236)
+        switch lookup {
+        case .success(nil):
+            if file.size > 32 << 20 {
+                return try await client.uploadByBlocks(repo, parentDir: dir, name: name, source: src, replace: false).name
+            }
+        case .failure(is CancellationError): throw CancellationError()
+        default:
+            // Only a confirmed miss can bypass validation. When lookup fails, preserve
+            // local read errors ahead of the remote failure and never attempt a write.
+            let want = try await ContentHasher().hashInBackground(src).fileID
+            if try lookup.get()?.id == want { return nil }
+        }
+        try Task.checkCancellation()
+        return try await client.upload(repo, parentDir: dir, name: name, source: src, precondition: .mustNotExist).name
     }
 
     func makeDirs(_ path: String) async throws {
