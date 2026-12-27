@@ -5,11 +5,9 @@ import Foundation
 /// enumerators read from, the write journal and the conflict list.
 public actor StateStore {
     let db: SQLiteDB
-    public static let schemaVersion: Int64 = 13
-    /// The oldest schema that can safely open a store this build writes. Every change so far is additive
-    /// (new tables and nullable columns an older build ignores), so any build can open it: this stays 1
-    /// until a change an older build would misread, which then raises it to that change's version.
-    public static let compatVersion: Int64 = 1
+    public static let schemaVersion: Int64 = 14
+    /// Pre-v14 builds would bypass delete holds after migration from meta.
+    public static let compatVersion: Int64 = 14
 
     /// A store this build must not open: written by a build whose changes it would misread (rollback,
     /// ARCHITECTURE.md "Updates"). Nothing in the file is changed.
@@ -52,7 +50,6 @@ public actor StateStore {
     }
 
     static func migrate(_ db: SQLiteDB, schema schemaVersion: Int64 = StateStore.schemaVersion, compat: Int64 = StateStore.compatVersion) throws {
-        let before = try markers(db)
         try db.exec("""
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS libraries(repo TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
@@ -137,16 +134,140 @@ public actor StateStore {
         // v13: abandoned_sessions, upload sessions a closed write left on the server, DELETEd until the
         // server has them no more (their data is a temporary file there until then)
         try db.exec("CREATE TABLE IF NOT EXISTS abandoned_sessions(session_id TEXT PRIMARY KEY, repo TEXT NOT NULL, dir TEXT NOT NULL, update_link INTEGER NOT NULL, since REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0)")
-        // an older build never lowers the markers a newer one wrote (rollback: the newer build reopens it
-        // with its own additions intact, and an older build after that still sees what it needs)
-        try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?)", [.text(String(max(schemaVersion, before.schema ?? 0)))])
-        try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_compat', ?)", [.text(String(max(compat, before.compat ?? 0)))])
+        // v14: older readers would mistake migrated owners for unowned folders. Publish
+        // the compatibility floor in the same transaction that consumes both legacy maps.
+        try db.transaction {
+            try db.exec("""
+                CREATE TABLE IF NOT EXISTS create_owners(item_id TEXT PRIMARY KEY NOT NULL,
+                    template TEXT NOT NULL, kind TEXT NOT NULL, held_at REAL);
+                CREATE INDEX IF NOT EXISTS owners_held ON create_owners(held_at) WHERE held_at IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS journal_create_item ON journal(item_id, state, kind, template_id);
+                CREATE INDEX IF NOT EXISTS journal_create_result ON journal(result_name, state, kind, template_id)
+                    WHERE result_name IS NOT NULL;
+                """)
+            for key in [SyncEngine.ownersKey, SyncEngine.heldDeletesKey] {
+                if let value = try db.query("SELECT value FROM meta WHERE key=?", [.text(key)]).first?[0].text {
+                    try importOwnership(db, key: key, value: value)
+                    try db.query("DELETE FROM meta WHERE key=?", [.text(key)])
+                }
+            }
+            // Preserve a newer writer's declared rollback policy and never lower either marker.
+            let current = try markers(db)
+            if (current.schema ?? 0) <= schemaVersion {
+                try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?)", [.text(String(schemaVersion))])
+                try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_compat', ?)", [.text(String(max(compat, current.compat ?? 0)))])
+            }
+        }
+    }
+
+    // An orphaned legacy hold has no trustworthy template. Keep it visible and guarded
+    // with an empty, unclaimable template until the person confirms it.
+    private static func importOwnership(_ db: SQLiteDB, key: String, value: String?) throws {
+        let decoder = JSONDecoder()
+        if key == SyncEngine.ownersKey {
+            let owners = try decoder.decode([String: String].self, from: Data((value ?? "{}").utf8))
+            for (id, raw) in owners {
+                let parts = raw.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+                let kind = parts.count == 2 ? OwnerKind(rawValue: String(parts[1])) ?? .unknown : .unknown
+                try db.query("""
+                    INSERT INTO create_owners(item_id,template,kind) VALUES(?,?,?)
+                    ON CONFLICT(item_id) DO UPDATE SET template=excluded.template, kind=excluded.kind
+                    """, [.text(id), .text(String(parts[0])), .text(kind.rawValue)])
+            }
+        } else {
+            decoder.dateDecodingStrategy = .iso8601
+            let holds = try decoder.decode([String: Date].self, from: Data((value ?? "{}").utf8))
+            for (id, date) in holds {
+                try db.query("""
+                    INSERT INTO create_owners(item_id,template,kind,held_at) VALUES(?,'','unknown',?)
+                    ON CONFLICT(item_id) DO UPDATE SET held_at=excluded.held_at
+                    """, [.text(id), .double(date.timeIntervalSince1970)])
+            }
+        }
+    }
+
+    // Two indexed probes instead of decoding every completed write on legacy stores.
+    func journalTemplates(answeredWith id: ItemID) throws -> Set<String> {
+        let rows = try db.query("""
+            SELECT template_id FROM journal WHERE item_id=? AND state='done' AND kind IN ('createFile','createDirectory')
+            UNION
+            SELECT template_id FROM journal WHERE result_name=? AND state='done' AND kind IN ('createFile','createDirectory')
+            """, [.text(id.raw), .text(id.raw)])
+        return Set(rows.compactMap { $0[0].text })
+    }
+
+    func owner(_ raw: String) throws -> Owner? {
+        guard let row = try db.query("SELECT template,kind FROM create_owners WHERE item_id=?", [.text(raw)]).first else { return nil }
+        return Owner(template: row[0].text ?? "", kind: OwnerKind(rawValue: row[1].text ?? "") ?? .unknown)
+    }
+
+    func owners() throws -> [String: Owner] {
+        var result = [String: Owner]()
+        for row in try db.query("SELECT item_id,template,kind FROM create_owners") {
+            result[row[0].text!] = Owner(template: row[1].text!, kind: OwnerKind(rawValue: row[2].text!) ?? .unknown)
+        }
+        return result
+    }
+
+    func recordOwner(_ raw: String, template: String, kind: OwnerKind) throws {
+        // A hold belongs to this particular handoff. A replay preserves its first timestamp.
+        try db.query("""
+            INSERT INTO create_owners(item_id,template,kind) VALUES(?,?,?)
+            ON CONFLICT(item_id) DO UPDATE SET template=excluded.template, kind=excluded.kind, held_at=NULL
+            WHERE template<>excluded.template OR kind<>excluded.kind
+            """, [.text(raw), .text(template), .text(kind.rawValue)])
+    }
+
+    func claimAdoption(_ raw: String, template: String) throws -> Bool {
+        try db.transaction {
+            if let existing = try owner(raw) { return existing.template == template }
+            try recordOwner(raw, template: template, kind: .adopted)
+            return true
+        }
+    }
+
+    func holdDelete(_ raw: String, owner: Owner) throws -> Bool {
+        try db.transaction {
+            try db.query("""
+                UPDATE create_owners SET held_at=? WHERE item_id=? AND template=? AND kind=? AND held_at IS NULL
+                """, [.double(Date().timeIntervalSince1970), .text(raw), .text(owner.template), .text(owner.kind.rawValue)])
+            return try db.query("SELECT changes()")[0][0].int == 1
+        }
+    }
+
+    func heldDeletes() throws -> [String: Date] {
+        var result = [String: Date]()
+        for row in try db.query("SELECT item_id,held_at FROM create_owners WHERE held_at IS NOT NULL") {
+            result[row[0].text!] = Date(timeIntervalSince1970: row[1].doubleValue)
+        }
+        return result
+    }
+
+    func confirmHeldDelete(_ raw: String) throws -> Bool {
+        try db.transaction {
+            try db.query("""
+                UPDATE create_owners SET kind='confirmed', held_at=NULL WHERE item_id=? AND held_at IS NOT NULL
+                """, [.text(raw)])
+            return try db.query("SELECT changes()")[0][0].int == 1
+        }
     }
 
     // MARK: meta
 
     public func meta(_ key: String) throws -> String? { try db.query("SELECT value FROM meta WHERE key=?", [.text(key)]).first?[0].text }
     public func setMeta(_ key: String, _ value: String?) throws {
+        // Legacy snapshot restores must update the same source of truth as a migration.
+        if key == SyncEngine.ownersKey || key == SyncEngine.heldDeletesKey {
+            return try db.transaction {
+                if key == SyncEngine.ownersKey {
+                    try db.exec("DELETE FROM create_owners WHERE held_at IS NULL")
+                    try db.exec("UPDATE create_owners SET template='', kind='unknown'")
+                } else {
+                    try db.exec("UPDATE create_owners SET held_at=NULL WHERE held_at IS NOT NULL")
+                }
+                try Self.importOwnership(db, key: key, value: value)
+            }
+        }
         if let value { try db.query("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", [.text(key), .text(value)]) }
         else { try db.query("DELETE FROM meta WHERE key=?", [.text(key)]) }
     }

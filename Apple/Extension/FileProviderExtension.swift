@@ -198,7 +198,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     }
                     return
                 }
-                if mayExist { rt.log.info("re-import with content: matched by name and content, else created") }
+                if mayExist, url != nil { rt.log.info("re-import with content: matched by name and content, else created") }
                 // A create into the Trash with the template of a create still under way: the person moved
                 // the file to the Trash while it uploaded (VERIFY 132, finding 246). That upload stops and
                 // is not committed; the file stays in Finder's Trash on this Mac only. If the server had it
@@ -226,7 +226,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     // every fetch in the domain and the person's delete of the file; progress keeps counting
                     try await engine.create(in: parent, name: name, isDirectory: isFolder, stagedFile: file, mtime: mtime,
                                             template: template, systemPackage: isFolder ? ((type?.conforms(to: .package) ?? false) || url != nil) : nil,
-                                            background: true, progress: { n in progress.completedUnitCount += n })
+                                            mayAlreadyExist: mayExist, background: true, progress: { n in progress.completedUnitCount += n })
                 }
                 if !local.isEmpty { try? await engine.setLocalMetadata(item.id, local) }
                 // Fields the server can't keep are reported as handled so the system stops retrying them.

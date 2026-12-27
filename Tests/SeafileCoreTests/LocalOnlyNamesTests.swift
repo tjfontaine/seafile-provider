@@ -124,20 +124,20 @@ struct LocalOnlyNamesScratchTests {
             #expect(await e.item(env.lib)?.readOnly == true)
             let original = try #require(await e.map.id(repo: env.repo, path: "/Existing"))
             let found = try await e.create(in: env.lib, name: "Existing", isDirectory: true, stagedFile: nil,
-                                           mtime: nil, template: "import-folder", systemPackage: false)
+                                           mtime: nil, template: "import-folder", systemPackage: false, mayAlreadyExist: true)
             #expect(found.id == original && found.readOnly)
             await #expect(throws: EngineError.self) {
                 _ = try await e.create(in: env.lib, name: "Existing", isDirectory: true, stagedFile: nil,
-                                       mtime: nil, template: "different", systemPackage: false)
+                                       mtime: nil, template: "different", systemPackage: false, mayAlreadyExist: true)
             }
             await #expect(throws: EngineError.self) {
                 _ = try await e.create(in: env.lib, name: "Existing", isDirectory: true, stagedFile: nil,
-                                       mtime: nil, template: "import-folder", systemPackage: true)
+                                       mtime: nil, template: "import-folder", systemPackage: true, mayAlreadyExist: true)
             }
             for name in ["Missing", "theirs.txt", "existing"] {
                 await #expect(throws: EngineError.self) {
                     _ = try await e.create(in: env.lib, name: name, isDirectory: true, stagedFile: nil,
-                                           mtime: nil, template: "other", systemPackage: false)
+                                           mtime: nil, template: "other", systemPackage: false, mayAlreadyExist: true)
                 }
             }
             #expect(try await R.content(env, "/Existing/keep.txt") == Data("keep".utf8))

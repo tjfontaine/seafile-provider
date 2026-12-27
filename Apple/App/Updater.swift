@@ -147,10 +147,11 @@ final class Updater: NSObject, SPUUpdaterDelegate {
 }
 
 extension AppModel {
-    /// Whether an update may install now (UpdateGate): every account's status as shown, with the
-    /// system's own pending count for its domain.
     func updateGate() -> UpdateGate.Decision {
-        UpdateGate.decide(accounts.compactMap { a in status[a.id].map { UpdateGate.Domain($0, systemPending: systemPending[a.id]) } })
+        guard accountsLoaded else { return .wait([.pendingUnknown]) }
+        return UpdateGate.decide(accounts.map { a in
+            (pendingActivity[a.id] ?? PendingObservation()).domain(a.id, status: updateStatus[a.id])
+        })
     }
 }
 

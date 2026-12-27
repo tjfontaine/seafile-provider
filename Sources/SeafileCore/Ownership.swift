@@ -44,39 +44,26 @@ extension SyncEngine {
     static let ownersKey = "create_owners"
     static let leftoversKey = "leftovers"
 
-    func owners() async -> [String: Owner] {
-        guard let s = try? await store.meta(Self.ownersKey), let d = s.data(using: .utf8),
-              let raw = try? JSONDecoder().decode([String: String].self, from: d) else { return [:] }
-        // "<template>\t<kind>"; the first 269 build wrote the template alone
-        return raw.mapValues { v in
-            let parts = v.split(separator: "\t", maxSplits: 1).map(String.init)
-            return Owner(template: parts[0], kind: parts.count > 1 ? OwnerKind(rawValue: parts[1]) ?? .unknown : .unknown)
-        }
+    func owners() async -> [String: Owner] { (try? await store.owners()) ?? [:] }
+
+    func claimAdoption(_ id: ItemID, template: String) async throws -> Bool {
+        guard id.libraryRepo == nil, !template.isEmpty else { return false }
+        return try await store.claimAdoption(id.raw, template: template)
     }
 
-    func saveOwners(_ m: [String: Owner]) async {
-        let raw = m.mapValues { "\($0.template)\t\($0.kind.rawValue)" }
-        if let d = try? JSONEncoder().encode(raw) { try? await store.setMeta(Self.ownersKey, String(decoding: d, as: UTF8.self)) }
-    }
-
-    /// Records that `template`'s item now holds `id`, and how.
     func noteOwner(_ id: ItemID, template: String?, kind: OwnerKind) async {
         guard let template, id.libraryRepo == nil else { return }
-        var m = await owners()
-        let o = Owner(template: template, kind: kind)
-        guard m[id.raw] != o else { return }
-        m[id.raw] = o
-        await saveOwners(m)
+        do { try await store.recordOwner(id.raw, template: template, kind: kind) }
+        catch { await diagnostics.log(.error, "write", "record owner: \(Redact.error(error))") }
     }
 
-    func recordedOwner(of id: ItemID) async -> Owner? { await owners()[id.raw] }
-
-    /// The templates the journal shows answered with `id` (state from before 269). More than one, or
-    /// none, is ambiguous (finding 269b: a guess from the latest one picked the wrong item).
-    func journalTemplates(answeredWith id: ItemID) async -> Set<String> {
-        let done = (try? await store.journal(states: [.done])) ?? []
-        return Set(done.filter { ($0.kind == .createDirectory || $0.kind == .createFile)
-            && ($0.itemID == id || $0.resultName == id.raw) }.compactMap(\.templateID))
+    func recordedOwner(of id: ItemID) async -> Owner? {
+        do { return try await store.owner(id.raw) }
+        catch {
+            // A failed read is not permission to adopt the item or fall back to the journal.
+            await diagnostics.log(.error, "write", "read owner: \(Redact.error(error))")
+            return Owner(template: "", kind: .unknown)
+        }
     }
 
     /// Whether the folder at `r` holds a file on the server: the map first, else the server, folder by
@@ -115,8 +102,13 @@ extension SyncEngine {
     /// only one; nil when unknown or ambiguous. A delete it lets through still meets the 269c hold.
     func owner(of id: ItemID) async -> String? {
         if let o = await recordedOwner(of: id) { return o.template }
-        let t = await journalTemplates(answeredWith: id)
-        return t.count == 1 ? t.first : nil
+        do {
+            let templates = try await store.journalTemplates(answeredWith: id)
+            return templates.count == 1 ? templates.first : nil
+        } catch {
+            await diagnostics.log(.error, "write", "read owner journal: \(Redact.error(error))")
+            return "" // Do not let a template delete through on a failed lookup.
+        }
     }
 
     /// A delete or Move to Trash of a folder with files, through an id last handed to a create that
@@ -124,8 +116,8 @@ extension SyncEngine {
     /// confirms (269c). The item deleted on this Mac may be an empty leftover bound to the filled folder.
     func holdDeleteIfUnproven(_ id: ItemID) async throws {
         guard let r = map.record(id), r.entry.isDirectory,
-              let o = await recordedOwner(of: id), o.kind == .adopted || o.kind == .unknown, await hasFiles(r) else { return }
-        await noteHeldDelete(id, r)
+              let o = try await store.owner(id.raw), o.kind == .adopted || o.kind == .unknown, await hasFiles(r) else { return }
+        if try await store.holdDelete(id.raw, owner: o) { onChange?() }
         await diagnostics.log(.warning, "write", "delete of \(id.raw) held: its server folder has files and its last create brought none",
                               public: "delete of \(id.raw) held: the server folder has files and the item's last create brought none; shown in Needs a look")
         throw EngineError.notAllowed(Self.heldPrefix + " the folder on the server has files")
@@ -135,31 +127,20 @@ extension SyncEngine {
     static let heldPrefix = "held:"
 
     func heldDeletes() async -> [String: Date] {
-        guard let s = try? await store.meta(Self.heldDeletesKey) else { return [:] }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        return (try? dec.decode([String: Date].self, from: Data(s.utf8))) ?? [:]
+        do { return try await store.heldDeletes() }
+        catch {
+            await diagnostics.log(.error, "write", "read held deletes: \(Redact.error(error))")
+            return [:]
+        }
     }
 
-    func saveHeldDeletes(_ m: [String: Date]) async {
-        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        try? await store.setMeta(Self.heldDeletesKey, m.isEmpty ? nil : (try? enc.encode(m)).map { String(decoding: $0, as: UTF8.self) })
-    }
-
-    func noteHeldDelete(_ id: ItemID, _ r: ItemRecord) async {
-        var m = await heldDeletes()
-        guard m[id.raw] == nil else { return }
-        m[id.raw] = Date()
-        await saveHeldDeletes(m)
-        onChange?()
-    }
-
-    /// Mark as Resolved on a held delete: the person confirmed; the next delete goes through.
+    /// Mark as Resolved: only a still-held item can become confirmed.
     func confirmHeldDelete(_ raw: String) async {
-        var m = await heldDeletes()
-        guard m.removeValue(forKey: raw) != nil else { return }
-        await saveHeldDeletes(m)
-        var o = await owners()
-        if var e = o[raw] { e.kind = .confirmed; o[raw] = e; await saveOwners(o) }
+        do { guard try await store.confirmHeldDelete(raw) else { return } }
+        catch {
+            await diagnostics.log(.error, "write", "confirm held delete: \(Redact.error(error))")
+            return
+        }
         await diagnostics.log(.info, "write", "held delete of \(raw) confirmed", public: "held delete of \(raw) confirmed by the person")
     }
 

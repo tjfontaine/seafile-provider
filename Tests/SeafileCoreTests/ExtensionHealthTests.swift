@@ -28,7 +28,7 @@ import Testing
         // the last status file said "Up to date": not any more
         let shown = StatusSnapshot(accountID: "a", state: .upToDate).shown(serverUnreachable: false, extensionOff: true)
         #expect(shown.state == .error && shown.line() == "Not syncing: Finder extension is off")
-        #expect(StatusSnapshot(accountID: "a", state: .upToDate).shown(serverUnreachable: false).state == .upToDate)
+        #expect(StatusSnapshot(accountID: "a", state: .upToDate).shown(serverUnreachable: false, systemPending: 0).state == .upToDate)
         // the header
         #expect(ExtensionHealth.header(off: 2, accounts: 2) == "Not syncing: Finder extension is off")
         #expect(ExtensionHealth.header(off: 1, accounts: 2) == "1 account not syncing: Finder extension is off")

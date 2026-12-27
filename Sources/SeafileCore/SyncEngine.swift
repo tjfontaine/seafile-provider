@@ -1472,6 +1472,37 @@ public actor SyncEngine {
         throw EngineError.noSuchItem(id)
     }
 
+    private struct ImportParent: Hashable {
+        let repo: RepoID
+        let path: Data // Server paths are byte-sensitive, unlike Swift String equality.
+    }
+    private var importListings: [ImportParent: Task<[ListedEntry], any Error>] = [:]
+
+    // Share only an outstanding parent read, never a completed answer or a claim.
+    private func importListing(_ repo: RepoID, path: String) async throws -> [ListedEntry] {
+        let key = ImportParent(repo: repo, path: Data(path.utf8))
+        if let task = importListings[key] { return try await task.value }
+        let task = Task {
+            defer { importListings[key] = nil }
+            return try await client.listEntries(repo, path: path)
+        }
+        importListings[key] = task
+        return try await task.value
+    }
+
+    private func liveFolder(_ record: ItemRecord) async throws -> Bool {
+        let parentPath = String(record.path.prefix(upTo: record.path.lastIndex(of: "/")!))
+        let entries: [ListedEntry]
+        do { entries = try await importListing(record.repo, path: parentPath.isEmpty ? "/" : parentPath) }
+        catch SeafileError.notFound { return false }
+        let matches = entries.filter { $0.dirent.name == record.name }
+        guard matches.count == 1, let remote = matches.first, remote.dirent.isDirectory else { return false }
+        // Directory hashes change with children. A known stable UUID, unlike the hash,
+        // must still be present and identical; stock servers have no binding to check.
+        guard let known = try await store.serverID(record.id) else { return true }
+        return remote.serverID == known
+    }
+
     /// Creates a file or folder. `stagedFile` is our own copy of the content (moved into the staging area by
     /// the caller); it is deleted once the server has it. Returns the item; its name may differ if the server
     /// kept both, and its id may be that of an item already there (same content, or a folder merged into).
@@ -1486,13 +1517,15 @@ public actor SyncEngine {
     /// `background`: a file of at least `UploadPolicy.backgroundThreshold` is journalled and answered at
     /// once, as not yet uploaded (`hasLocalChanges`), and sent in the background ("Large uploads and
     /// cancellation", ARCHITECTURE.md); `progress` keeps counting its bytes.
+    /// `mayAlreadyExist` permits initial read-only folder adoption; a replay can prove ownership instead.
     public func create(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                       template: String? = nil, systemPackage: Bool? = nil, background: Bool = false,
+                       template: String? = nil, systemPackage: Bool? = nil, mayAlreadyExist: Bool = false, background: Bool = false,
                        progress: (@Sendable (Int64) -> Void)? = nil) async throws -> ProviderItem {
         // paused: a file is journalled and answered early, and sent after Resume (createItem); never an
         // error the system takes as an outage (it would hold every read too, 081c225)
         let made = try await createItem(in: parent, name: name, isDirectory: isDirectory, stagedFile: stagedFile, mtime: mtime,
-                                        template: template, packageWithoutContents: isDirectory && stagedFile == nil && systemPackage == true,
+                                        template: template, mayAlreadyExist: mayAlreadyExist,
+                                        packageWithoutContents: isDirectory && stagedFile == nil && systemPackage == true,
                                         background: background, progress: progress)
         // the system hands a folder we keep as plain over as a package now: it is one again (269, the
         // filled photoslibrary after the 268 re-import), so its type and fetch follow the system
@@ -1512,7 +1545,7 @@ public actor SyncEngine {
     }
 
     func createItem(in parent: ItemID, name: String, isDirectory: Bool, stagedFile: String?, mtime: Date?,
-                    template: String?, packageWithoutContents: Bool = false, background: Bool = false,
+                    template: String?, mayAlreadyExist: Bool = false, packageWithoutContents: Bool = false, background: Bool = false,
                     progress: (@Sendable (Int64) -> Void)?) async throws -> ProviderItem {
         // The staged copy is ours from the call: removed on every throw before the journal holds it
         // (findings 49, 70), the top-level and junk refusals included.
@@ -1561,19 +1594,22 @@ public actor SyncEngine {
         // During reimport the system can replay a server folder as a local create.
         // This is a lookup, never a write. Don't adopt files, packages, ambiguous
         // templates, or stale mappings. Protect adopted trees even if writes are enabled later.
-        if isDirectory, stagedFile == nil, !packageWithoutContents, !isPackageName(name),
-           let template, let library = libraries[repo], isReadOnly(library), !library.encrypted,
-           let id = map.id(repo: repo, path: path), let record = map.record(id),
-           record.entry.isDirectory, record.path == path,
-           let remote = try await client.dirent(repo, path: path), remote.isDirectory,
-           // A directory hash changes with its children and may be zero in the map.
-           // Match the live path and type, not that mutable content version.
-           remote.name == name,
-           !(await mustNotAnswer(id, template: template, packageWithoutContents: false)),
-           map.id(repo: repo, path: path) == id, let matched = item(id), matched.readOnly,
-           matched.isDirectory, !matched.hasLocalChanges {
-            if await recordedOwner(of: id) == nil {
-                await noteOwner(id, template: template, kind: .adopted)
+        if isDirectory, stagedFile == nil, let library = libraries[repo], isReadOnly(library) {
+            let refusal = EngineError.notAllowed(library.isReadOnly ? "\(library.name) is read-only" : Self.sharedReadOnly(library.name))
+            guard !library.encrypted, !packageWithoutContents, !isPackageName(name),
+                  let template, !template.isEmpty,
+                  let id = map.id(repo: repo, path: path), let record = map.record(id),
+                  record.entry.isDirectory, record.path == path, record.parent == parent,
+                  !ReimportMatch.isOurs(template) || template == id.raw,
+                  item(id)?.hasLocalChanges == false else { throw refusal }
+            let owner = try await store.owner(id.raw)
+            guard owner.map({ $0.template == template }) ?? (mayAlreadyExist || template == id.raw),
+                  try await liveFolder(record), !Task.isCancelled,
+                  map.record(id) == record, item(id)?.readOnly == true,
+                  try await claimAdoption(id, template: template),
+                  map.id(repo: repo, path: path) == id, map.record(id) == record,
+                  let matched = item(id), matched.readOnly, matched.isDirectory, !matched.hasLocalChanges else {
+                throw refusal
             }
             return matched
         }

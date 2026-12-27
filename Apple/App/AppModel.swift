@@ -109,19 +109,6 @@ final class AppModel {
             }
             // a pause on serverUnreachable from before this launch is cleared (a trial Mac, 2026-12-20)
             for a in self.accounts where !self.unreachable.contains(a.id) && !self.paused { await DomainController.serverReachable(a, why: "launch") }
-            #if os(macOS) || os(iOS)
-            let rootCapKey = "SeafileRootCapabilitiesVersion"
-            if UserDefaults.standard.integer(forKey: rootCapKey) < 4, !self.accounts.isEmpty {
-                for a in self.accounts {
-                    let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(a.id), displayName: a.displayName)
-                    if let mgr = NSFileProviderManager(for: domain) {
-                        try? await mgr.reimportItems(below: .rootContainer)
-                        try? await mgr.signalEnumerator(for: .rootContainer)
-                    }
-                }
-                UserDefaults.standard.set(4, forKey: rootCapKey)
-            }
-            #endif
             #if os(macOS) || os(Linux)
             self.imports.resumeUnfinished { self.client(for: $0) }
             // registered once setup is done, where the checkbox is shown, never at a first launch (finding 110);
@@ -379,7 +366,20 @@ final class AppModel {
     }
 
     func reload() {
-        do { accounts = try AppGroup.accounts.load() } catch {
+        do {
+            let loaded = try AppGroup.accounts.load()
+            let ids = Set(loaded.map(\.id))
+            if ids != Set(accounts.map(\.id)) {
+                pendingCheck?.cancel()
+                pendingCheck = nil
+                pendingCheckedAt = .distantPast
+                pendingActivity = pendingActivity.filter { ids.contains($0.key) }
+                updateStatus = updateStatus.filter { ids.contains($0.key) }
+            }
+            accounts = loaded
+            accountsLoaded = true
+        } catch {
+            accountsLoaded = false
             Self.log.error("accounts: \(Redact.code(error), privacy: .public)")
             problem = .accounts
         }
@@ -395,8 +395,10 @@ final class AppModel {
     @ObservationIgnored var signedInAt: [String: Date] = [:]
 
     /// The system's pending set per account (finding 203), counted at most every 30 s (it is enumerated).
-    @ObservationIgnored var systemPending: [String: Int] = [:]
-    @ObservationIgnored var pendingActivity: [String: PendingSummary] = [:]
+    @ObservationIgnored var pendingActivity: [String: PendingObservation] = [:]
+    // Only actual status files can clear the gate, not synthetic pause/sign-in snapshots.
+    @ObservationIgnored var updateStatus: [String: StatusSnapshot] = [:]
+    @ObservationIgnored var accountsLoaded = false
     @ObservationIgnored var pendingCheckedAt: Date = .distantPast
     @ObservationIgnored var pendingCheck: Task<Void, Never>?
     /// When each account's extension was last woken for writes it left waiting (ExtensionWake).
@@ -405,25 +407,27 @@ final class AppModel {
     func readStatus() {
         // every 5 s while anything is waiting or syncing, else every 30 s (finding 261: a copy of 30 files
         // read "Up to date" while the system still held them)
-        let busy = systemPending.values.contains { $0 > 0 } || status.values.contains { $0.state == .syncing }
+        let busy = pendingActivity.values.contains { $0.current?.total != 0 } || status.values.contains { $0.state == .syncing }
         if Date().timeIntervalSince(pendingCheckedAt) >= (busy ? 5 : 30), pendingCheck == nil {
             pendingCheckedAt = Date()
             let list = accounts
             pendingCheck = Task { [weak self] in
-                var n: [String: PendingSummary] = [:]
-                for a in list { n[a.id] = await DomainController.pendingSummary(a) }
-                self?.systemPending = n.mapValues(\.total)
-                self?.pendingActivity = n
+                for a in list {
+                    let summary = await DomainController.pendingSummary(a)
+                    guard !Task.isCancelled else { return }
+                    self?.pendingActivity[a.id, default: PendingObservation()].record(summary)
+                }
                 // refused-here rows whose item was removed on this Mac go (finding 260): the system tells
                 // the extension nothing about an item it never had
                 for a in list {
-                    let rows = AppGroup.status(a.id).read()?.needsALook.filter { $0.kind == .refusedHere } ?? []
+                    guard !Task.isCancelled else { return }
+                    let rows = self?.updateStatus[a.id]?.needsALook.filter { $0.kind == .refusedHere } ?? []
                     guard !rows.isEmpty, let root = await DomainController.rootURL(a) else { continue }
                     let gone = RefusalSweep.gone(rows, root: root) { FileManager.default.fileExists(atPath: $0.path) }
                     for id in gone { self?.post(.dismiss(needsALookID: id), to: a) }
                     if !gone.isEmpty { AppModel.log.notice("refused rows cleared: \(gone.count, privacy: .public) item(s) no longer on this Mac") }
                 }
-                self?.pendingCheck = nil
+                if !Task.isCancelled { self?.pendingCheck = nil }
             }
         }
         var s: [String: StatusSnapshot] = [:]
@@ -432,6 +436,8 @@ final class AppModel {
             // the watcher's refusal from before a new sign-in no longer counts (its next poll clears it)
             let refused = tokenRefused.contains(a.id) && (since.map { Date().timeIntervalSince($0) > 60 } ?? true)
             let raw = AppGroup.status(a.id).read()
+            updateStatus[a.id] = raw
+            let pending = pendingActivity[a.id]?.current
             // a detached chunk waiting or in flight: the extension was ended mid-upload, woken sooner
             let inFlight = raw.map { $0.pendingUploads > 0 } == true && ChunkFiles.inFlight(root: AppGroup.container, accountID: a.id)
             // paused: nothing is meant to move, so the extension is not woken for waiting writes
@@ -446,8 +452,8 @@ final class AppModel {
             let alive = StatusSnapshot.isProcessAlive(raw?.pid)
             s[a.id] = base?
                 .shown(serverUnreachable: unreachable.contains(a.id), tokenRefused: refused, signedInAt: since,
-                       systemPending: pendingActivity[a.id]?.active, paused: paused, extensionOff: extensionOff.contains(a.id),
-                       writerAlive: alive, held: pendingActivity[a.id].map { $0.total - $0.active } ?? 0)
+                       systemPending: pending?.active, paused: paused, extensionOff: extensionOff.contains(a.id),
+                       writerAlive: alive, held: pending.map { $0.total - $0.active } ?? 0)
         }
         if s != status {
             for a in accounts { if let snap = s[a.id], snap != status[a.id] { notifier.statusChanged(account: a, snapshot: snap) } }
@@ -455,7 +461,7 @@ final class AppModel {
             for a in accounts {
                 let n = s[a.id], o = status[a.id]
                 if n?.state != o?.state || n?.pendingUploads != o?.pendingUploads {
-                    AppModel.log.notice("menu status: \(n?.state.rawValue ?? "none", privacy: .public) pending \(n?.pendingUploads ?? 0, privacy: .public) system \(self.systemPending[a.id] ?? -1, privacy: .public)")
+                    AppModel.log.notice("menu status: \(n?.state.rawValue ?? "none", privacy: .public) pending \(n?.pendingUploads ?? 0, privacy: .public) system \(self.pendingActivity[a.id]?.current?.total ?? -1, privacy: .public)")
                 }
                 // the downloads part of the menu, like the uploads' "menu line" (fc99e08: never seen)
                 if n?.downloads?.line != o?.downloads?.line {
@@ -655,8 +661,10 @@ final class AppModel {
 
     /// Changes not uploaded yet, for the Remove confirmation (finding 119); nil when unknown.
     func pendingChanges(_ account: AccountConfig) -> Int? {
-        guard let system = systemPending[account.id], let journal = status[account.id]?.pendingUploads else { return nil }
-        return max(system, journal)
+        let system = pendingActivity[account.id]?.safetyCount
+        let journal = updateStatus[account.id]?.pendingUploads
+        let count = max(system ?? 0, journal ?? 0)
+        return count > 0 || (system != nil && journal != nil) ? count : nil
     }
     /// Items that couldn't be uploaded, for the same confirmation (272).
     func notUploaded(_ account: AccountConfig) -> Int {

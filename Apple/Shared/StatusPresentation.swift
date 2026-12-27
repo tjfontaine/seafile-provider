@@ -44,8 +44,13 @@ public enum StatusPresentation {
             syncingLine(max(s.activeTransfers, s.pendingUploads))
         case .offline: "Can't reach the server"
         case .paused: "Paused"
-        case .error: s.message == StatusSnapshot.pendingReview ? StatusSnapshot.pendingReview :
-            (s.message == ExtensionHealth.statusLine ? ExtensionHealth.statusLine : "Can't sync right now")
+        case .error:
+            switch s.message {
+            case StatusSnapshot.pendingReview: StatusSnapshot.pendingReview
+            case StatusSnapshot.pendingUnknown: StatusSnapshot.pendingUnknown
+            case ExtensionHealth.statusLine: ExtensionHealth.statusLine
+            default: "Can't sync right now"
+            }
         case .signedOut: "Signed out"
         }
     }

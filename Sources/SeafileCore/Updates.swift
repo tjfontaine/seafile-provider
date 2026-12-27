@@ -50,6 +50,7 @@ public enum UpdateGate {
         /// Writes in the journal not yet done (pending or sent), or held by the system and not yet handed
         /// to the extension, whichever is more.
         public var pendingWrites: Int
+        public var pendingUnknown = false
         /// System requests running in the extension (uploads and fetches).
         public var activeTransfers: Int
         /// Needs a look rows for a held delete (269c): the person still has to decide.
@@ -70,16 +71,19 @@ public enum UpdateGate {
             self.init(accountID: s.accountID, pendingWrites: max(s.pendingUploads, systemPending ?? 0),
                       activeTransfers: s.activeTransfers, heldDeletes: s.needsALook.filter { $0.kind == .deleteHeld }.count,
                       updated: s.updated)
+            pendingUnknown = systemPending == nil
         }
     }
 
     public enum Reason: Sendable, Equatable, CustomStringConvertible {
+        case pendingUnknown
         case pendingWrites(Int)
         case transferInFlight(Int)
         case heldDelete(Int)
 
         public var description: String {
             switch self {
+            case .pendingUnknown: "pending changes unknown"
             case .pendingWrites(let n): "pending writes \(n)"
             case .transferInFlight(let n): "transfers in flight \(n)"
             case .heldDelete(let n): "held deletes \(n)"
@@ -103,17 +107,36 @@ public enum UpdateGate {
     public static let staleAfter: TimeInterval = StatusSnapshot.staleAfter
 
     /// Clear only when no domain has pending writes, a transfer in flight, or a held delete. Counts are
-    /// summed over the domains. An account with no status file yet adds nothing: its extension has not
-    /// run, so nothing of it is in flight, and its journal (if any) survives the update.
+    /// summed over all configured domains, including ones whose status is unknown.
     public static func decide(_ domains: [Domain], now: Date = Date()) -> Decision {
         let pending = domains.reduce(0) { $0 + max(0, $1.pendingWrites) }
         let active = domains.filter { now.timeIntervalSince($0.updated) <= staleAfter }.reduce(0) { $0 + max(0, $1.activeTransfers) }
         let held = domains.reduce(0) { $0 + max(0, $1.heldDeletes) }
         var reasons: [Reason] = []
+        if domains.contains(where: \.pendingUnknown) { reasons.append(.pendingUnknown) }
         if pending > 0 { reasons.append(.pendingWrites(pending)) }
         if active > 0 { reasons.append(.transferInFlight(active)) }
         if held > 0 { reasons.append(.heldDelete(held)) }
         return reasons.isEmpty ? .clear : .wait(reasons)
+    }
+}
+
+/// A failed enumeration invalidates the display, not the last known safety count.
+public struct PendingObservation: Sendable {
+    public private(set) var current: PendingSummary?
+    public private(set) var safetyCount: Int?
+    public init() {}
+
+    public mutating func record(_ summary: PendingSummary?) {
+        current = summary
+        if let summary { safetyCount = summary.total }
+        else if safetyCount == 0 { safetyCount = nil }
+    }
+
+    public func domain(_ id: String, status: StatusSnapshot?) -> UpdateGate.Domain {
+        var domain = UpdateGate.Domain(status ?? StatusSnapshot(accountID: id, state: .error), systemPending: safetyCount)
+        domain.pendingUnknown = current == nil || status == nil
+        return domain
     }
 }
 

@@ -25,6 +25,7 @@ enum DomainController {
         try await NSFileProviderManager.add(d)
         // made with the current properties: nothing to upgrade at the next launch (finding 82)
         UserDefaults.standard.set(DomainFormat.current, forKey: DomainFormat.key(account.id))
+        RootCapabilityMigration(account.id).completed(.signal) // new domains already have current capabilities
     }
 
     /// `NSFileProviderDomain.supportsStringSearchRequest` (macOS 26): lets Finder and
@@ -102,14 +103,25 @@ enum DomainController {
             let registered = have.first { $0.identifier.rawValue == a.id }
             // a launch argument (-domainFormat.<id> 5) arrives as a string: read either (finding 126 nit)
             let stored = DomainFormat.storedVersion(defaults.object(forKey: key))
-            // nothing may be waiting to upload while the domain is re-imported (finding 85): the system's
-            // pending set and our journal (the status file: open writes and failed ones)
-            let status = AppGroup.status(a.id).read()
-            let journal = status.map { DomainFormat.unsynced(pendingUploads: $0.pendingUploads, needsALook: $0.needsALook) }
-            let system = registered == nil ? 0 : await systemPending(a)
-            let pending: Int? = journal.flatMap { j in system.map { j + $0 } }
-            let plan = DomainFormat.plan(registered: registered != nil, stored: stored, escalated: defaults.bool(forKey: resetKey),
-                                         registeredSyncsTrash: registered?.supportsSyncingTrash, pending: pending)
+            let root = RootCapabilityMigration(a.id)
+            let escalated = defaults.bool(forKey: resetKey)
+            func formatPlan(_ pending: Int?) -> DomainFormat.Plan {
+                DomainFormat.plan(registered: registered != nil, stored: stored, escalated: escalated,
+                                  registeredSyncsTrash: registered?.supportsSyncingTrash, pending: pending)
+            }
+            // Inspect the journal and enumerate only for a reimport, once for both migrations.
+            let formatDue = formatPlan(nil).deferred
+            let rootDue = registered != nil && root.next == .reimport
+            var pending: Int?
+            if formatDue || rootDue {
+                let file = AppGroup.status(a.id)
+                if root.journalClear(file.read()) {
+                    // Enumeration may take seconds. Check again for writes that started meanwhile.
+                    let system = await systemPending(a)
+                    if system != 0 || root.canReimport(status: file.read(), systemPending: system) { pending = system }
+                }
+            }
+            let plan = formatPlan(pending)
             // notice, not info: info isn't kept, so the Mac saw no upgrade line at all (finding 160)
             log.notice("domain upgrade: account \(a.id, privacy: .public) stored=\(stored.map(String.init) ?? "none", privacy: .public) current=\(DomainFormat.current) registered=\(registered != nil) syncsTrash=\(registered.map { String($0.supportsSyncingTrash) } ?? "unknown", privacy: .public) plan=\(plan.steps.map(\.rawValue).joined(separator: ","), privacy: .public) deferred=\(plan.deferred)")
             if plan.deferred { log.notice("domain upgrade: removeAndAdd deferred for \(a.id, privacy: .public), \(pending.map(String.init) ?? "unknown", privacy: .public) items not on the server yet; tried again at the next launch") }
@@ -118,7 +130,9 @@ enum DomainController {
                 do {
                     switch step {
                     case .reAdd: try await add(a)
-                    case .reimport: try await reimport(a)
+                    case .reimport:
+                        try await reimport(a)
+                        root.completed(.reimport)
                     case .removeAndAdd:
                         guard let registered else { break }
                         // the same identifier and name as registered: its folder keeps its path (181)
@@ -156,7 +170,21 @@ enum DomainController {
                 }
             }
             // tried again at the next launch if a step failed (add records the current format itself)
-            defaults.set(ok ? DomainFormat.current : (stored ?? 1), forKey: key)
+            if stored == nil || (ok && stored != DomainFormat.current) {
+                defaults.set(ok ? DomainFormat.current : (stored ?? 1), forKey: key)
+            }
+            guard ok, registered != nil else { continue }
+            if root.next == .reimport {
+                guard pending == 0 else { continue }
+                do {
+                    try await reimport(a)
+                    root.completed(.reimport)
+                } catch {
+                    log.error("root capabilities: reimport failed: \(Redact.code(error), privacy: .public)")
+                    continue
+                }
+            }
+            if root.next == .signal, await signalRoot(a) { root.completed(.signal) }
         }
         return shown
     }
@@ -464,7 +492,8 @@ enum DomainController {
     /// Tells the system the extension's state was reset (for example after "Reset local state" in Diagnostics).
     static func reimport(_ account: AccountConfig) async throws {
         // the registered domain's manager: after a re-registration its name may differ from ours (181)
-        try await manager(account)?.reimportItems(below: .rootContainer)
+        guard let manager = await manager(account) else { throw CocoaError(.featureUnsupported) }
+        try await manager.reimportItems(below: .rootContainer)
     }
 }
 

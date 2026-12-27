@@ -79,7 +79,7 @@ import Testing
     @Test func f203_staleSyncingAndThePendingSet() {
         let now = Date()
         let old = StatusSnapshot(accountID: "a", state: .syncing, activeTransfers: 1, updated: now.addingTimeInterval(-73 * 60))
-        #expect(old.shown(serverUnreachable: false, now: now).state == .upToDate)
+        #expect(old.shown(serverUnreachable: false, systemPending: 0, now: now).state == .upToDate)
         #expect(old.shown(serverUnreachable: false, systemPending: 2, now: now).state == .syncing)
         let fresh = StatusSnapshot(accountID: "a", state: .syncing, updated: now.addingTimeInterval(-20))
         #expect(fresh.shown(serverUnreachable: false, now: now).state == .syncing)

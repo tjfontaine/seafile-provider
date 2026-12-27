@@ -865,7 +865,7 @@ extension MacRetestTests {
 
         let s = StatusSnapshot(accountID: "a", state: .upToDate, lastSync: t0)
         #expect(s.shown(serverUnreachable: true).state == .offline)
-        #expect(s.shown(serverUnreachable: false) == s)
+        #expect(s.shown(serverUnreachable: false, systemPending: 0) == s)
         #expect(StatusSnapshot(accountID: "a", state: .signedOut).shown(serverUnreachable: true).state == .signedOut)
         #expect(s.shown(serverUnreachable: true).line(now: t0.addingTimeInterval(3 * 3600)) == "Can't reach the server. Last synced 3 hours ago.")
         #expect(RelativeTime.ago(t0, now: t0.addingTimeInterval(86400 * 2)) == "2 days ago")

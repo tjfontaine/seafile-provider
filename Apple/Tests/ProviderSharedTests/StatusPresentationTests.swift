@@ -7,6 +7,12 @@ import AppKit
 @testable import ProviderShared
 
 @Suite struct StatusPresentationTests {
+    @Test func unknownPendingIsNotAGreenCheck() {
+        let s = StatusSnapshot(accountID: "a", state: .upToDate).shown(serverUnreachable: false, systemPending: nil)
+        #expect(StatusPresentation.shortLine(s, signedOut: false) == "Can’t verify pending changes")
+        #expect(StatusPresentation.accountState(s, signedOut: false) == .cantSync)
+    }
+
     @Test func panelSymbol_followsBadgeAndUpToDateIsACheck() {
         #expect(MenuBarState.upToDate.panelSymbol == "checkmark.circle.fill")
         for s in MenuBarState.allCases where s != .upToDate { #expect(s.panelSymbol == s.badgeSymbol) }

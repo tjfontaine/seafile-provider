@@ -33,6 +33,54 @@ import Testing
         #expect(c.userAgent.hasPrefix("seafile-provider/") && c.userAgent.contains("; "))
     }
 
+    @Test func unknownPendingNeverReportsClear() {
+        for state in [StatusSnapshot(accountID: "a", state: .upToDate),
+                      StatusSnapshot(accountID: "a", state: .syncing, updated: Self.t0)] {
+            let shown = state.shown(serverUnreachable: false, systemPending: nil, writerAlive: false)
+            #expect(shown.state == .error)
+            #expect(!UpdateGate.decide([.init(state, systemPending: nil)]).isClear)
+        }
+    }
+
+    @Test func pendingFailureRetainsOnlySafetyCounts() {
+        var reading = PendingObservation()
+        var summary = PendingSummary()
+        summary.record(library: true, uploading: false, blocked: true)
+        let idle = StatusSnapshot(accountID: "a", state: .upToDate)
+        reading.record(summary)
+        reading.record(nil)
+        #expect(reading.current == nil)
+        #expect(UpdateGate.decide([reading.domain("a", status: idle)]) == .wait([.pendingUnknown, .pendingWrites(1)]))
+        reading.record(PendingSummary())
+        #expect(UpdateGate.decide([reading.domain("a", status: nil)]) == .wait([.pendingUnknown]))
+        #expect(UpdateGate.decide([reading.domain("a", status: idle)]) == .clear)
+        reading.record(nil)
+        #expect(reading.safetyCount == nil) // a stale zero cannot reassure the remove dialog
+        reading.record(PendingSummary())
+        #expect(reading.safetyCount == 0)
+    }
+
+    @Test func rootMigrationIsPerAccountAndResumesAfterReimport() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let a = RootCapabilityMigration("a", defaults: defaults)
+        let b = RootCapabilityMigration("b", defaults: defaults)
+        let idle = StatusSnapshot(accountID: "a", state: .upToDate)
+        #expect(a.next == .reimport)
+        #expect(!a.canReimport(status: nil, systemPending: 0))
+        #expect(!a.canReimport(status: idle, systemPending: nil))
+        #expect(!a.canReimport(status: idle, systemPending: 1))
+        #expect(!a.canReimport(status: StatusSnapshot(accountID: "a", state: .syncing, pendingUploads: 2), systemPending: 0))
+        #expect(!a.canReimport(status: StatusSnapshot(accountID: "a", state: .syncing, activeTransfers: 2), systemPending: 0))
+        #expect(a.canReimport(status: idle, systemPending: 0))
+        a.completed(.reimport)
+        #expect(RootCapabilityMigration("a", defaults: defaults).next == .signal)
+        a.completed(.signal)
+        #expect(a.next == nil)
+        #expect(b.next == .reimport)
+    }
+
     // MARK: the gate
 
     static func domain(_ id: String = "a", pending: Int = 0, active: Int = 0, held: Int = 0, age: TimeInterval = 0) -> UpdateGate.Domain {
@@ -70,7 +118,7 @@ import Testing
         #expect(UpdateGate.Domain(s).pendingWrites == 1)
         // other Needs a look rows don't hold an update (only a delete the person still has to decide)
         let other = StatusSnapshot(accountID: "a", state: .upToDate, needsALook: [kept], updated: Self.t0)
-        #expect(UpdateGate.decide([UpdateGate.Domain(other)], now: Self.t0) == .clear)
+        #expect(UpdateGate.decide([UpdateGate.Domain(other, systemPending: 0)], now: Self.t0) == .clear)
     }
 
     // MARK: channel and quiet window

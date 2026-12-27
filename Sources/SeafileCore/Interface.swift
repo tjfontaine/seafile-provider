@@ -933,6 +933,42 @@ public struct Reachability: Sendable, Equatable {
     }
 }
 
+/// The former global marker was set even on failure. Only an account-specific
+/// checkpoint proves that its reimport or subsequent signal succeeded.
+public struct RootCapabilityMigration {
+    public enum Step { case reimport, signal }
+    private static let version = 4
+    private let accountID: String
+    private let defaults: UserDefaults
+    private var key: String { "SeafileRootCapabilitiesVersion.\(accountID)" }
+    private var imported: String { "SeafileRootCapabilitiesImported.\(accountID)" }
+
+    public init(_ accountID: String, defaults: UserDefaults = .standard) {
+        self.accountID = accountID
+        self.defaults = defaults
+    }
+
+    public var next: Step? {
+        guard defaults.integer(forKey: key) < Self.version else { return nil }
+        return defaults.integer(forKey: imported) < Self.version ? .reimport : .signal
+    }
+
+    public func completed(_ step: Step) {
+        defaults.set(Self.version, forKey: step == .signal ? key : imported)
+    }
+
+    public func journalClear(_ status: StatusSnapshot?) -> Bool {
+        guard let status, status.accountID == accountID,
+              DomainFormat.unsynced(pendingUploads: status.pendingUploads, needsALook: status.needsALook) == 0 else { return false }
+        return !status.needsALook.contains { $0.kind == .deleteHeld } &&
+            (status.activeTransfers == 0 || Date().timeIntervalSince(status.updated) > UpdateGate.staleAfter)
+    }
+
+    public func canReimport(status: StatusSnapshot?, systemPending: Int?) -> Bool {
+        systemPending == 0 && journalClear(status)
+    }
+}
+
 /// Pending containers may represent descendants, not individual transfers.
 public struct PendingSummary: Sendable {
     public private(set) var total = 0
@@ -945,6 +981,7 @@ public struct PendingSummary: Sendable {
 }
 
 extension StatusSnapshot {
+    public static let pendingUnknown = "Can’t verify pending changes"
     public static let pendingReview = "Local changes pending — check library permissions"
     /// The status as shown: when the app's watcher can't reach the server, an "Up to date" or "Syncing"
     /// file from the extension is out of date (finding 137).
@@ -979,7 +1016,11 @@ extension StatusSnapshot {
                 s.state = .upToDate // written while something ran, and nothing is waiting now
             }
         }
-        if s.state == .upToDate, waiting > 0 { s.state = .syncing }
+        if s.state == .upToDate, waiting > 0 || s.pendingUploads > 0 { s.state = .syncing }
+        if !serverUnreachable, s.state == .upToDate, systemPending == nil {
+            s.state = .error
+            s.message = Self.pendingUnknown
+        }
         if !serverUnreachable, held > 0, s.state == .upToDate, s.pendingUploads == 0, s.activeTransfers == 0 {
             s.state = .error
             s.message = Self.pendingReview
