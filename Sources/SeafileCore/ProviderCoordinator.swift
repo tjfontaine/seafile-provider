@@ -220,12 +220,15 @@ public struct CommandReportPayload: Codable, Sendable, Equatable {
     public var deviceID: String
     public var status: Status
     public var progress: CommandProgressReport?
+    public var result: [String: String]?
     public var error: String?
 
-    public init(deviceID: String, status: Status, progress: CommandProgressReport? = nil, error: String? = nil) {
+    public init(deviceID: String, status: Status, progress: CommandProgressReport? = nil,
+                result: [String: String]? = nil, error: String? = nil) {
         self.deviceID = deviceID
         self.status = status
         self.progress = progress
+        self.result = result
         self.error = error
     }
 
@@ -233,6 +236,7 @@ public struct CommandReportPayload: Codable, Sendable, Equatable {
         case deviceID = "device_id"
         case status
         case progress
+        case result
         case error
     }
 }

@@ -244,10 +244,25 @@ final class LocalMCPHost: @unchecked Sendable {
             await MainActor.run {
                 _ = Task { await DomainController.signal(acct) }
             }
+            try? await Task.sleep(for: .seconds(2))
+            let after = await MainActor.run { () -> (String, Int, Int) in
+                let st = bridge.model?.status[acct.id]
+                return (st?.state.rawValue ?? t.state, st?.pendingUploads ?? 0, st?.activeTransfers ?? 0)
+            }
             for cmd in ack.commands where cmd.kind != "ingest.start" && cmd.kind != "ingest.cancel" {
                 try? await coord.reportCommand(
                     commandID: cmd.commandID,
-                    payload: CommandReportPayload(deviceID: deviceID, status: .completed)
+                    payload: CommandReportPayload(
+                        deviceID: deviceID,
+                        status: .completed,
+                        result: [
+                            "signalled": "true",
+                            "domain_state": after.0,
+                            "pending_uploads": "\(after.1)",
+                            "pending_downloads": "\(after.2)",
+                            "app_version": appVer,
+                        ]
+                    )
                 )
             }
         }
