@@ -85,8 +85,10 @@ final class LocalMCPHost: @unchecked Sendable {
 
     let handler: LocalMCPHandler
     private let token: String
+    private let bridge: Bridge
     #if os(macOS) && canImport(Network)
     private var listener: NWListener?
+    private var heartbeatTask: Task<Void, Never>?
     private let queue = DispatchQueue(label: "seafile.local-mcp")
     #endif
 
@@ -95,7 +97,9 @@ final class LocalMCPHost: @unchecked Sendable {
         let tok = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
             + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         self.token = tok
-        self.handler = LocalMCPHandler(token: tok, backend: Bridge(model: model))
+        let b = Bridge(model: model)
+        self.bridge = b
+        self.handler = LocalMCPHandler(token: tok, backend: b)
     }
 
     func notifyImportEnded(_ job: ImportJob) {
@@ -127,17 +131,119 @@ final class LocalMCPHost: @unchecked Sendable {
             Self.serve(conn, handler: h, queue: self.queue)
         }
         listener.start(queue: queue)
+        startHeartbeatLoop()
         #endif
     }
 
     func stop() {
         #if os(macOS) && canImport(Network)
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         listener?.cancel()
         listener = nil
         #endif
     }
 
     #if os(macOS) && canImport(Network)
+    private func startHeartbeatLoop() {
+        guard heartbeatTask == nil else { return }
+        let b = self.bridge
+        heartbeatTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .seconds(2))
+            while !Task.isCancelled {
+                await Self.sendHeartbeatsOnce(bridge: b)
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    private struct HeartbeatTarget: Sendable {
+        let account: AccountConfig
+        let token: String
+        let state: String
+        let pendingUploads: Int
+        let pendingDownloads: Int
+        let imports: [ActiveImportReport]
+        let seal: Data?
+    }
+
+    private static func sendHeartbeatsOnce(bridge: Bridge) async {
+        let targets: [HeartbeatTarget] = await MainActor.run {
+            guard let model = bridge.model else { return [] }
+            let creds = KeychainCredentialStore()
+            let seal = AppGroup.seal
+            let allImports: [ActiveImportReport] = model.imports.jobs.map { job in
+                let done = job.outcome == .completed
+                let safe = done && job.failed == 0 && job.filesDone >= job.filesTotal
+                return ActiveImportReport(
+                    opID: job.id,
+                    repoID: job.repo,
+                    destination: job.destination,
+                    filesDone: job.filesDone,
+                    filesTotal: job.filesTotal,
+                    bytesDone: job.bytesDone,
+                    bytesTotal: job.bytesTotal,
+                    verifiedOnNAS: done && job.failed == 0 ? job.filesDone : 0,
+                    failed: job.failed,
+                    safeToEjectCard: safe
+                )
+            }
+            return model.accounts.compactMap { acct in
+                guard let tok = (try? creds.read(acct.credentialKey)) ?? nil, !tok.isEmpty else { return nil }
+                let st = model.status[acct.id]
+                return HeartbeatTarget(
+                    account: acct,
+                    token: tok,
+                    state: st?.state.rawValue ?? "idle",
+                    pendingUploads: st?.pendingUploads ?? 0,
+                    pendingDownloads: st?.activeTransfers ?? 0,
+                    imports: allImports,
+                    seal: seal
+                )
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let volumes = (try? VolumeScanner.scan(root: URL(fileURLWithPath: "/Volumes"))) ?? []
+        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "0.1.0"
+        let hostName = Host.current().localizedName ?? "Mac"
+        let transport = URLSessionTransport()
+
+        for t in targets {
+            let deviceID = "\(t.account.id):\(t.account.deviceName.isEmpty ? hostName : t.account.deviceName)"
+            let display = t.account.deviceName.isEmpty ? hostName : t.account.deviceName
+            let hb = ProviderHeartbeat(
+                deviceID: deviceID,
+                displayName: display,
+                platform: "macOS",
+                appVersion: appVer,
+                capabilities: ["ingest", "sync_signal", "volumes", "local_mcp"],
+                domains: [ProviderDomainStatus(
+                    domainID: t.account.id,
+                    repoIDs: [],
+                    state: t.state,
+                    pendingUploads: t.pendingUploads,
+                    pendingDownloads: t.pendingDownloads
+                )],
+                volumes: volumes,
+                activeImports: t.imports
+            )
+            let coord = ProviderCoordinator(baseURL: t.account.primaryURL, token: t.token, transport: transport)
+            guard let ack = try? await coord.sendHeartbeat(hb) else { continue }
+            guard !ack.commands.isEmpty else { continue }
+            let inbox = CommandInbox(directory: AppGroup.container, accountID: t.account.id, seal: t.seal)
+            _ = try? ProviderCommandRouter.route(ack.commands, inbox: inbox)
+            let acct = t.account
+            await MainActor.run {
+                Task { await DomainController.signal(acct) }
+            }
+            for cmd in ack.commands where cmd.kind != "ingest.start" && cmd.kind != "ingest.cancel" {
+                try? await coord.reportCommand(
+                    commandID: cmd.commandID,
+                    payload: CommandReportPayload(deviceID: deviceID, status: .completed)
+                )
+            }
+        }
+    }
     private static var discoveryURL: URL {
         AppGroup.container.appendingPathComponent("mcp-local.json")
     }
