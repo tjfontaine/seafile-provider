@@ -1,4 +1,15 @@
 @main
+enum SeafileAppMain {
+    static func main() {
+        #if os(macOS) && canImport(Network)
+        if let mode = MCPStdioBridge.parseArgs(CommandLine.arguments) {
+            LocalMCPHost.runStdioBridge(mode)
+        }
+        #endif
+        SeafileProviderApp.main()
+    }
+}
+
 struct SeafileProviderApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     var model: AppModel { delegate.model }

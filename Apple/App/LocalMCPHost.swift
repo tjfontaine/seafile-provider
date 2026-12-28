@@ -138,12 +138,68 @@ final class LocalMCPHost: @unchecked Sendable {
     }
 
     #if os(macOS) && canImport(Network)
+    private static var discoveryURL: URL {
+        AppGroup.container.appendingPathComponent("mcp-local.json")
+    }
+
     private static func writeDiscovery(port: UInt16, token: String) {
-        let url = AppGroup.appPrivateDirectory.appendingPathComponent("mcp-local.json")
+        let url = discoveryURL
         let doc: [String: String] = ["url": "http://127.0.0.1:\(port)/mcp", "token": token]
         guard let data = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) else { return }
         try? data.write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// Runs Seafile.app as a headless stdio-to-HTTP MCP bridge for Claude Desktop (no GUI/MenuBarExtra).
+    static func runStdioBridge(_ mode: MCPStdioMode) -> Never {
+        guard let target = resolveBridgeTarget(mode) else {
+            fputs("seafile-mcp-stdio: unable to resolve endpoint or credentials for \(mode)\n", stderr)
+            Foundation.exit(1)
+        }
+        let bridge = MCPStdioBridge(endpointURL: target.url, token: target.token, transport: URLSessionTransport())
+        while let line = readLine(strippingNewline: true) {
+            let sem = DispatchSemaphore(value: 0)
+            var responses: [String] = []
+            Task.detached {
+                responses = await bridge.forwardLine(line)
+                sem.signal()
+            }
+            sem.wait()
+            for r in responses {
+                fputs(r + "\n", stdout)
+                fflush(stdout)
+            }
+        }
+        Foundation.exit(0)
+    }
+
+    private static func resolveBridgeTarget(_ mode: MCPStdioMode) -> (url: URL, token: String)? {
+        switch mode {
+        case .local:
+            let candidates = [discoveryURL, AppGroup.appPrivateDirectory.appendingPathComponent("mcp-local.json")]
+            for url in candidates {
+                if let data = try? Data(contentsOf: url),
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+                   let uStr = obj["url"], let endpoint = URL(string: uStr),
+                   let tok = obj["token"], !tok.isEmpty {
+                    return (endpoint, tok)
+                }
+            }
+            return nil
+        case .remote(let urlOverride, let accountID):
+            let envTok = ProcessInfo.processInfo.environment["SEAFILE_MCP_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let accounts = (try? AppGroup.accounts.load()) ?? []
+            let account = accountID.flatMap { id in accounts.first { $0.id == id } } ?? accounts.first
+            let endpoint = urlOverride ?? account?.primaryURL.appendingPathComponent("mcp")
+            guard let endpoint else { return nil }
+            if let envTok, !envTok.isEmpty {
+                return (endpoint, envTok)
+            }
+            guard let account, let tok = (try? KeychainCredentialStore().read(account.credentialKey)) ?? nil, !tok.isEmpty else {
+                return nil
+            }
+            return (endpoint, tok)
+        }
     }
 
     private static func serve(_ conn: NWConnection, handler: LocalMCPHandler, queue: DispatchQueue) {
