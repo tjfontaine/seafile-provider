@@ -1,0 +1,202 @@
+#if os(macOS) && canImport(Network)
+import Network
+#endif
+
+/// Bridges AppModel (MainActor) to SeafileCore's LocalMCPHandler and serves it over 127.0.0.1 on macOS.
+final class LocalMCPHost: @unchecked Sendable {
+    private final class Bridge: LocalMCPBackend, @unchecked Sendable {
+        weak var model: AppModel?
+        init(model: AppModel) { self.model = model }
+
+        func accountSummaries() async -> [LocalAccountSummary] {
+            await MainActor.run {
+                guard let model else { return [] }
+                return model.accounts.map { acct in
+                    let st = model.status[acct.id]
+                    return LocalAccountSummary(
+                        accountID: acct.id,
+                        displayName: acct.displayName,
+                        paused: model.paused,
+                        state: st?.state.rawValue ?? "unknown",
+                        pendingUploads: st?.pendingUploads ?? 0,
+                        pendingDownloads: st?.activeTransfers ?? 0,
+                        domains: [acct.id]
+                    )
+                }
+            }
+        }
+
+        func attachedVolumes() async -> [AttachedVolume] {
+            #if os(macOS)
+            return (try? VolumeScanner.scan(root: URL(fileURLWithPath: "/Volumes"))) ?? []
+            #else
+            return []
+            #endif
+        }
+
+        func activeImports() async -> [ActiveImportReport] {
+            await MainActor.run {
+                #if os(macOS) || os(Linux)
+                guard let model else { return [] }
+                return model.imports.jobs.map { job in
+                    let done = job.outcome == .completed
+                    let safe = done && job.failed == 0 && job.filesDone >= job.filesTotal
+                    return ActiveImportReport(
+                        opID: job.id,
+                        repoID: job.repo,
+                        destination: job.destination,
+                        filesDone: job.filesDone,
+                        filesTotal: job.filesTotal,
+                        bytesDone: job.bytesDone,
+                        bytesTotal: job.bytesTotal,
+                        verifiedOnNAS: done && job.failed == 0 ? job.filesDone : 0,
+                        failed: job.failed,
+                        safeToEjectCard: safe
+                    )
+                }
+                #else
+                return []
+                #endif
+            }
+        }
+
+        func sendCommand(accountID: String, command: AppCommand) async throws {
+            let seal = await MainActor.run { AppGroup.seal }
+            let inbox = CommandInbox(directory: AppGroup.container, accountID: accountID, seal: seal)
+            try inbox.post(command)
+            await MainActor.run {
+                guard let acct = model?.accounts.first(where: { $0.id == accountID }) else { return }
+                Task { await DomainController.signal(acct) }
+            }
+        }
+
+        func cancelImport(opID: String) async -> Bool {
+            await MainActor.run {
+                #if os(macOS) || os(Linux)
+                guard let model, model.imports.jobs.contains(where: { $0.id == opID && $0.isRunning }) else { return false }
+                model.imports.cancel(opID)
+                return true
+                #else
+                return false
+                #endif
+            }
+        }
+    }
+
+    let handler: LocalMCPHandler
+    private let token: String
+    #if os(macOS) && canImport(Network)
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "seafile.local-mcp")
+    #endif
+
+    @MainActor
+    init(model: AppModel) {
+        let tok = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        self.token = tok
+        self.handler = LocalMCPHandler(token: tok, backend: Bridge(model: model))
+    }
+
+    func notifyImportEnded(_ job: ImportJob) {
+        let safe = (job.outcome == .completed && job.failed == 0 && job.filesDone >= job.filesTotal)
+        Task {
+            await handler.emitEvent(name: "seafile.local.import.completed", data: [
+                "op_id": job.id,
+                "repo_id": job.repo,
+                "safe_to_eject_card": safe ? "true" : "false",
+            ])
+        }
+    }
+
+    func start() {
+        #if os(macOS) && canImport(Network)
+        guard listener == nil else { return }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        guard let listener = try? NWListener(using: params) else { return }
+        self.listener = listener
+        let tok = self.token
+        let h = self.handler
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port?.rawValue {
+                Self.writeDiscovery(port: port, token: tok)
+            }
+        }
+        listener.newConnectionHandler = { conn in
+            Self.serve(conn, handler: h, queue: self.queue)
+        }
+        listener.start(queue: queue)
+        #endif
+    }
+
+    func stop() {
+        #if os(macOS) && canImport(Network)
+        listener?.cancel()
+        listener = nil
+        #endif
+    }
+
+    #if os(macOS) && canImport(Network)
+    private static func writeDiscovery(port: UInt16, token: String) {
+        let url = AppGroup.appPrivateDirectory.appendingPathComponent("mcp-local.json")
+        let doc: [String: String] = ["url": "http://127.0.0.1:\(port)/mcp", "token": token]
+        guard let data = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private static func serve(_ conn: NWConnection, handler: LocalMCPHandler, queue: DispatchQueue) {
+        conn.start(queue: queue)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, _, _ in
+            guard let data, !data.isEmpty, let parsed = parseHTTPRequest(data) else {
+                conn.cancel()
+                return
+            }
+            Task {
+                let resp = await handler.handleHTTP(method: parsed.method, path: parsed.path, headers: parsed.headers, body: parsed.body)
+                let wire = formatHTTPResponse(resp)
+                conn.send(content: wire, completion: .contentProcessed { _ in conn.cancel() })
+            }
+        }
+    }
+
+    private static func parseHTTPRequest(_ data: Data) -> (method: String, path: String, headers: [String: String], body: Data)? {
+        let sep = Data("\r\n\r\n".utf8)
+        guard let range = data.range(of: sep) else { return nil }
+        let head = String(decoding: data[..<range.lowerBound], as: UTF8.self)
+        let lines = head.split(separator: "\r\n", omittingEmptySubsequences: false)
+        guard let first = lines.first else { return nil }
+        let parts = first.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+                let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+        return (String(parts[0]), String(parts[1]), headers, Data(data[range.upperBound...]))
+    }
+
+    private static func formatHTTPResponse(_ resp: LocalHTTPResponse) -> Data {
+        let reason: String = switch resp.status {
+        case 200: "OK"
+        case 202: "Accepted"
+        case 400: "Bad Request"
+        case 401: "Unauthorized"
+        case 403: "Forbidden"
+        case 404: "Not Found"
+        default: "Error"
+        }
+        var head = "HTTP/1.1 \(resp.status) \(reason)\r\n"
+        head += "Content-Type: \(resp.headers["Content-Type"] ?? "application/json")\r\n"
+        head += "Content-Length: \(resp.body.count)\r\n"
+        head += "Connection: close\r\n\r\n"
+        var out = Data(head.utf8)
+        out.append(resp.body)
+        return out
+    }
+    #endif
+}

@@ -4,6 +4,8 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key><true/>
 	<key>com.apple.security.network.client</key><true/>
+	<!-- Local loopback-only MCP server (127.0.0.1) for Claude Desktop / Cowork / Claude Code -->
+	<key>com.apple.security.network.server</key><true/>
 	<key>com.apple.security.application-groups</key><array><string>$(APP_GROUP_ID)</string></array>
 	<key>keychain-access-groups</key><array><string>$(KEYCHAIN_GROUP_ID)</string></array>
 	<!-- Import into Seafile: the folder the person picks, remembered across launches -->

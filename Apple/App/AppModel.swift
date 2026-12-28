@@ -55,6 +55,9 @@ final class AppModel {
     @ObservationIgnored private var refresher: Task<Void, Never>?
     @ObservationIgnored private var clients: [String: SeafileClient] = [:]
     @ObservationIgnored let sso = SSOSession()
+    #if os(macOS) || os(Linux)
+    @ObservationIgnored var localMCP: LocalMCPHost?
+    #endif
     /// The account the onboarding window signs in again, pre-filled (finding 90); nil: a new account.
     var signInAccount: AccountConfig?
 
@@ -76,7 +79,13 @@ final class AppModel {
         reload()
         paused = pause.isPaused
         #if os(macOS) || os(Linux)
-        imports.onEnd = { [weak self] job in self?.notifier.importEnded(job) }
+        let mcpHost = LocalMCPHost(model: self)
+        localMCP = mcpHost
+        mcpHost.start()
+        imports.onEnd = { [weak self] job in
+            self?.notifier.importEnded(job)
+            self?.localMCP?.notifyImportEnded(job)
+        }
         #endif
         refresher = Task { [weak self] in
             while !Task.isCancelled {
