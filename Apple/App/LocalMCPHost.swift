@@ -159,16 +159,15 @@ final class LocalMCPHost: @unchecked Sendable {
         let bridge = MCPStdioBridge(endpointURL: target.url, token: target.token, transport: URLSessionTransport())
         while let line = readLine(strippingNewline: true) {
             let sem = DispatchSemaphore(value: 0)
-            var responses: [String] = []
             Task.detached {
-                responses = await bridge.forwardLine(line)
+                let responses = await bridge.forwardLine(line)
+                for r in responses {
+                    fputs(r + "\n", stdout)
+                    fflush(stdout)
+                }
                 sem.signal()
             }
             sem.wait()
-            for r in responses {
-                fputs(r + "\n", stdout)
-                fflush(stdout)
-            }
         }
         Foundation.exit(0)
     }
