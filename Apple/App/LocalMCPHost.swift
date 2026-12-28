@@ -203,20 +203,35 @@ final class LocalMCPHost: @unchecked Sendable {
 
     private static func serve(_ conn: NWConnection, handler: LocalMCPHandler, queue: DispatchQueue) {
         conn.start(queue: queue)
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, _, _ in
-            guard let data, !data.isEmpty, let parsed = parseHTTPRequest(data) else {
+        receiveFullHTTP(conn, buffer: Data(), handler: handler, queue: queue)
+    }
+
+    private static func receiveFullHTTP(_ conn: NWConnection, buffer: Data, handler: LocalMCPHandler, queue: DispatchQueue) {
+        let maxBytes = 1 << 20
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { chunk, _, isComplete, error in
+            var acc = buffer
+            if let chunk { acc.append(chunk) }
+            if acc.count > maxBytes || error != nil {
                 conn.cancel()
                 return
             }
-            Task {
-                let resp = await handler.handleHTTP(method: parsed.method, path: parsed.path, headers: parsed.headers, body: parsed.body)
-                let wire = formatHTTPResponse(resp)
-                conn.send(content: wire, completion: .contentProcessed { _ in conn.cancel() })
+            if let parsed = parseCompleteHTTPRequest(acc) {
+                Task {
+                    let resp = await handler.handleHTTP(method: parsed.method, path: parsed.path, headers: parsed.headers, body: parsed.body)
+                    let wire = formatHTTPResponse(resp)
+                    conn.send(content: wire, completion: .contentProcessed { _ in conn.cancel() })
+                }
+                return
             }
+            if isComplete || (chunk?.isEmpty ?? true) {
+                conn.cancel()
+                return
+            }
+            receiveFullHTTP(conn, buffer: acc, handler: handler, queue: queue)
         }
     }
 
-    private static func parseHTTPRequest(_ data: Data) -> (method: String, path: String, headers: [String: String], body: Data)? {
+    private static func parseCompleteHTTPRequest(_ data: Data) -> (method: String, path: String, headers: [String: String], body: Data)? {
         let sep = Data("\r\n\r\n".utf8)
         guard let range = data.range(of: sep) else { return nil }
         let head = String(decoding: data[..<range.lowerBound], as: UTF8.self)
@@ -232,7 +247,11 @@ final class LocalMCPHost: @unchecked Sendable {
                 headers[k] = v
             }
         }
-        return (String(parts[0]), String(parts[1]), headers, Data(data[range.upperBound...]))
+        let bodySlice = data[range.upperBound...]
+        let expected = Int(headers["content-length"] ?? "0") ?? 0
+        guard bodySlice.count >= expected else { return nil }
+        let body = Data(bodySlice.prefix(expected))
+        return (String(parts[0]), String(parts[1]), headers, body)
     }
 
     private static func formatHTTPResponse(_ resp: LocalHTTPResponse) -> Data {

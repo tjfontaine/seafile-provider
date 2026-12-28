@@ -108,8 +108,9 @@ public actor LocalMCPHandler {
         let params = (req["params"] as? [String: Any]) ?? [:]
         switch rpcMethod {
         case "initialize":
+            let requestedVersion = (params["protocolVersion"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "2026-07-28"
             return Self.rpcResult(id: reqID, result: [
-                "protocolVersion": "2026-07-28",
+                "protocolVersion": requestedVersion,
                 "serverInfo": ["name": "seafile-local", "version": "0.1.0"],
                 "capabilities": [
                     "tools": [:],
