@@ -164,7 +164,7 @@ final class LocalMCPHost: @unchecked Sendable {
         let pendingUploads: Int
         let pendingDownloads: Int
         let imports: [ActiveImportReport]
-        let seal: Data?
+        let seal: ConfigSeal?
     }
 
     private static func sendHeartbeatsOnce(bridge: Bridge) async {
@@ -234,7 +234,7 @@ final class LocalMCPHost: @unchecked Sendable {
             _ = try? ProviderCommandRouter.route(ack.commands, inbox: inbox)
             let acct = t.account
             await MainActor.run {
-                Task { await DomainController.signal(acct) }
+                _ = Task { await DomainController.signal(acct) }
             }
             for cmd in ack.commands where cmd.kind != "ingest.start" && cmd.kind != "ingest.cancel" {
                 try? await coord.reportCommand(
