@@ -251,11 +251,20 @@ public enum VolumeScanner {
         let fm = FileManager.default
         let names = try fm.contentsOfDirectory(atPath: root.path).sorted()
         var out: [AttachedVolume] = []
+        let isMacSystemVolumes = root.standardizedFileURL.path == "/Volumes"
         for name in names {
             if name.hasPrefix(".") { continue }
             let url = root.appendingPathComponent(name)
             let attrs = try fm.attributesOfItem(atPath: url.path)
             guard (attrs[.type] as? FileAttributeType) == .typeDirectory else { continue }
+            #if os(macOS)
+            if isMacSystemVolumes {
+                let vals = try? url.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsBrowsableKey])
+                if vals?.volumeIsInternal == true || vals?.volumeIsBrowsable == false {
+                    continue
+                }
+            }
+            #endif
             var hints: [String] = []
             for h in hintPaths {
                 var isDir: ObjCBool = false

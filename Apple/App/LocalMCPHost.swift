@@ -209,6 +209,14 @@ final class LocalMCPHost: @unchecked Sendable {
         let transport = URLSessionTransport()
 
         for t in targets {
+            let hidden = Set(t.account.hiddenLibraries)
+            let repoIDs: [String]
+            if let libs = await MainActor.run(body: { bridge.model }) {
+                let loaded = await libs.libraries(for: t.account, writableOnly: false)
+                repoIDs = loaded.filter { !hidden.contains($0.id.value) }.map(\.id.value).sorted()
+            } else {
+                repoIDs = []
+            }
             let deviceID = "\(t.account.id):\(t.account.deviceName.isEmpty ? hostName : t.account.deviceName)"
             let display = t.account.deviceName.isEmpty ? hostName : t.account.deviceName
             let hb = ProviderHeartbeat(
@@ -219,7 +227,7 @@ final class LocalMCPHost: @unchecked Sendable {
                 capabilities: ["ingest", "sync_signal", "volumes", "local_mcp"],
                 domains: [ProviderDomainStatus(
                     domainID: t.account.id,
-                    repoIDs: [],
+                    repoIDs: repoIDs,
                     state: t.state,
                     pendingUploads: t.pendingUploads,
                     pendingDownloads: t.pendingDownloads
